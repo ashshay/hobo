@@ -14,6 +14,7 @@ import '../../data/settings.dart';
 import '../routes.dart';
 import '../widgets/common.dart';
 import '../widgets/glyphs.dart';
+import '../widgets/video_seek_bar.dart';
 
 /// 长按倍速的目标倍率：常规档按住加速到 2.0x，已设为 2.0x 时进一步加速到 3.0x。
 double longPressBoostRate(VideoSpeed base) => base.rate < 2.0 ? 2.0 : 3.0;
@@ -28,6 +29,16 @@ String formatPlaybackRate(double rate) {
 
 /// 视频播放。微博 CDN 只认带 Referer 的请求，所以给播放器带上请求头；
 /// 如果拿到的不是直链（视频页 / 第三方站点），退回内置浏览器。
+///
+/// 两条硬规矩（都是实测踩出来的）：
+///
+/// 1. 横屏视频要能全屏：进全屏时把系统方向锁到横屏、隐藏状态栏与导航条，
+///    只留一层浮在画面上的控件；返回键先退全屏，再按才离开本页。
+/// 2. 进度条必须自己声明横向拖动。本页是 prism 的 `CardPageRoute`，整页外面挂着
+///    `DragBackRouteMixin` 的横向拖拽识别器；进度条原来只有 `onTapDown`，
+///    手指一横向移动就没有任何成员接管，竞技场里只剩跟手返回，
+///    于是「拖进度条」变成「把整页往右拖」。声明了横向拖动之后，
+///    进度条在命中测试里更深、先进竞技场，拖动归它、页面不动。
 class VideoPage extends StatefulWidget {
   const VideoPage({super.key, required this.video});
 
@@ -49,6 +60,16 @@ class _VideoPageState extends State<VideoPage> {
   bool _saving = false;
   double _saveProgress = 0;
 
+  /// 全屏中：方向锁横屏、系统栏隐藏、顶栏与底栏都浮在画面上。
+  bool _fullscreen = false;
+
+  /// 全屏时控件静止几秒自动淡出，点一下画面再叫回来。
+  bool _controlsVisible = true;
+  Timer? _hideTimer;
+
+  /// 当前主题亮度：本页是纯黑底，离开时要把状态栏图标改回主题那一档。
+  Brightness _themeBrightness = Brightness.light;
+
   String get _url => _quality?.url ?? widget.video.url;
 
   @override
@@ -60,9 +81,32 @@ class _VideoPageState extends State<VideoPage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _themeBrightness = Theme.of(context).brightness;
+  }
+
+  @override
   void dispose() {
+    _hideTimer?.cancel();
+    // 页面被回退时可能还在全屏里：把方向和系统栏还回去，别让下一页面卡在横屏。
+    if (_fullscreen) _restoreSystemChrome();
+    // 本页把状态栏图标改成了白色，回退后要恢复成当前主题那一档
+    // （prism 只在主题变化时下发一次，不会替我们收尾）。
+    SystemChrome.setSystemUIOverlayStyle(
+      _themeBrightness == Brightness.dark
+          ? SystemUiOverlayStyle.light
+          : SystemUiOverlayStyle.dark,
+    );
     _controller?.dispose();
     super.dispose();
+  }
+
+  void _restoreSystemChrome() {
+    unawaited(
+      SystemChrome.setPreferredOrientations(DeviceOrientation.values),
+    );
+    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
   }
 
   bool _looksLikeMedia(String url) {
@@ -164,6 +208,64 @@ class _VideoPageState extends State<VideoPage> {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // 全屏
+  // ---------------------------------------------------------------------------
+
+  /// 重置「控件自动隐藏」计时。非全屏时控件永远可见，只把计时器停掉。
+  void _bumpControls() {
+    _hideTimer?.cancel();
+    if (!_controlsVisible) setState(() => _controlsVisible = true);
+    if (!_fullscreen) return;
+    _hideTimer = Timer(const Duration(seconds: 4), () {
+      if (!mounted || !_fullscreen) return;
+      setState(() => _controlsVisible = false);
+    });
+  }
+
+  /// 全屏下点画面：有控件就收起，没有就叫回来。
+  void _toggleControls() {
+    if (!_fullscreen) return;
+    _hideTimer?.cancel();
+    setState(() => _controlsVisible = !_controlsVisible);
+    if (_controlsVisible) _bumpControls();
+  }
+
+  void _onScrubChanged(bool scrubbing) {
+    _hideTimer?.cancel();
+    // 松手之后重新开始倒计时，别在拖到一半时把控件淡掉。
+    if (!scrubbing) _bumpControls();
+  }
+
+  Future<void> _setFullscreen(bool value) async {
+    if (_fullscreen == value) return;
+    _hideTimer?.cancel();
+    setState(() {
+      _fullscreen = value;
+      _controlsVisible = true;
+    });
+    if (value) {
+      // 只有横向视频才转屏：竖视频（9:16）硬转成横的只会越看越小。
+      final aspect = _controller?.value.aspectRatio ?? 16 / 9;
+      if (aspect > 1.05) {
+        await SystemChrome.setPreferredOrientations(const [
+          DeviceOrientation.landscapeLeft,
+          DeviceOrientation.landscapeRight,
+        ]);
+      }
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      if (mounted) _bumpControls();
+    } else {
+      await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      if (mounted) _bumpControls();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 清晰度 / 倍速 / 保存
+  // ---------------------------------------------------------------------------
+
   Future<void> _pickQuality() async {
     final qualities = widget.video.qualities;
     if (qualities.length < 2) return;
@@ -238,122 +340,174 @@ class _VideoPageState extends State<VideoPage> {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // 构建
+  // ---------------------------------------------------------------------------
+
   @override
   Widget build(BuildContext context) {
-    return ColoredBox(
-      color: const Color(0xFF000000),
-      child: Stack(
-        children: [
-          Positioned.fill(child: _buildVideo()),
-          Positioned(
-            left: 0,
-            right: 0,
-            top: 0,
-            child: Container(
-              padding: EdgeInsets.fromLTRB(
-                8,
-                MediaQuery.paddingOf(context).top + 4,
-                8,
-                12,
-              ),
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [Color(0x99000000), Color(0x00000000)],
+    final controller = _controller;
+    final topInset = MediaQuery.paddingOf(context).top;
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      // 整页纯黑：状态栏 / 导航条图标必须用亮色，否则深色图标和背景糊成一片，
+      // 看起来就像「进了播放页状态栏没了」。离开时在 dispose 里还原。
+      value: const SystemUiOverlayStyle(
+        statusBarColor: Color(0x00000000),
+        statusBarIconBrightness: Brightness.light,
+        statusBarBrightness: Brightness.dark,
+        systemNavigationBarColor: Color(0xFF000000),
+        systemNavigationBarIconBrightness: Brightness.light,
+        systemNavigationBarDividerColor: Color(0x00000000),
+      ),
+      child: PopScope(
+        // 全屏时先把返回键吃掉：第一下退全屏，第二下才关页面。
+        canPop: !_fullscreen,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && _fullscreen) unawaited(_setFullscreen(false));
+        },
+        child: ColoredBox(
+          color: const Color(0xFF000000),
+          child: Stack(
+            children: [
+              Positioned.fill(child: _buildVideo()),
+              Positioned(
+                left: 0,
+                right: 0,
+                top: 0,
+                child: _chrome(
+                  Listener(
+                    onPointerDown: (_) => _bumpControls(),
+                    child: _buildTopBar(context),
+                  ),
                 ),
               ),
-              child: Row(
-                children: [
-                  IconButton(
-                    onPressed: () => Navigator.of(context).maybePop(),
-                    icon: const GlyphIcon(
-                      Glyphs.chevronBack,
-                      size: 24,
-                      color: Color(0xFFFFFFFF),
-                    ),
+              if (_boostRate != null)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: topInset + 58,
+                  child: IgnorePointer(
+                    child: Center(child: _BoostSpeedBadge(rate: _boostRate!)),
                   ),
-                  Expanded(
-                    child: Text(
-                      _saving
-                          ? '正在下载 ${(_saveProgress * 100).round()}%'
-                          : (widget.video.title.isEmpty
-                                ? '视频'
-                                : widget.video.title),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTextStyle.footnote.of(context).copyWith(
-                        fontSize: 14,
-                        color: const Color(0xFFFFFFFF),
+                ),
+              if (controller != null)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: _chrome(
+                    Listener(
+                      onPointerDown: (_) => _bumpControls(),
+                      child: _Controls(
+                        controller: controller,
+                        speed: _speed,
+                        boostRate: _boostRate,
+                        fullscreen: _fullscreen,
+                        onPickSpeed: _pickSpeed,
+                        onToggle: _toggle,
+                        onToggleFullscreen: () =>
+                            unawaited(_setFullscreen(!_fullscreen)),
+                        onScrubChanged: _onScrubChanged,
                       ),
                     ),
                   ),
-                  if (widget.video.qualities.length > 1)
-                    TextButton(
-                      onPressed: _pickQuality,
-                      child: Text(
-                        _quality?.label ?? '清晰度',
-                        style: AppTextStyle.footnote.of(context).copyWith(
-                          fontSize: 13,
-                          color: const Color(0xFFFFFFFF),
-                        ),
-                      ),
-                    ),
-                  IconButton(
-                    onPressed: _save,
-                    tooltip: '保存视频',
-                    icon: _saving
-                        ? const ActivityIndicator(
-                            size: 20,
-                            color: Color(0xFFFFFFFF),
-                          )
-                        : const GlyphIcon(
-                            HoboGlyphs.download,
-                            size: 20,
-                            color: Color(0xFFFFFFFF),
-                          ),
-                  ),
-                  IconButton(
-                    onPressed: () => openWeb(
-                      context,
-                      _url,
-                      title: widget.video.title,
-                    ),
-                    tooltip: '用网页打开',
-                    icon: const GlyphIcon(
-                      HoboGlyphs.link,
-                      size: 20,
-                      color: Color(0xFFFFFFFF),
-                    ),
-                  ),
-                ],
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 全屏时给顶栏 / 底栏套一层淡入淡出；非全屏原样返回，不做多余的重建。
+  Widget _chrome(Widget child) {
+    if (!_fullscreen) return child;
+    return AnimatedOpacity(
+      opacity: _controlsVisible ? 1 : 0,
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOut,
+      child: IgnorePointer(ignoring: !_controlsVisible, child: child),
+    );
+  }
+
+  Widget _buildTopBar(BuildContext context) {
+    final padding = MediaQuery.paddingOf(context);
+    return Container(
+      padding: EdgeInsets.fromLTRB(
+        8 + padding.left,
+        padding.top + 4,
+        8 + padding.right,
+        12,
+      ),
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0x99000000), Color(0x00000000)],
+        ),
+      ),
+      child: Row(
+        children: [
+          IconButton(
+            onPressed: () {
+              if (_fullscreen) {
+                unawaited(_setFullscreen(false));
+              } else {
+                Navigator.of(context).maybePop();
+              }
+            },
+            tooltip: _fullscreen ? '退出全屏' : '返回',
+            icon: const GlyphIcon(
+              Glyphs.chevronBack,
+              size: 24,
+              color: Color(0xFFFFFFFF),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              _saving
+                  ? '正在下载 ${(_saveProgress * 100).round()}%'
+                  : (widget.video.title.isEmpty ? '视频' : widget.video.title),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTextStyle.footnote.of(context).copyWith(
+                fontSize: 14,
+                color: const Color(0xFFFFFFFF),
               ),
             ),
           ),
-          if (_boostRate != null)
-            Positioned(
-              left: 0,
-              right: 0,
-              top: MediaQuery.paddingOf(context).top + 58,
-              child: IgnorePointer(
-                child: Center(
-                  child: _BoostSpeedBadge(rate: _boostRate!),
+          if (widget.video.qualities.length > 1)
+            TextButton(
+              onPressed: _pickQuality,
+              child: Text(
+                _quality?.label ?? '清晰度',
+                style: AppTextStyle.footnote.of(context).copyWith(
+                  fontSize: 13,
+                  color: const Color(0xFFFFFFFF),
                 ),
               ),
             ),
-          if (_controller != null)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: _Controls(
-                controller: _controller!,
-                speed: _speed,
-                boostRate: _boostRate,
-                onPickSpeed: _pickSpeed,
-                onToggle: _toggle,
-              ),
+          IconButton(
+            onPressed: _save,
+            tooltip: '保存视频',
+            icon: _saving
+                ? const ActivityIndicator(size: 20, color: Color(0xFFFFFFFF))
+                : const GlyphIcon(
+                    HoboGlyphs.download,
+                    size: 20,
+                    color: Color(0xFFFFFFFF),
+                  ),
+          ),
+          IconButton(
+            onPressed: () =>
+                openWeb(context, _url, title: widget.video.title),
+            tooltip: '用网页打开',
+            icon: const GlyphIcon(
+              HoboGlyphs.link,
+              size: 20,
+              color: Color(0xFFFFFFFF),
             ),
+          ),
         ],
       ),
     );
@@ -382,11 +536,8 @@ class _VideoPageState extends State<VideoPage> {
               ),
               const SizedBox(height: 12),
               TextButton(
-                onPressed: () => openWeb(
-                  context,
-                  _url,
-                  title: widget.video.title,
-                ),
+                onPressed: () =>
+                    openWeb(context, _url, title: widget.video.title),
                 child: const Text('用网页打开'),
               ),
             ],
@@ -396,8 +547,12 @@ class _VideoPageState extends State<VideoPage> {
     }
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: _toggle,
-      onLongPressStart: (_) => _startLongPressSpeed(),
+      // 全屏里单击是「叫出 / 收起控件」，普通模式还是播放暂停。
+      onTap: _fullscreen ? _toggleControls : _toggle,
+      onLongPressStart: (_) {
+        _bumpControls();
+        _startLongPressSpeed();
+      },
       onLongPressEnd: (_) => _endLongPressSpeed(),
       onLongPressCancel: _endLongPressSpeed,
       child: Center(
@@ -488,13 +643,21 @@ class _PlayOverlay extends StatelessWidget {
   }
 }
 
-class _Controls extends StatelessWidget {
+/// 底部控制条：一条整宽的进度条 + 一排按钮。
+///
+/// 进度条单独占一整行（原来是夹在时间文字中间、高 4dp 的一小段），
+/// 既给了手指一个像样的落点，也顺手把「点了没反应」修掉：
+/// 命中区 32dp、按下立刻跳到对应位置、横向拖动持续跟手。
+class _Controls extends StatefulWidget {
   const _Controls({
     required this.controller,
     required this.speed,
     this.boostRate,
     required this.onPickSpeed,
     required this.onToggle,
+    required this.onToggleFullscreen,
+    required this.fullscreen,
+    required this.onScrubChanged,
   });
 
   final VideoPlayerController controller;
@@ -502,123 +665,164 @@ class _Controls extends StatelessWidget {
   final double? boostRate;
   final VoidCallback onPickSpeed;
   final VoidCallback onToggle;
+  final VoidCallback onToggleFullscreen;
+  final bool fullscreen;
+  final ValueChanged<bool> onScrubChanged;
+
+  @override
+  State<_Controls> createState() => _ControlsState();
+}
+
+class _ControlsState extends State<_Controls> {
+  /// 同一时刻只发一次 seekTo，后来的目标覆盖前一个。
+  /// 拖得快的时候每一帧都 await 一次 seekTo 会把解码器排队排死，
+  /// 表现就是「条停了、画面也停了」。
+  Duration? _queuedSeek;
+  bool _draining = false;
+
+  @override
+  void dispose() {
+    _draining = false;
+    super.dispose();
+  }
+
+  void _seek(Duration target) {
+    if (!widget.controller.value.isInitialized) return;
+    _queuedSeek = target;
+    if (_draining) return;
+    _draining = true;
+    unawaited(_drainSeeks());
+  }
+
+  Future<void> _drainSeeks() async {
+    while (_queuedSeek != null) {
+      if (!mounted) {
+        _draining = false;
+        return;
+      }
+      final next = _queuedSeek!;
+      _queuedSeek = null;
+      try {
+        await widget.controller.seekTo(next);
+      } on Object {
+        break;
+      }
+    }
+    _draining = false;
+  }
 
   @override
   Widget build(BuildContext context) {
+    final padding = MediaQuery.paddingOf(context);
     return Container(
       padding: EdgeInsets.fromLTRB(
-        12,
-        8,
-        12,
-        MediaQuery.paddingOf(context).bottom + 10,
+        // 进度条两端离屏幕边缘留出 20dp：Android 的手势导航会把从屏幕边缘
+        // 起手的横向滑动判成「返回」，起点太靠边就会被系统抢走。
+        16 + padding.left,
+        4,
+        16 + padding.right,
+        padding.bottom + 10,
       ),
       decoration: const BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.bottomCenter,
           end: Alignment.topCenter,
-          colors: [Color(0x99000000), Color(0x00000000)],
+          colors: [Color(0xB3000000), Color(0x00000000)],
         ),
       ),
       child: ValueListenableBuilder<VideoPlayerValue>(
-        valueListenable: controller,
+        valueListenable: widget.controller,
         builder: (context, value, _) {
           final duration = value.duration;
-          final position = value.position;
-          final total = duration.inMilliseconds;
-          final progress = total <= 0
-              ? 0.0
-              : (position.inMilliseconds / total).clamp(0.0, 1.0);
-          return Row(
+          return Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              GestureDetector(
-                onTap: onToggle,
-                child: GlyphIcon(
-                  value.isPlaying ? HoboGlyphs.pause : HoboGlyphs.play,
-                  size: 20,
-                  color: const Color(0xFFFFFFFF),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: VideoSeekBar(
+                  position: value.position,
+                  duration: duration,
+                  onSeek: _seek,
+                  onScrubChanged: widget.onScrubChanged,
                 ),
               ),
-              const SizedBox(width: 10),
-              Text(
-                _time(position),
-                style: AppTextStyle.caption1.of(context).copyWith(
-                  fontSize: 11,
-                  color: const Color(0xFFFFFFFF),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTapDown: (details) {
-                    final width = context.size?.width ?? 1;
-                    final ratio = (details.localPosition.dx / width).clamp(
-                      0.0,
-                      1.0,
-                    );
-                    controller.seekTo(
-                      Duration(milliseconds: (total * ratio).round()),
-                    );
-                  },
-                  child: Container(
-                    height: 4,
-                    decoration: ShapeDecoration(
-                      color: const Color(0x4DFFFFFF),
-                      shape: AppShape.full,
-                    ),
-                    child: FractionallySizedBox(
-                      alignment: AlignmentDirectional.centerStart,
-                      widthFactor: progress == 0 ? 0.0001 : progress,
-                      child: DecoratedBox(
-                        decoration: const ShapeDecoration(
-                          color: Color(0xFFFFFFFF),
-                          shape: AppShape.full,
-                        ),
-                      ),
-                    ),
+              Row(
+                children: [
+                  _iconButton(
+                    value.isPlaying ? HoboGlyphs.pause : HoboGlyphs.play,
+                    value.isPlaying ? '暂停' : '播放',
+                    widget.onToggle,
                   ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                _time(duration),
-                style: AppTextStyle.caption1.of(context).copyWith(
-                  fontSize: 11,
-                  color: const Color(0xFFFFFFFF),
-                ),
-              ),
-              const SizedBox(width: 10),
-              GestureDetector(
-                onTap: onPickSpeed,
-                behavior: HitTestBehavior.opaque,
-                child: Container(
-                  constraints: const BoxConstraints(minWidth: 44),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  alignment: Alignment.center,
-                  decoration: ShapeDecoration(
-                    color: boostRate != null
-                        ? context.colorScheme.primary.withValues(alpha: 0.85)
-                        : const Color(0x33FFFFFF),
-                    shape: AppShape.full,
-                  ),
-                  child: Text(
-                    boostRate != null
-                        ? formatPlaybackRate(boostRate!)
-                        : speed.label,
+                  const SizedBox(width: 2),
+                  Text(
+                    '${_time(value.position)} / ${_time(duration)}',
                     style: AppTextStyle.caption1.of(context).copyWith(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
+                      fontSize: 11.5,
                       color: const Color(0xFFFFFFFF),
                     ),
                   ),
-                ),
+                  const Spacer(),
+                  _buildSpeedPill(),
+                  const SizedBox(width: 6),
+                  _iconButton(
+                    widget.fullscreen
+                        ? HoboGlyphs.fullscreenExit
+                        : HoboGlyphs.fullscreen,
+                    widget.fullscreen ? '退出全屏' : '全屏',
+                    widget.onToggleFullscreen,
+                  ),
+                ],
               ),
             ],
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildSpeedPill() {
+    return GestureDetector(
+      onTap: widget.onPickSpeed,
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        height: 30,
+        constraints: const BoxConstraints(minWidth: 46),
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        alignment: Alignment.center,
+        decoration: ShapeDecoration(
+          color: widget.boostRate != null
+              ? context.colorScheme.primary.withValues(alpha: 0.85)
+              : const Color(0x33FFFFFF),
+          shape: AppShape.full,
+        ),
+        child: Text(
+          widget.boostRate != null
+              ? formatPlaybackRate(widget.boostRate!)
+              : widget.speed.label,
+          style: AppTextStyle.caption1.of(context).copyWith(
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+            color: const Color(0xFFFFFFFF),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _iconButton(Glyph glyph, String label, VoidCallback onTap) {
+    return Semantics(
+      button: true,
+      label: label,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: SizedBox(
+          width: 40,
+          height: 40,
+          child: Center(
+            child: GlyphIcon(glyph, size: 22, color: const Color(0xFFFFFFFF)),
+          ),
+        ),
       ),
     );
   }

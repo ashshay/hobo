@@ -50,7 +50,7 @@
       <div>
         <p class="badge">
           <span class="dot" aria-hidden="true"></span>
-          最新版本 <strong>1.16.0</strong> · build 18
+          最新版本 <strong>1.17.0</strong> · build 19
         </p>
         <h1>微博客户端，<br><span>换个做法</span>。</h1>
         <p class="hero-lead">
@@ -202,7 +202,7 @@
             <p>
               在手机浏览器里打开
               <a href="https://github.com/ashshay/hobo/releases/latest">Releases 页面</a>，
-              点 <code>hobo-1.16.0-arm64.apk</code>。
+              点 <code>hobo-1.17.0-arm64.apk</code>。
             </p>
           </li>
           <li>
@@ -218,7 +218,7 @@
         <aside class="panel">
           <h3>这一版的包</h3>
           <dl class="spec">
-            <dt>版本</dt><dd>1.16.0（versionCode 18）</dd>
+            <dt>版本</dt><dd>1.17.0（versionCode 19）</dd>
             <dt>ABI</dt><dd>arm64-v8a</dd>
             <dt>大小</dt><dd>约 21 MB</dd>
             <dt>minSdk</dt><dd>24（Android 7.0）</dd>
@@ -230,7 +230,7 @@
           </p>
           <h3>用 adb 装</h3>
           <pre class="code"><code><span class="c"># 下载后</span>
-adb install -r hobo-1.16.0-arm64.apk</code></pre>
+adb install -r hobo-1.17.0-arm64.apk</code></pre>
         </aside>
       </div>
     </div>
@@ -245,6 +245,14 @@ adb install -r hobo-1.16.0-arm64.apk</code></pre>
       </div>
 
       <ol class="log">
+        <li>
+          <h3>1.17.0 <time>2026-11-29</time></h3>
+          <ul>
+            <li>新增<strong>横屏视频全屏</strong>：播放页底部新增全屏键（进入后整条控件浮在画面上、4 秒不动自动淡出，点画面叫回）；横屏视频进入全屏时锁到横屏并隐藏状态栏 / 导航条，返回键第一下退全屏、第二下才关页面，退出时把方向与系统栏还原。竖视频不强行转屏，只做全屏。</li>
+            <li>修复<strong>进度条拖不动、点着没反应</strong>：原进度条只有 4dp 高、且只有 <code>onTapDown</code>，手指一横向移动就被整页的跟手返回手势接管（拖条变成拖页面），点击也很难命中。现在改成整宽 32dp 命中区、按下即跳到对应位置、横向拖动持续跟手，并自己声明横向拖动手势——在命中测试里比整页返回到更深一层，竞技场里由进度条先拿到；两端还留出 20dp 避开系统手势边缘区。拖动期间目标位置会合并成一次 <code>seekTo</code>，不会把解码器排队排死。</li>
+            <li>新增<strong>发现页热搜榜入口</strong>：原来的「热搜」标题换成 <code>热搜榜 ›</code> 胶囊，点开是完整榜单页——分类胶囊与设置里勾选的一致、接口给多少条列多少条（不再截断 30 条）、名次前三高亮、带「热 / 新 / 沸 / 爆」角标、支持下拉刷新与失败重试；点某一条回到发现页直接搜它。</li>
+          </ul>
+        </li>
         <li>
           <h3>1.16.0 <time>2026-11-29</time></h3>
           <ul>

@@ -163,6 +163,13 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     }
   }
 
+  /// 点「热搜榜」胶囊：开完整榜单，回来时若选了某一条就直接搜它。
+  Future<void> _openHotBoard() async {
+    final picked = await openHotBoard(context, board: _hotBoard);
+    if (!mounted || picked == null || picked.isEmpty) return;
+    _submit(picked);
+  }
+
   void _submit(String text) {
     final query = text.trim();
     if (query.isEmpty) return;
@@ -549,11 +556,28 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
       children.add(
         Row(
           children: [
-            Text(
-              '热搜',
-              style: AppTextStyle.headline.of(context).copyWith(
-                fontSize: 15,
-                color: context.colorScheme.onSurface,
+            // 标题换成胶囊：点它开完整热搜榜（发现页只铺前 30 条，榜单页给全量）。
+            HoboCard(
+              radius: 999,
+              padding: const EdgeInsets.fromLTRB(14, 6, 9, 6),
+              onPressed: () => unawaited(_openHotBoard()),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '热搜榜',
+                    style: AppTextStyle.headline.of(context).copyWith(
+                      fontSize: 15,
+                      color: context.colorScheme.onSurface,
+                    ),
+                  ),
+                  const SizedBox(width: 1),
+                  GlyphIcon(
+                    Glyphs.chevronForward,
+                    size: 16,
+                    color: context.colorScheme.onSurfaceVariant,
+                  ),
+                ],
               ),
             ),
             const Spacer(),

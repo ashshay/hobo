@@ -18,6 +18,7 @@ import 'pages/detail_page.dart';
 import 'pages/dock_glass_settings_page.dart';
 import 'pages/edit_history_page.dart';
 import 'pages/font_settings_page.dart';
+import 'pages/hot_search_page.dart';
 import 'pages/image_viewer_page.dart';
 import 'pages/library_pages.dart';
 import 'pages/login_page.dart';
@@ -86,6 +87,14 @@ void openVideo(BuildContext context, VideoInfo video) {
 
 void openSearch(BuildContext context, {String query = ''}) {
   pushPage(context, SearchPage(initialQuery: query));
+}
+
+/// 打开完整热搜榜。选中某一条时返回它的标题，发现页拿到后直接发起搜索。
+Future<String?> openHotBoard(
+  BuildContext context, {
+  HotBoard board = HotBoard.realtime,
+}) {
+  return pushPage<String>(context, HotSearchPage(initialBoard: board));
 }
 
 void openTopic(BuildContext context, String query) {
