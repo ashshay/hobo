@@ -402,10 +402,13 @@ Future<void> showStatusActions(BuildContext context, Status status) async {
       (
         tag == FollowTag.special ? '取消特别关注' : '标记特别关注',
         () {
-          tags.set(
-            status.user!.id,
-            tag == FollowTag.special ? null : FollowTag.special,
-          );
+          final nextTag = tag == FollowTag.special ? null : FollowTag.special;
+          tags.set(status.user!.id, nextTag);
+          if (nextTag == null) {
+            repo.removeTaggedUser(status.user!.id);
+          } else {
+            repo.rememberTaggedUser(status.user!);
+          }
           showHoboToast(
             context,
             tag == FollowTag.special ? '已取消特别关注' : '已标记特别关注',

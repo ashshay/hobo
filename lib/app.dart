@@ -147,7 +147,6 @@ class _HoboAppState extends State<HoboApp> {
             textScale: settings.fontScale,
             minTextScale: fontScaleMin,
             maxTextScale: fontScaleMax,
-            fontWeightDelta: settings.fontWeightDelta,
             // 「模糊效果」是总开关：关掉时顶栏退回实色，底栏也不走玻璃 shader。
             // 液态玻璃固定标准档，不再让用户分级。
             liquidGlass: settings.blurEffects

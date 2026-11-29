@@ -420,6 +420,96 @@ class Store {
     _write('follows.json', o);
   }
 
+  // ---- 已关注博主索引（供搜索候选项即时推荐） ----
+
+  ({List<User> users, int updatedAt}) followedUsers(String ownerUid) {
+    if (ownerUid.isEmpty) return (users: const [], updatedAt: 0);
+    final root = _readObject('followed_users.json');
+    final accounts = root['accounts'];
+    if (accounts is! Map) return (users: const [], updatedAt: 0);
+    final entry = accounts[ownerUid];
+    if (entry is! Map) return (users: const [], updatedAt: 0);
+    final raw = entry['users'];
+    final out = <User>[];
+    if (raw is List) {
+      for (final item in raw) {
+        if (item is! Map) continue;
+        final user = User.from({
+          for (final e in item.entries) e.key.toString(): e.value,
+        });
+        if (user != null) {
+          out.add(user.following ? user : user.copyWith(following: true));
+        }
+      }
+    }
+    return (users: out, updatedAt: _toInt(entry['updatedAt']));
+  }
+
+  void saveFollowedUsers(
+    String ownerUid,
+    List<User> users, {
+    int? updatedAt,
+  }) {
+    if (ownerUid.isEmpty) return;
+    final root = _readObject('followed_users.json');
+    final accounts = root['accounts'] is Map
+        ? {
+            for (final e in (root['accounts'] as Map).entries)
+              e.key.toString(): e.value,
+          }
+        : <String, dynamic>{};
+    accounts[ownerUid] = {
+      'updatedAt': updatedAt ?? DateTime.now().millisecondsSinceEpoch,
+      'users': [
+        for (final user in users.take(1000))
+          (user.following ? user : user.copyWith(following: true)).toJson(),
+      ],
+    };
+    root['accounts'] = accounts;
+    _write('followed_users.json', root);
+  }
+
+  Map<String, User> taggedUsers() {
+    final root = _readObject('followed_users.json');
+    final raw = root['tagged'];
+    if (raw is! Map) return <String, User>{};
+    final out = <String, User>{};
+    for (final entry in raw.entries) {
+      if (entry.value is! Map) continue;
+      final user = User.from({
+        for (final e in (entry.value as Map).entries) e.key.toString(): e.value,
+      });
+      if (user != null) out[user.id] = user;
+    }
+    return out;
+  }
+
+  void saveTaggedUser(User user) {
+    if (user.id.isEmpty || user.name.isEmpty) return;
+    final root = _readObject('followed_users.json');
+    final tagged = root['tagged'] is Map
+        ? {
+            for (final e in (root['tagged'] as Map).entries)
+              e.key.toString(): e.value,
+          }
+        : <String, dynamic>{};
+    tagged[user.id] = user.toJson();
+    root['tagged'] = tagged;
+    _write('followed_users.json', root);
+  }
+
+  void removeTaggedUser(String uid) {
+    if (uid.isEmpty) return;
+    final root = _readObject('followed_users.json');
+    if (root['tagged'] is! Map) return;
+    final tagged = {
+      for (final e in (root['tagged'] as Map).entries)
+        if (e.key.toString() != uid) e.key.toString(): e.value,
+    };
+    root['tagged'] = tagged;
+    _write('followed_users.json', root);
+  }
+
   // ---- 最近访问的超话 ----
 
   List<SuperTopicSummary> recentSuperTopics() {

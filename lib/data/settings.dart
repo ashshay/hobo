@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'font_scale.dart';
 import 'models.dart';
 
 /// 信息流栏目。分组是账号里的数据，不写进枚举，由 [FeedTabSelection.group] 带上。
@@ -250,6 +251,9 @@ class Settings extends ChangeNotifier {
   int _darkMode = 0;
   double _fontScale = 1;
   int _fontWeightDelta = 0;
+
+  /// 分类排版微调（博主名 / 正文 / 转发 / 评论 / 楼中楼），与 [_fontScale] 相乘生效。
+  Map<FontCategory, FontTuning> _fontTuning = defaultFontTuning;
   int _accentColor = 0;
   int _mainTab = 0;
   FeedTabSelection _feedTab = const FeedTabSelection(FeedTabItem.follow);
@@ -302,6 +306,7 @@ class Settings extends ChangeNotifier {
     _fontWeightDelta = normalizeFontWeightDelta(
       _prefs.getInt('font_weight_delta') ?? 0,
     );
+    _fontTuning = decodeFontTuning(_prefs.getString('font_tuning'));
     _accentColor = _prefs.getInt('accent_color') ?? 0;
     _mainTab = _prefs.getInt('main_tab') ?? 0;
     final item = FeedTabItem.fromKey(
@@ -362,6 +367,9 @@ class Settings extends ChangeNotifier {
   bool get isDarkMode => _darkMode == 2;
   double get fontScale => _fontScale;
   int get fontWeightDelta => _fontWeightDelta;
+  Map<FontCategory, FontTuning> get fontTuning => Map.unmodifiable(_fontTuning);
+  FontTuning tuningOf(FontCategory category) =>
+      _fontTuning[category] ?? const FontTuning();
   int get accentColor => _accentColor;
   int get mainTab => _mainTab;
   FeedTabSelection get feedTab => _feedTab;
@@ -699,13 +707,52 @@ class Settings extends ChangeNotifier {
     notifyListeners();
   }
 
+  void applyFontTuning(FontCategory category, FontTuning tuning) {
+    if (tuningOf(category) == tuning) return;
+    _fontTuning = normalizeFontTuning({..._fontTuning, category: tuning});
+    if (isDefaultFontTuning(_fontTuning)) {
+      _prefs.remove('font_tuning');
+    } else {
+      _prefs.setString('font_tuning', encodeFontTuning(_fontTuning));
+    }
+    notifyListeners();
+  }
+
+  void adjustFontTuning(
+    FontCategory category, {
+    int scaleSteps = 0,
+    FontWeightChoice? weight,
+  }) {
+    final current = tuningOf(category);
+    applyFontTuning(
+      category,
+      current.copyWith(
+        scale: stepFontTuning(current.scale, scaleSteps),
+        weight: weight ?? current.weight,
+      ),
+    );
+  }
+
+  void resetFontTuning() {
+    if (isDefaultFontTuning(_fontTuning)) return;
+    _fontTuning = defaultFontTuning;
+    _prefs.remove('font_tuning');
+    notifyListeners();
+  }
+
   void resetTypography() {
-    if ((_fontScale - 1.0).abs() < 0.001 && _fontWeightDelta == 0) return;
+    if ((_fontScale - 1.0).abs() < 0.001 &&
+        _fontWeightDelta == 0 &&
+        isDefaultFontTuning(_fontTuning)) {
+      return;
+    }
     _fontScale = 1.0;
     _fontWeightDelta = 0;
+    _fontTuning = defaultFontTuning;
     _prefs
       ..setDouble('font_scale', 1.0)
-      ..setInt('font_weight_delta', 0);
+      ..setInt('font_weight_delta', 0)
+      ..remove('font_tuning');
     notifyListeners();
   }
 

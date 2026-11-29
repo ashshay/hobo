@@ -50,7 +50,7 @@
       <div>
         <p class="badge">
           <span class="dot" aria-hidden="true"></span>
-          最新版本 <strong>1.15.0</strong> · build 17
+          最新版本 <strong>1.16.0</strong> · build 18
         </p>
         <h1>微博客户端，<br><span>换个做法</span>。</h1>
         <p class="hero-lead">
@@ -202,7 +202,7 @@
             <p>
               在手机浏览器里打开
               <a href="https://github.com/ashshay/hobo/releases/latest">Releases 页面</a>，
-              点 <code>hobo-1.15.0-arm64.apk</code>。
+              点 <code>hobo-1.16.0-arm64.apk</code>。
             </p>
           </li>
           <li>
@@ -218,7 +218,7 @@
         <aside class="panel">
           <h3>这一版的包</h3>
           <dl class="spec">
-            <dt>版本</dt><dd>1.15.0（versionCode 17）</dd>
+            <dt>版本</dt><dd>1.16.0（versionCode 18）</dd>
             <dt>ABI</dt><dd>arm64-v8a</dd>
             <dt>大小</dt><dd>约 21 MB</dd>
             <dt>minSdk</dt><dd>24（Android 7.0）</dd>
@@ -230,7 +230,7 @@
           </p>
           <h3>用 adb 装</h3>
           <pre class="code"><code><span class="c"># 下载后</span>
-adb install -r hobo-1.15.0-arm64.apk</code></pre>
+adb install -r hobo-1.16.0-arm64.apk</code></pre>
         </aside>
       </div>
     </div>
@@ -245,6 +245,14 @@ adb install -r hobo-1.15.0-arm64.apk</code></pre>
       </div>
 
       <ol class="log">
+        <li>
+          <h3>1.16.0 <time>2026-11-29</time></h3>
+          <ul>
+            <li>同步 TiebaFrosted <strong>分类字号与字重调节方案</strong>：「字体与字号」页新增顶部微博/转发/评论/楼中楼实时预览，全局缩放（85%–130%）叠加 <strong>博主名 / 正文 / 转发 / 评论 / 楼中楼</strong> 五类独立调节（85%–135% 字号步进 + 默认/常规/中等/加粗/特粗五档字重胶囊），支持顶栏一键「全部重置」，并接入全站微博卡片、评论区、通知卡片、用户列表与编辑历史页。</li>
+            <li>修复<strong>评论区融合样式字体偏大</strong>：融合样式与卡片样式统一对齐 Hobo 基准层级（主微博正文 16pt &gt; 一级评论昵称/正文 15pt &gt; 转发与楼中楼 14pt &gt; 楼中楼横条 13pt &gt; 时间来源与点赞 12pt，融合头像收整至 36dp），不再大于主微博正文。</li>
+            <li>新增<strong>搜索候选项推荐已关注博主</strong>：输入搜索关键词时 0ms 本地即时匹配当前账号已关注博主与本机关注标记（特别/悄悄/本地关注），并结合分页预热与远端用户搜索补全超出缓存页的关注及自动清理已取关旧缓存；候选项顶部展示头像、命中词高亮昵称、认证/会员徽章、关注身份标签与备注/简介，点按直达博主主页。</li>
+          </ul>
+        </li>
         <li>
           <h3>1.15.0 <time>2026-11-29</time></h3>
           <ul>

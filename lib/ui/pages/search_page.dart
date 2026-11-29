@@ -5,15 +5,20 @@ import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../data/follow_tags.dart';
+import '../../data/followed_search.dart';
+import '../../data/font_scale.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
+import '../font_tuning.dart';
 import '../routes.dart';
 import '../widgets/capsule.dart';
 import '../widgets/common.dart';
 import '../widgets/feed_list.dart';
 import '../widgets/glyphs.dart';
 import '../widgets/pager.dart';
+import '../widgets/remote_image.dart';
 import '../widgets/user_list.dart';
 
 enum _SearchMode { feed, users, topics }
@@ -46,8 +51,12 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
   final Set<_SearchMode> _mounted = {_SearchMode.feed};
 
   String _query = '';
+  String _draft = '';
+  bool _updatingInput = false;
+  int _suggestSeq = 0;
   _SearchMode _mode = _SearchMode.feed;
   List<String> _suggestions = const [];
+  List<User> _followedCandidates = const [];
   List<HotItem> _hot = const [];
   HotBoard _hotBoard = HotBoard.realtime;
   bool _loadingHot = true;
@@ -61,11 +70,16 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
-    if (widget.initialQuery.isNotEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _submit(widget.initialQuery));
-    } else {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _loadHot());
-    }
+    _draft = widget.initialQuery.trim();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(context.read<Repo>().warmFollowedUsers());
+      if (widget.initialQuery.isNotEmpty) {
+        _submit(widget.initialQuery);
+      } else {
+        _loadHot();
+      }
+    });
     _input.addListener(_onInputChanged);
   }
 
@@ -88,26 +102,42 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
   }
 
   void _onInputChanged() {
-    if (_input.text.trim() == _query) return;
-    _debounce?.cancel();
+    if (_updatingInput) return;
     final text = _input.text.trim();
+    if (text == _draft && _query.isEmpty) return;
+    if (text == _query && _query.isNotEmpty) return;
+    _debounce?.cancel();
+    final seq = ++_suggestSeq;
     if (text.isEmpty) {
       setState(() {
-        _suggestions = const [];
+        _draft = '';
         _query = '';
+        _suggestions = const [];
+        _followedCandidates = const [];
       });
-      _loadHot();
+      if (_hot.isEmpty && !_loadingHot) _loadHot();
       return;
     }
+    final repo = context.read<Repo>();
+    final localFollowed = repo.matchFollowedUsersLocally(text);
+    setState(() {
+      _draft = text;
+      // 编辑关键词时回到候选项视图，随时能看到已关注博主推荐与关键词联想。
+      _query = '';
+      _suggestions = const [];
+      _followedCandidates = localFollowed;
+    });
     _debounce = Timer(const Duration(milliseconds: 280), () async {
-      if (!mounted) return;
-      try {
-        final repo = context.read<Repo>();
-        final suggestions = await repo.suggest(text);
-        if (mounted) setState(() => _suggestions = suggestions);
-      } on Object {
-        // 联想失败不影响直接搜索。
-      }
+      if (!mounted || seq != _suggestSeq) return;
+      final results = await Future.wait<Object?>([
+        repo.suggest(text).catchError((_) => const <String>[]),
+        repo.matchFollowedUsers(text).catchError((_) => localFollowed),
+      ]);
+      if (!mounted || seq != _suggestSeq || _query.isNotEmpty) return;
+      setState(() {
+        _suggestions = (results[0] as List<String>?) ?? const [];
+        _followedCandidates = (results[1] as List<User>?) ?? localFollowed;
+      });
     });
   }
 
@@ -137,17 +167,21 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     final query = text.trim();
     if (query.isEmpty) return;
     _debounce?.cancel();
+    _suggestSeq++;
+    _updatingInput = true;
     _input
       ..text = query
       ..selection = TextSelection.collapsed(offset: query.length);
-    _debounce?.cancel();
+    _updatingInput = false;
     _focus.unfocus();
     context.read<Settings>().pushSearchHistory(query);
     _feed?.dispose();
     _users?.dispose();
     setState(() {
       _query = query;
+      _draft = query;
       _suggestions = const [];
+      _followedCandidates = const [];
       _mode = _SearchMode.feed;
       _mounted
         ..clear()
@@ -231,7 +265,9 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
   }
 
   Widget _buildBody() {
-    if (_query.isEmpty) return _buildDiscover();
+    if (_query.isEmpty) {
+      return _draft.isNotEmpty ? _buildCandidates() : _buildDiscover();
+    }
     return Column(
       children: [
         Padding(
@@ -351,6 +387,120 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     }
   }
 
+  Widget _buildCandidates() {
+    final tags = context.watch<FollowTags>();
+    final draft = _draft;
+    final followed = _followedCandidates;
+    final suggestions = _suggestions.take(8).toList();
+    final hasExactSuggestion = suggestions.any(
+      (item) => item.trim().toLowerCase() == draft.toLowerCase(),
+    );
+    final children = <Widget>[];
+
+    if (followed.isNotEmpty) {
+      children.add(
+        Text(
+          '已关注博主',
+          style: AppTextStyle.headline.of(context).copyWith(
+            fontSize: 15,
+            color: context.colorScheme.onSurface,
+          ),
+        ),
+      );
+      children.add(const SizedBox(height: 8));
+      children.add(
+        HoboCard(
+          padding: EdgeInsets.zero,
+          child: ClipRSuperellipse(
+            borderRadius: BorderRadius.circular(hoboCardRadius),
+            child: Column(
+              children: [
+                for (var i = 0; i < followed.length; i++) ...[
+                  if (i > 0)
+                    Container(
+                      height: 0.5,
+                      margin: const EdgeInsets.only(left: 64),
+                      color: context.colorScheme.outlineVariant.withValues(
+                        alpha: 0.4,
+                      ),
+                    ),
+                  _FollowedCandidateRow(
+                    user: followed[i],
+                    query: draft,
+                    tag: tags.tagOf(followed[i].id),
+                    onPressed: () {
+                      _focus.unfocus();
+                      openUser(context, followed[i]);
+                    },
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+      children.add(const SizedBox(height: 20));
+    }
+
+    if (suggestions.isNotEmpty) {
+      children.add(
+        Text(
+          '联想',
+          style: AppTextStyle.headline.of(context).copyWith(
+            fontSize: 15,
+            color: context.colorScheme.onSurface,
+          ),
+        ),
+      );
+      children.add(const SizedBox(height: 8));
+      children.add(
+        HoboCard(
+          padding: EdgeInsets.zero,
+          child: ClipRSuperellipse(
+            borderRadius: BorderRadius.circular(hoboCardRadius),
+            child: Column(
+              children: [
+                for (final suggestion in suggestions)
+                  HoboRow(
+                    title: suggestion,
+                    leading: const GlyphIcon(Glyphs.search, size: 18),
+                    onPressed: () => _submit(suggestion),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+      children.add(const SizedBox(height: 12));
+    }
+
+    if (!hasExactSuggestion) {
+      children.add(
+        HoboCard(
+          padding: EdgeInsets.zero,
+          child: ClipRSuperellipse(
+            borderRadius: BorderRadius.circular(hoboCardRadius),
+            child: HoboRow(
+              title: '搜索「$draft」',
+              leading: const GlyphIcon(Glyphs.search, size: 18),
+              onPressed: () => _submit(draft),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return ListView(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        pageTopInset(context),
+        16,
+        pageBottomInset(context),
+      ),
+      children: children,
+    );
+  }
+
   Widget _buildDiscover() {
     final settings = context.watch<Settings>();
     final history = settings.searchHistory;
@@ -387,36 +537,6 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
                 onDeleted: () => settings.removeSearchHistory(item),
               ),
           ],
-        ),
-      );
-      children.add(const SizedBox(height: 20));
-    }
-
-    final suggestions = _suggestions;
-    if (suggestions.isNotEmpty) {
-      children.add(
-        Text(
-          '联想',
-          style: AppTextStyle.headline.of(context).copyWith(
-            fontSize: 15,
-            color: context.colorScheme.onSurface,
-          ),
-        ),
-      );
-      children.add(const SizedBox(height: 8));
-      children.add(
-        HoboCard(
-          padding: EdgeInsets.zero,
-          child: Column(
-            children: [
-              for (final suggestion in suggestions.take(8))
-                HoboRow(
-                  title: suggestion,
-                  leading: const GlyphIcon(Glyphs.search, size: 18),
-                  onPressed: () => _submit(suggestion),
-                ),
-            ],
-          ),
         ),
       );
       children.add(const SizedBox(height: 20));
@@ -510,6 +630,164 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
         pageBottomInset(context),
       ),
       children: children,
+    );
+  }
+}
+
+/// 搜索候选项中的已关注博主推荐行：展示头像、高亮昵称、关注身份标签与简介，点按直达主页。
+class _FollowedCandidateRow extends StatelessWidget {
+  const _FollowedCandidateRow({
+    required this.user,
+    required this.query,
+    required this.tag,
+    required this.onPressed,
+  });
+
+  final User user;
+  final String query;
+  final FollowTag? tag;
+  final VoidCallback onPressed;
+
+  String get _badgeLabel {
+    if (tag != null) return tag!.menuLabel;
+    if (user.specialFollow) return '特别关注';
+    return '已关注';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final nameStyle = context.tuneText(
+      AppTextStyle.subheadline,
+      FontCategory.author,
+      emphasized: true,
+      fontSize: 15,
+      color: scheme.onSurface,
+    );
+    final subStyle = AppTextStyle.caption1.of(context).copyWith(
+      fontSize: 12,
+      color: scheme.onSurfaceVariant,
+    );
+    final subtitleText = user.remark.isNotEmpty
+        ? '备注：${user.remark}'
+        : user.verifiedReason.isNotEmpty
+        ? user.verifiedReason
+        : user.description;
+
+    return PressSurface(
+      fill: const Color(0x00000000),
+      shape: AppShape.none,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      onPressed: onPressed,
+      child: Row(
+        children: [
+          Avatar(url: user.avatar, size: 38),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: _HighlightedText(
+                        text: user.name,
+                        query: query,
+                        style: nameStyle,
+                        highlightColor: scheme.primary,
+                      ),
+                    ),
+                    if (user.verified) ...[
+                      const SizedBox(width: 4),
+                      const VerifiedBadge(size: 13),
+                    ],
+                    if (user.membership != Membership.none) ...[
+                      const SizedBox(width: 4),
+                      MemberBadge(svip: user.membership == Membership.svip),
+                    ],
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 1.5,
+                      ),
+                      decoration: ShapeDecoration(
+                        color: scheme.primary.withValues(alpha: 0.12),
+                        shape: AppShape.full,
+                      ),
+                      child: Text(
+                        _badgeLabel,
+                        style: AppTextStyle.caption2.of(context).copyWith(
+                          fontSize: 10.5,
+                          height: 1.15,
+                          fontWeight: FontWeight.w600,
+                          color: scheme.primary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (subtitleText.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  user.remark.isNotEmpty
+                      ? _HighlightedText(
+                          text: subtitleText,
+                          query: query,
+                          style: subStyle,
+                          highlightColor: scheme.primary,
+                        )
+                      : Text(
+                          subtitleText,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: subStyle,
+                        ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          GlyphIcon(
+            Glyphs.chevronForward,
+            size: 16,
+            color: scheme.onSurfaceVariant,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HighlightedText extends StatelessWidget {
+  const _HighlightedText({
+    required this.text,
+    required this.query,
+    required this.style,
+    required this.highlightColor,
+  });
+
+  final String text;
+  final String query;
+  final TextStyle style;
+  final Color highlightColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final slices = highlightMatchSlices(text, query);
+    return Text.rich(
+      TextSpan(
+        style: style,
+        children: [
+          for (final slice in slices)
+            TextSpan(
+              text: slice.text,
+              style: slice.hit ? TextStyle(color: highlightColor) : null,
+            ),
+        ],
+      ),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
     );
   }
 }

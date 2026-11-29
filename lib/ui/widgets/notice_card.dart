@@ -1,7 +1,9 @@
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 
+import '../../data/font_scale.dart';
 import '../../data/models.dart';
+import '../font_tuning.dart';
 import 'common.dart';
 import 'remote_image.dart';
 import 'weibo_text.dart';
@@ -72,12 +74,13 @@ class NoticeCard extends StatelessWidget {
                                     : '微博用户',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: AppTextStyle.subheadline.of(context)
-                                    .copyWith(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w600,
-                                      color: scheme.onSurface,
-                                    ),
+                                style: context.tuneText(
+                                  AppTextStyle.subheadline,
+                                  FontCategory.author,
+                                  emphasized: true,
+                                  fontSize: 14,
+                                  color: scheme.onSurface,
+                                ),
                               ),
                             ),
                             if (author?.verified == true) ...[
@@ -111,7 +114,9 @@ class NoticeCard extends StatelessWidget {
                   WeiboText(
                     html: html,
                     maxLines: 4,
-                    style: AppTextStyle.body.of(context).copyWith(
+                    style: context.tuneText(
+                      AppTextStyle.body,
+                      FontCategory.comment,
                       fontSize: 14,
                       height: 1.4,
                       color: scheme.onSurface,
@@ -168,7 +173,9 @@ class _QuotedText extends StatelessWidget {
                 '@$name',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: AppTextStyle.caption1.of(context).copyWith(
+                style: context.tuneText(
+                  AppTextStyle.caption1,
+                  FontCategory.author,
                   fontSize: 12,
                   color: scheme.primary,
                 ),
@@ -180,7 +187,9 @@ class _QuotedText extends StatelessWidget {
               summary,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: AppTextStyle.body.of(context).copyWith(
+              style: context.tuneText(
+                AppTextStyle.body,
+                FontCategory.retweet,
                 fontSize: 13,
                 height: 1.4,
                 color: scheme.onSurfaceVariant,

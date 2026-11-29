@@ -1,307 +1,135 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../data/font_scale.dart';
 import '../../data/settings.dart';
+import '../font_tuning.dart';
 import '../widgets/app_icon.dart';
+import '../widgets/capsule.dart';
 import '../widgets/common.dart';
-import '../widgets/glyphs.dart';
 import '../widgets/remote_image.dart';
 
-/// 字体与字号调节页：顶部实时微博卡片预览，底部固定字号与粗细双滑块。
+/// 字体与字号：整体缩放 + 博主名 / 正文 / 转发 / 评论 / 楼中楼 分类微调，附实时预览。
 ///
-/// 拖动滑块时先驱动局部预览作用域（MediaQuery.textScaler + FontWeightScope）
-/// 做到 60fps 零闪烁预览，松手或点击快捷档位时立即落盘生效到全站。
-class FontSettingsPage extends StatefulWidget {
+/// 与 TiebaFrosted 保持同一套调节方案：顶部示例微博与评论对话实时反映五类文字变化，
+/// 下方先调全局缩放，再按分类微调字号（85%–135%，5% 一档）与字重（默认/常规/中等/加粗/特粗）。
+class FontSettingsPage extends StatelessWidget {
   const FontSettingsPage({super.key});
-
-  @override
-  State<FontSettingsPage> createState() => _FontSettingsPageState();
-}
-
-class _FontSettingsPageState extends State<FontSettingsPage> {
-  late double _scale;
-  late int _weightDelta;
-  Settings? _settings;
-
-  bool get _isModified =>
-      (_scale - 1.0).abs() >= 0.005 || _weightDelta != 0;
-
-  @override
-  void initState() {
-    super.initState();
-    final settings = context.read<Settings>();
-    _settings = settings;
-    _scale = settings.fontScale;
-    _weightDelta = settings.fontWeightDelta;
-  }
-
-  @override
-  void dispose() {
-    // 防止用户拖动中途直接系统侧滑返回时丢失最后一次调节值。
-    final settings = _settings;
-    if (settings != null) {
-      if ((settings.fontScale - _scale).abs() >= 0.001) {
-        settings.applyFontScale(_scale);
-      }
-      if (settings.fontWeightDelta != _weightDelta) {
-        settings.applyFontWeightDelta(_weightDelta);
-      }
-    }
-    super.dispose();
-  }
-
-  void _onScaleChanged(double raw) {
-    final next = normalizeFontScale(raw);
-    if ((next - _scale).abs() < 0.001) return;
-    HapticFeedback.selectionClick();
-    setState(() => _scale = next);
-  }
-
-  void _commitScale(double raw) {
-    final next = normalizeFontScale(raw);
-    setState(() => _scale = next);
-    context.read<Settings>().applyFontScale(next);
-  }
-
-  void _stepScale(double delta) {
-    final next = normalizeFontScale(_scale + delta);
-    if ((next - _scale).abs() < 0.001) return;
-    HapticFeedback.selectionClick();
-    _commitScale(next);
-  }
-
-  void _onWeightChanged(double raw) {
-    final next = normalizeFontWeightDelta(raw.round());
-    if (next == _weightDelta) return;
-    HapticFeedback.selectionClick();
-    setState(() => _weightDelta = next);
-  }
-
-  void _commitWeight(int value) {
-    final next = normalizeFontWeightDelta(value);
-    if (next != _weightDelta) HapticFeedback.selectionClick();
-    setState(() => _weightDelta = next);
-    context.read<Settings>().applyFontWeightDelta(next);
-  }
-
-  void _reset() {
-    HapticFeedback.selectionClick();
-    setState(() {
-      _scale = 1.0;
-      _weightDelta = 0;
-    });
-    context.read<Settings>().resetTypography();
-  }
 
   @override
   Widget build(BuildContext context) {
     final settings = context.watch<Settings>();
     final scheme = context.colorScheme;
-    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final scalePercent = (settings.fontScale * 100).round();
+    final untouched =
+        isDefaultFontTuning(settings.fontTuning) &&
+        (settings.fontScale - 1.0).abs() < 0.001;
 
     return HoboPage(
       title: '字体与字号',
       leading: const HoboBackButton(),
       actions: [
-        if (_isModified)
-          HoboBarAction(label: '恢复默认', onPressed: _reset),
+        if (!untouched)
+          HoboBarAction(
+            label: '全部重置',
+            onPressed: () {
+              HapticFeedback.selectionClick();
+              settings.resetTypography();
+            },
+          ),
       ],
-      body: Column(
+      body: ListView(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          pageTopInset(context),
+          16,
+          MediaQuery.paddingOf(context).bottom + 24,
+        ),
         children: [
-          Expanded(
-            child: MediaQuery(
-              data: MediaQuery.of(context).copyWith(
-                textScaler: TextScaler.linear(_scale),
-              ),
-              child: FontWeightScope(
-                delta: _weightDelta,
-                child: ListView(
-                  padding: EdgeInsets.fromLTRB(
-                    16,
-                    pageTopInset(context),
-                    16,
-                    16,
-                  ),
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(left: 4, bottom: 8),
-                      child: Text(
-                        '实时预览',
-                        style: AppTextStyle.footnote
-                            .of(context, emphasized: true)
-                            .copyWith(color: scheme.onSurfaceVariant),
-                      ),
-                    ),
-                    _PostPreviewCard(iconShape: settings.iconShape),
-                    const SizedBox(height: 12),
-                    const _HierarchyPreviewCard(),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          _ControlPanel(
-            scale: _scale,
-            weightDelta: _weightDelta,
-            bottomInset: bottomInset,
-            onScaleChanged: _onScaleChanged,
-            onScaleEnd: _commitScale,
-            onStepScale: _stepScale,
-            onQuickScale: _commitScale,
-            onWeightChanged: _onWeightChanged,
-            onWeightEnd: (raw) => _commitWeight(raw.round()),
-            onQuickWeight: _commitWeight,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// 模拟真实微博卡片的预览块：包含头像、昵称、时间来源、正文、话题链接、引用块与互动数。
-class _PostPreviewCard extends StatelessWidget {
-  const _PostPreviewCard({required this.iconShape});
-
-  final AppIconShape iconShape;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = context.colorScheme;
-    return HoboCard(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              HoboAppIcon(size: 40, shape: iconShape),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            'Hobo 排版预览',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppTextStyle.subheadline
-                                .of(context, emphasized: true)
-                                .copyWith(
-                                  fontSize: 15,
-                                  color: scheme.onSurface,
-                                ),
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        const VerifiedBadge(),
-                        const SizedBox(width: 4),
-                        const MemberBadge(svip: true),
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '刚刚 · 10:24 · Hobo 客户端 · 上海',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTextStyle.caption1.of(context).copyWith(
-                        fontSize: 12,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Text.rich(
-            TextSpan(
-              style: AppTextStyle.body.of(context).copyWith(
-                fontSize: 16,
-                height: 1.42,
-                color: scheme.onSurface,
-              ),
-              children: [
-                const TextSpan(
-                  text:
-                      '拖动下方滑块可实时调节全局字号与字体粗细。中英文混排 Hobo 2026 与数字 123,456 均会同步生效。',
-                ),
-                TextSpan(
-                  text: ' #字体排版预览#',
-                  style: TextStyle(color: scheme.primary),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 10),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(10),
-            decoration: ShapeDecoration(
-              color: scheme.surfaceContainerHigh.withValues(alpha: 0.6),
-              shape: AppShape.all(AppCorner.md),
-            ),
+          const _SectionTitle('预览'),
+          _FontPreview(iconShape: settings.iconShape),
+          const _SectionTitle('整体字号'),
+          HoboCard(
+            padding: const EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  '@评论示例',
-                  style: AppTextStyle.caption1
-                      .of(context, emphasized: true)
-                      .copyWith(fontSize: 12, color: scheme.primary),
+                Row(
+                  children: [
+                    Text(
+                      '全局缩放',
+                      style: AppTextStyle.subheadline.of(context).copyWith(
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                    const Spacer(),
+                    if (scalePercent != 100) ...[
+                      PressSurface(
+                        onPressed: () {
+                          HapticFeedback.selectionClick();
+                          settings.applyFontScale(1.0);
+                        },
+                        shape: AppShape.full,
+                        fill: scheme.primary.withValues(alpha: 0.12),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          child: Text(
+                            '重置 100%',
+                            style: AppTextStyle.caption2.of(context).copyWith(
+                              color: scheme.primary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    Text(
+                      '$scalePercent%',
+                      style: AppTextStyle.footnote
+                          .of(context, emphasized: true)
+                          .toTabular
+                          .copyWith(color: scheme.primary),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  '标题、正文与次要信息会随粗细档位按比例联动，保持清晰的视觉层次。',
-                  style: AppTextStyle.body.of(context).copyWith(
-                    fontSize: 14,
-                    height: 1.4,
-                    color: scheme.onSurfaceVariant,
-                  ),
+                const SizedBox(height: 8),
+                Slider(
+                  key: const ValueKey('font-scale-slider'),
+                  value: settings.fontScale.clamp(fontScaleMin, fontScaleMax),
+                  min: fontScaleMin,
+                  max: fontScaleMax,
+                  divisions: fontScaleDivisions,
+                  label: '$scalePercent%',
+                  onChanged: (value) {
+                    final next = normalizeFontScale(value);
+                    if ((next - settings.fontScale).abs() >= 0.001) {
+                      HapticFeedback.selectionClick();
+                    }
+                    settings.applyFontScale(next);
+                  },
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              _PreviewStat(glyph: HoboGlyphs.repost, label: '12'),
-              _PreviewStat(glyph: HoboGlyphs.comment, label: '38'),
-              _PreviewStat(glyph: HoboGlyphs.likeOutline, label: '128'),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _PreviewStat extends StatelessWidget {
-  const _PreviewStat({required this.glyph, required this.label});
-
-  final Glyph glyph;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = context.colorScheme.onSurfaceVariant;
-    return Expanded(
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          GlyphIcon(glyph, size: 17, color: color),
-          const SizedBox(width: 5),
-          Text(
-            label,
-            style: AppTextStyle.caption1.of(context).copyWith(
-              fontSize: 12,
-              color: color,
+          const _SectionTitle('分类微调'),
+          for (final category in FontCategory.values)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _CategoryCard(category: category),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 2, 4, 0),
+            child: Text(
+              '分类字号与全局缩放相乘生效；字重选「默认」时沿用各处原有设计。',
+              style: AppTextStyle.caption1.of(context).copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
             ),
           ),
         ],
@@ -310,304 +138,87 @@ class _PreviewStat extends StatelessWidget {
   }
 }
 
-/// 字重层级对照卡：一眼区分标题 / 正文 / 辅助信息的粗细差异。
-class _HierarchyPreviewCard extends StatelessWidget {
-  const _HierarchyPreviewCard();
+class _SectionTitle extends StatelessWidget {
+  const _SectionTitle(this.title);
+
+  final String title;
 
   @override
   Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 14, 4, 8),
+      child: Text(
+        title,
+        style: AppTextStyle.footnote
+            .of(context, emphasized: true)
+            .copyWith(color: context.colorScheme.onSurfaceVariant),
+      ),
+    );
+  }
+}
+
+class _CategoryCard extends StatelessWidget {
+  const _CategoryCard({required this.category});
+
+  final FontCategory category;
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = context.watch<Settings>();
     final scheme = context.colorScheme;
+    final tuning = settings.tuningOf(category);
     return HoboCard(
       padding: const EdgeInsets.all(14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '标题与重点文字 · Headline',
-            style: AppTextStyle.headline.of(context).copyWith(
-              color: scheme.onSurface,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '正文阅读样例 · Regular Body 0123456789',
-            style: AppTextStyle.body.of(context).copyWith(
-              fontSize: 15,
-              color: scheme.onSurface,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '时间、来源与说明文字 · Secondary Caption',
-            style: AppTextStyle.caption1.of(context).copyWith(
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '提示：支持可变字体的系统各档细腻过渡；部分仅含常规与粗体两档的系统字体在「偏粗 / 粗体」时中文会明显加粗。',
-            style: AppTextStyle.caption2.of(context).copyWith(
-              color: scheme.onSurfaceVariant.withValues(alpha: 0.78),
-              height: 1.4,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// 底部固定调节面板：字号滑块 + 粗细滑块。调节过程中面板位置不动，不跟手抖动。
-class _ControlPanel extends StatelessWidget {
-  const _ControlPanel({
-    required this.scale,
-    required this.weightDelta,
-    required this.bottomInset,
-    required this.onScaleChanged,
-    required this.onScaleEnd,
-    required this.onStepScale,
-    required this.onQuickScale,
-    required this.onWeightChanged,
-    required this.onWeightEnd,
-    required this.onQuickWeight,
-  });
-
-  final double scale;
-  final int weightDelta;
-  final double bottomInset;
-  final ValueChanged<double> onScaleChanged;
-  final ValueChanged<double> onScaleEnd;
-  final ValueChanged<double> onStepScale;
-  final ValueChanged<double> onQuickScale;
-  final ValueChanged<double> onWeightChanged;
-  final ValueChanged<double> onWeightEnd;
-  final ValueChanged<int> onQuickWeight;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = context.colorScheme;
-    final pct = (scale * 100).round();
-    final bodyWeight = shiftFontWeight(FontWeight.w400, weightDelta).value;
-    // 控制区文字缩放上限压在 1.1x，防止用户在 130% 大字号时把底部滑块区撑出屏幕。
-    final controlScaler = MediaQuery.textScalerOf(context).clamp(
-      minScaleFactor: 0.9,
-      maxScaleFactor: 1.1,
-    );
-
-    return MediaQuery(
-      data: MediaQuery.of(context).copyWith(textScaler: controlScaler),
-      child: Container(
-        decoration: ShapeDecoration(
-          color: context.surfaceLevel.next.colorOf(scheme),
-          shape: const RoundedSuperellipseBorder(
-            borderRadius: BorderRadius.vertical(
-              top: Radius.circular(AppCorner.xl),
-            ),
-          ),
-          shadows: [
-            BoxShadow(
-              color: scheme.shadow.withValues(
-                alpha: scheme.brightness == Brightness.dark ? 0.36 : 0.08,
-              ),
-              blurRadius: 18,
-              offset: const Offset(0, -4),
-            ),
-          ],
-        ),
-        padding: EdgeInsets.fromLTRB(20, 18, 20, bottomInset + 16),
+      child: SurfaceScope(
+        level: SurfaceLevel.card,
         child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // ---- 字号调节 ----
             Row(
               children: [
-                Text(
-                  '字号大小',
-                  style: AppTextStyle.subheadline
-                      .of(context, emphasized: true)
-                      .copyWith(color: scheme.onSurface),
-                ),
-                const Spacer(),
-                Text(
-                  fontScaleLabel(scale),
-                  style: AppTextStyle.footnote
-                      .of(context, emphasized: true)
-                      .toTabular
-                      .copyWith(color: scheme.primary),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Row(
-              children: [
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => onStepScale(-0.05),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 8,
-                    ),
-                    child: Text(
-                      'A',
-                      style: AppTextStyle.footnote.of(context).copyWith(
-                        fontSize: 13,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ),
                 Expanded(
-                  child: Slider(
-                    key: const ValueKey('font-scale-slider'),
-                    value: scale.clamp(fontScaleMin, fontScaleMax),
-                    min: fontScaleMin,
-                    max: fontScaleMax,
-                    divisions: fontScaleDivisions,
-                    label: '$pct%',
-                    onChanged: onScaleChanged,
-                    onChangeEnd: onScaleEnd,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        category.label,
+                        style: AppTextStyle.body
+                            .of(context, emphasized: true)
+                            .copyWith(color: scheme.onSurface),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        category.hint,
+                        style: AppTextStyle.caption1.of(context).copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => onStepScale(0.05),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 8,
-                    ),
-                    child: Text(
-                      'A',
-                      style: AppTextStyle.headline.of(context).copyWith(
-                        fontSize: 21,
-                        color: scheme.onSurface,
-                      ),
-                    ),
+                const SizedBox(width: 8),
+                _ScaleStepper(
+                  label: category.label,
+                  value: tuning.scale,
+                  onStep: (steps) => settings.adjustFontTuning(
+                    category,
+                    scaleSteps: steps,
                   ),
                 ),
               ],
             ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  _QuickTick(
-                    label: '85%',
-                    active: pct == 85,
-                    onTap: () => onQuickScale(0.85),
-                  ),
-                  _QuickTick(
-                    label: '标准 100%',
-                    active: pct == 100,
-                    onTap: () => onQuickScale(1.0),
-                  ),
-                  _QuickTick(
-                    label: '130%',
-                    active: pct == 130,
-                    onTap: () => onQuickScale(1.3),
-                  ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Container(
-                height: 0.5,
-                color: scheme.outlineVariant.withValues(alpha: 0.45),
-              ),
-            ),
-            // ---- 字体粗细调节 ----
-            Row(
-              children: [
-                Text(
-                  '字体粗细',
-                  style: AppTextStyle.subheadline
-                      .of(context, emphasized: true)
-                      .copyWith(color: scheme.onSurface),
-                ),
-                const Spacer(),
-                Text(
-                  '${fontWeightLabel(weightDelta)} · W$bodyWeight',
-                  style: AppTextStyle.footnote
-                      .of(context, emphasized: true)
-                      .toTabular
-                      .copyWith(color: scheme.primary),
-                ),
+            const SizedBox(height: 10),
+            HoboCapsule<FontWeightChoice>(
+              value: tuning.weight,
+              onChanged: (choice) =>
+                  settings.adjustFontTuning(category, weight: choice),
+              segments: const [
+                (FontWeightChoice.inherit, '默认'),
+                (FontWeightChoice.regular, '常规'),
+                (FontWeightChoice.medium, '中等'),
+                (FontWeightChoice.semibold, '加粗'),
+                (FontWeightChoice.bold, '特粗'),
               ],
-            ),
-            const SizedBox(height: 4),
-            Row(
-              children: [
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => onQuickWeight(weightDelta - 1),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 8,
-                    ),
-                    child: Text(
-                      '细',
-                      style: AppTextStyle.footnote.of(context).copyWith(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w300,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ),
-                Expanded(
-                  child: Slider(
-                    key: const ValueKey('font-weight-slider'),
-                    value: weightDelta
-                        .clamp(fontWeightDeltaMin, fontWeightDeltaMax)
-                        .toDouble(),
-                    min: fontWeightDeltaMin.toDouble(),
-                    max: fontWeightDeltaMax.toDouble(),
-                    divisions: fontWeightDeltaMax - fontWeightDeltaMin,
-                    label: fontWeightLabel(weightDelta),
-                    onChanged: onWeightChanged,
-                    onChangeEnd: onWeightEnd,
-                  ),
-                ),
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => onQuickWeight(weightDelta + 1),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 8,
-                    ),
-                    child: Text(
-                      '粗',
-                      style: AppTextStyle.footnote.of(context).copyWith(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: scheme.onSurface,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 18),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  for (var d = fontWeightDeltaMin;
-                      d <= fontWeightDeltaMax;
-                      d++)
-                    _QuickTick(
-                      label: fontWeightLabel(d),
-                      active: weightDelta == d,
-                      onTap: () => onQuickWeight(d),
-                    ),
-                ],
-              ),
             ),
           ],
         ),
@@ -616,33 +227,310 @@ class _ControlPanel extends StatelessWidget {
   }
 }
 
-class _QuickTick extends StatelessWidget {
-  const _QuickTick({
+class _ScaleStepper extends StatelessWidget {
+  const _ScaleStepper({
     required this.label,
-    required this.active,
-    required this.onTap,
+    required this.value,
+    required this.onStep,
   });
 
   final String label;
-  final bool active;
-  final VoidCallback onTap;
+  final double value;
+  final ValueChanged<int> onStep;
 
   @override
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-        child: Text(
-          label,
-          style: AppTextStyle.caption1.of(context).copyWith(
-            fontSize: 11.5,
-            fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-            color: active ? scheme.primary : scheme.onSurfaceVariant,
+    final isDefault = (value - 1.0).abs() < 0.001;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _StepButton(
+          label: '−',
+          semanticsLabel: '减小$label字号',
+          onPressed: value > minFontTuning + 0.001 ? () => onStep(-1) : null,
+        ),
+        SizedBox(
+          width: 52,
+          child: Text(
+            '${(value * 100).round()}%',
+            textAlign: TextAlign.center,
+            style: AppTextStyle.footnote
+                .of(context, emphasized: true)
+                .toTabular
+                .copyWith(
+                  color: isDefault ? scheme.onSurfaceVariant : scheme.primary,
+                ),
           ),
         ),
+        _StepButton(
+          label: '+',
+          semanticsLabel: '增大$label字号',
+          onPressed: value < maxFontTuning - 0.001 ? () => onStep(1) : null,
+        ),
+      ],
+    );
+  }
+}
+
+class _StepButton extends StatelessWidget {
+  const _StepButton({
+    required this.label,
+    required this.semanticsLabel,
+    required this.onPressed,
+  });
+
+  final String label;
+  final String semanticsLabel;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final enabled = onPressed != null;
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: semanticsLabel,
+      child: PressSurface(
+        onPressed: onPressed == null
+            ? null
+            : () {
+                HapticFeedback.selectionClick();
+                onPressed!();
+              },
+        shape: AppShape.full,
+        fill: context.raisedSurfaceLevel.colorOf(scheme),
+        child: SizedBox.square(
+          dimension: 30,
+          child: Center(
+            child: Text(
+              label,
+              style: AppTextStyle.headline.of(context).copyWith(
+                color: enabled ? scheme.onSurface : scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 排版预览：用示例微博与评论对话把五类文字同时摆出来，改哪一类立刻能看到。
+class _FontPreview extends StatelessWidget {
+  const _FontPreview({required this.iconShape});
+
+  final AppIconShape iconShape;
+
+  static const _author = 'Longquawl';
+  static const _body = '深思，快告诉我们答案！生命、宇宙以及一切的伟大问题到底是什么？';
+  static const _retweetAuthor = '@深思';
+  static const _retweetBody = '我需要七百五十万年来计算这个终极问题的答案。';
+  static const _commentAuthor = '深思';
+  static const _commentBody = '你们不会喜欢这个答案的。';
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final authorStyle = context.tuneText(
+      AppTextStyle.subheadline,
+      FontCategory.author,
+      emphasized: true,
+      fontSize: 15,
+      color: scheme.onSurface,
+    );
+    final bodyStyle = context.tuneText(
+      AppTextStyle.body,
+      FontCategory.body,
+      fontSize: 16,
+      height: 1.42,
+      color: scheme.onSurface,
+    );
+    final retweetAuthorStyle = context.tuneText(
+      AppTextStyle.caption1,
+      FontCategory.author,
+      fontSize: 12,
+      color: scheme.primary,
+    );
+    final retweetStyle = context.tuneText(
+      AppTextStyle.body,
+      FontCategory.retweet,
+      fontSize: 14,
+      height: 1.4,
+      color: scheme.onSurfaceVariant,
+    );
+    final commentStyle = context.tuneText(
+      AppTextStyle.subheadline,
+      FontCategory.comment,
+      fontSize: 15,
+      height: 1.45,
+      color: scheme.onSurface,
+    );
+    final metaStyle = AppTextStyle.caption1.of(context).copyWith(
+      fontSize: 12,
+      color: scheme.onSurfaceVariant,
+    );
+
+    return HoboCard(
+      padding: const EdgeInsets.all(14),
+      child: SurfaceScope(
+        level: SurfaceLevel.card,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                HoboAppIcon(size: 36, shape: iconShape),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              _author,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: authorStyle,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          const VerifiedBadge(),
+                          const SizedBox(width: 4),
+                          const MemberBadge(svip: true),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '刚刚 · 10:24 · Hobo 客户端',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: metaStyle,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text.rich(
+              TextSpan(
+                style: bodyStyle,
+                children: [
+                  const TextSpan(text: _body),
+                  TextSpan(
+                    text: ' #银河系漫游指南#',
+                    style: TextStyle(color: scheme.primary),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: ShapeDecoration(
+                color: scheme.surfaceContainerHigh.withValues(alpha: 0.6),
+                shape: AppShape.all(AppCorner.md),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(_retweetAuthor, style: retweetAuthorStyle),
+                  const SizedBox(height: 4),
+                  Text(_retweetBody, style: retweetStyle),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              height: 0.5,
+              color: scheme.outlineVariant.withValues(alpha: 0.5),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Text('1楼', style: metaStyle),
+                const SizedBox(width: 6),
+                Text(_commentAuthor, style: authorStyle),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(_commentBody, style: commentStyle),
+            const SizedBox(height: 10),
+            Builder(
+              builder: (innerContext) {
+                final blockLevel = innerContext.surfaceLevel.next;
+                return SurfaceScope(
+                  level: blockLevel,
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: ShapeDecoration(
+                      color: blockLevel.colorOf(scheme),
+                      shape: AppShape.all(AppCorner.md),
+                    ),
+                    child: const Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _PreviewSubLine(
+                          name: 'Longquawl',
+                          text: '我们必须知道！现在！',
+                        ),
+                        SizedBox(height: 6),
+                        _PreviewSubLine(
+                          name: '深思',
+                          text: '好吧，那个伟大问题的答案...42。',
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PreviewSubLine extends StatelessWidget {
+  const _PreviewSubLine({required this.name, required this.text});
+
+  final String name;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final subStyle = context.tuneText(
+      AppTextStyle.subheadline,
+      FontCategory.subcomment,
+      fontSize: 14,
+      height: 1.42,
+      color: scheme.onSurface,
+    );
+    final nameStyle = context.tuneText(
+      AppTextStyle.subheadline,
+      FontCategory.author,
+      emphasized: true,
+      fontSize: 14,
+      height: 1.42,
+      color: scheme.primary,
+    );
+    return Text.rich(
+      TextSpan(
+        style: subStyle,
+        children: [
+          TextSpan(text: name, style: nameStyle),
+          const TextSpan(text: '：'),
+          TextSpan(text: text),
+        ],
       ),
     );
   }

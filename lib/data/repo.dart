@@ -15,6 +15,7 @@ import 'composer_models.dart';
 import 'cookie_vault.dart';
 import 'emotions.dart';
 import 'follow_tags.dart';
+import 'followed_search.dart';
 import 'json.dart';
 import 'like_gate.dart';
 import 'links.dart';
@@ -29,6 +30,8 @@ const _webHeartbeatMs = 6 * 60 * 60 * 1000;
 const _likeCooldownMs = 1500;
 const _specialUidsTtlMs = 5 * 60 * 1000;
 const _followGroupsTtlMs = 10 * 60 * 1000;
+const _followedUsersTtlMs = 15 * 60 * 1000;
+const _followedSyncMaxPages = 10;
 const _groupFeedPageSize = 25;
 const _relationPageSize = 20;
 const _specialScanPages = 4;
@@ -167,6 +170,14 @@ class Repo extends ChangeNotifier {
   List<User> _cachedMentionFriends = const [];
   String? _cachedMentionUid;
   List<TopicSuggestion> _cachedHotspotTopics = const [];
+
+  String _followedUsersOwner = '';
+  Map<String, User> _followedUsers = <String, User>{};
+  int _followedUsersAt = 0;
+  bool _followedUsersDirty = false;
+  Future<List<User>>? _followedSyncPending;
+  bool _taggedUsersLoaded = false;
+  Map<String, User> _taggedUsers = <String, User>{};
 
   List<FollowGroup> _cachedFollowGroups = const [];
   int _cachedFollowGroupsAt = 0;
@@ -326,6 +337,11 @@ class Repo extends ChangeNotifier {
     _cachedMentionFriends = const [];
     _cachedMentionUid = null;
     _cachedHotspotTopics = const [];
+    _followedUsersOwner = '';
+    _followedUsers = <String, User>{};
+    _followedUsersAt = 0;
+    _followedUsersDirty = false;
+    _followedSyncPending = null;
   }
 
   Future<Config> _configFor(String cookie, {bool force = false}) async {
@@ -449,6 +465,11 @@ class Repo extends ChangeNotifier {
     _cachedMentionFriends = const [];
     _cachedMentionUid = null;
     _cachedHotspotTopics = const [];
+    _followedUsersOwner = '';
+    _followedUsers = <String, User>{};
+    _followedUsersAt = 0;
+    _followedUsersDirty = false;
+    _followedSyncPending = null;
     _voteCache.clear();
     _statusVoteIdCache.clear();
     _superTopicCheckInKey = '';
@@ -509,8 +530,25 @@ class Repo extends ChangeNotifier {
   }
 
   /// 「关注」流：走 `/feed/friends`，游标是 `max_id`。
-  Future<FeedPage> friends({String? maxId, bool force = false}) =>
-      _statusFeed('https://m.weibo.cn/feed/friends', maxId, force);
+  Future<FeedPage> friends({String? maxId, bool force = false}) async {
+    final page = await _statusFeed(
+      'https://m.weibo.cn/feed/friends',
+      maxId,
+      force,
+    );
+    if (hasSession() && page.items.isNotEmpty) {
+      final own = session?.uid ?? '';
+      _rememberFollowedUsers([
+        for (final status in page.items)
+          if (status.user != null &&
+              status.user!.id.isNotEmpty &&
+              status.user!.id != own &&
+              status.user!.following)
+            status.user!,
+      ]);
+    }
+    return page;
+  }
 
   Future<FeedPage> circle({String? maxId, bool force = false}) =>
       _statusFeed('https://m.weibo.cn/feed/circle', maxId, force);
@@ -708,6 +746,12 @@ class Repo extends ChangeNotifier {
       );
     final page = ordered.take(_tagFeedPageSize).toList();
     if (page.isEmpty) return const FeedPage([], null);
+    for (final (status, _) in page) {
+      final user = status.user;
+      if (user != null && user.id.isNotEmpty && followTags.tagOf(user.id) != null) {
+        rememberTaggedUser(user);
+      }
+    }
 
     final emittedOldest = <String, String>{};
     final emittedCount = <String, int>{};
@@ -2084,7 +2128,11 @@ class Repo extends ChangeNotifier {
     );
   }
 
-  Future<bool> follow(String uid, {required bool follow}) async {
+  Future<bool> follow(
+    String uid, {
+    required bool follow,
+    User? user,
+  }) async {
     final cookie = _loginCookie();
     final url = follow
         ? 'https://m.weibo.cn/api/friendships/create'
@@ -2104,6 +2152,17 @@ class Repo extends ChangeNotifier {
     }
     final ok = root.has('data') || root.intOf('ok', 0) == 1;
     if (!ok) throw ApiException(root.str('msg', '操作失败'));
+    if (follow) {
+      _ensureTaggedLoaded();
+      final known = user ?? _taggedUsers[uid];
+      if (known != null && known.name.isNotEmpty) {
+        rememberFollowedUser(known.copyWith(following: true));
+      } else {
+        _followedUsersDirty = true;
+      }
+    } else {
+      _evictFollowedUser(uid);
+    }
     Api.cache?.invalidate(
       Api.url(
         'https://m.weibo.cn/api/container/getIndex',
@@ -2600,17 +2659,38 @@ class Repo extends ChangeNotifier {
         User.from(root.obj('data')?.obj('userInfo'));
 
     final first = pick(await _get(url, cookie, force: force));
-    if (first != null) return first;
+    if (first != null) {
+      _syncFollowedFromProfile(first, cookie);
+      return first;
+    }
     if (!force) {
       final second = pick(await _get(url, cookie, force: true));
-      if (second != null) return second;
+      if (second != null) {
+        _syncFollowedFromProfile(second, cookie);
+        return second;
+      }
       final alt = Api.url(
         'https://m.weibo.cn/api/container/getIndex',
         {'containerid': '100505$uid'},
       );
-      return pick(await _get(alt, cookie, force: true));
+      final third = pick(await _get(alt, cookie, force: true));
+      if (third != null) _syncFollowedFromProfile(third, cookie);
+      return third;
     }
     return null;
+  }
+
+  void _syncFollowedFromProfile(User user, String? usedCookie) {
+    if (!hasSession() || usedCookie != session?.cookie) return;
+    if (user.id.isEmpty || user.id == session?.uid) return;
+    if (user.following) {
+      rememberFollowedUser(user);
+    } else {
+      _ensureFollowedLoaded();
+      if (_followedUsers.containsKey(user.id)) {
+        _evictFollowedUser(user.id);
+      }
+    }
   }
 
   Future<User?> profile(String uid, {bool force = false}) =>
@@ -2750,7 +2830,323 @@ class Repo extends ChangeNotifier {
       cookie(),
       force: force,
     );
-    return parseRelationUsers(root);
+    final users = parseRelationUsers(root);
+    if (own && kind == RelationKind.following && users.isNotEmpty) {
+      _rememberFollowedUsers([
+        for (final user in users)
+          user.following ? user : user.copyWith(following: true),
+      ]);
+    }
+    return users;
+  }
+
+  // ---- 已关注博主索引与搜索候选推荐 ----
+
+  void _ensureFollowedLoaded() {
+    final uid = session?.uid ?? '';
+    if (uid.isEmpty) {
+      _followedUsersOwner = '';
+      _followedUsers = <String, User>{};
+      _followedUsersAt = 0;
+      return;
+    }
+    if (_followedUsersOwner == uid) return;
+    _followedUsersOwner = uid;
+    final stored = store.followedUsers(uid);
+    _followedUsers = {for (final user in stored.users) user.id: user};
+    _followedUsersAt = stored.updatedAt;
+    _followedUsersDirty = false;
+  }
+
+  void _ensureTaggedLoaded() {
+    if (_taggedUsersLoaded) return;
+    _taggedUsersLoaded = true;
+    _taggedUsers = store.taggedUsers();
+  }
+
+  /// 记下一位当前账号已关注的博主（供搜索候选项即时匹配）。
+  void rememberFollowedUser(User user, {bool persist = true}) {
+    _rememberFollowedUsers([user], persist: persist);
+  }
+
+  void _rememberFollowedUsers(Iterable<User> users, {bool persist = true}) {
+    final ownerUid = session?.uid ?? '';
+    if (ownerUid.isEmpty) return;
+    _ensureFollowedLoaded();
+    var changed = false;
+    for (final raw in users) {
+      if (raw.id.isEmpty || raw.name.isEmpty || raw.id == ownerUid) continue;
+      final normalized = raw.following ? raw : raw.copyWith(following: true);
+      final prev = _followedUsers[normalized.id];
+      final merged = prev == null
+          ? normalized
+          : mergeUserSnapshot(prev, normalized);
+      if (prev == null ||
+          prev.name != merged.name ||
+          prev.remark != merged.remark ||
+          prev.avatar != merged.avatar ||
+          prev.verified != merged.verified ||
+          prev.description != merged.description ||
+          prev.verifiedReason != merged.verifiedReason ||
+          prev.specialFollow != merged.specialFollow ||
+          prev.followers != merged.followers) {
+        _followedUsers[merged.id] = merged;
+        changed = true;
+      }
+    }
+    if (changed && persist) {
+      store.saveFollowedUsers(
+        ownerUid,
+        _followedUsers.values.toList(),
+        updatedAt: _followedUsersAt > 0
+            ? _followedUsersAt
+            : DateTime.now().millisecondsSinceEpoch,
+      );
+    }
+  }
+
+  void _evictFollowedUser(String uid, {bool persist = true}) {
+    final ownerUid = session?.uid ?? '';
+    if (ownerUid.isEmpty || uid.isEmpty) return;
+    _ensureFollowedLoaded();
+    if (_followedUsers.remove(uid) == null) return;
+    if (persist) {
+      store.saveFollowedUsers(
+        ownerUid,
+        _followedUsers.values.toList(),
+        updatedAt: _followedUsersAt > 0
+            ? _followedUsersAt
+            : DateTime.now().millisecondsSinceEpoch,
+      );
+    }
+  }
+
+  /// 记下一位本机打了「特别 / 悄悄 / 本地」关注标记的博主快照。
+  void rememberTaggedUser(User user) {
+    if (user.id.isEmpty || user.name.isEmpty) return;
+    _ensureTaggedLoaded();
+    final prev = _taggedUsers[user.id];
+    final merged = prev == null ? user : mergeUserSnapshot(prev, user);
+    _taggedUsers[user.id] = merged;
+    store.saveTaggedUser(merged);
+  }
+
+  /// 清除本机关注标记时移除对应快照（若微博账号仍关注对方，在线缓存不受影响）。
+  void removeTaggedUser(String uid) {
+    if (uid.isEmpty) return;
+    _ensureTaggedLoaded();
+    if (_taggedUsers.remove(uid) != null) {
+      store.removeTaggedUser(uid);
+    }
+  }
+
+  Iterable<User> _knownFollowedSnapshot() {
+    _ensureFollowedLoaded();
+    _ensureTaggedLoaded();
+    final out = <String, User>{};
+    if (hasSession()) {
+      out.addAll(_followedUsers);
+    }
+    for (final entry in _taggedUsers.entries) {
+      if (followTags.tagOf(entry.key) == null) continue;
+      final prev = out[entry.key];
+      out[entry.key] = prev == null
+          ? entry.value
+          : mergeUserSnapshot(prev, entry.value);
+    }
+    return out.values;
+  }
+
+  /// 后台预热当前账号的已关注博主列表（分页拉取并落盘），供搜索框 0ms 本地联想。
+  Future<List<User>> warmFollowedUsers({bool force = false}) {
+    if (!hasSession()) return Future.value(const []);
+    _ensureFollowedLoaded();
+    final fresh =
+        !_followedUsersDirty &&
+        _followedUsers.isNotEmpty &&
+        DateTime.now().millisecondsSinceEpoch - _followedUsersAt <
+            _followedUsersTtlMs;
+    if (!force && fresh) {
+      return Future.value(_followedUsers.values.toList());
+    }
+    final pending = _followedSyncPending;
+    if (pending != null) return pending;
+    final future = _syncFollowedUsers(force: force);
+    _followedSyncPending = future;
+    future.whenComplete(() {
+      if (identical(_followedSyncPending, future)) {
+        _followedSyncPending = null;
+      }
+    });
+    return future;
+  }
+
+  Future<List<User>> _syncFollowedUsers({required bool force}) async {
+    final activeCookie = session?.cookie;
+    if (activeCookie == null) return const [];
+    final ownerUid = await ownUid();
+    if (ownerUid.isEmpty) return const [];
+
+    final fetched = <String, User>{};
+    var useRelationsFallback = false;
+    var reachedEnd = false;
+
+    for (var page = 1; page <= _followedSyncMaxPages; page++) {
+      List<User> batch = const [];
+      if (!useRelationsFallback) {
+        try {
+          final root = await _get(
+            Api.url('https://m.weibo.cn/api/friendships/friends', {
+              'page': '$page',
+            }),
+            activeCookie,
+            force: force && page == 1,
+          );
+          final arr = root.obj('data')?.arr('users') ?? const [];
+          batch = [
+            for (final item in arr)
+              if (User.from(jObj(item)) case final user?)
+                user.following ? user : user.copyWith(following: true),
+          ];
+        } on Object {
+          batch = const [];
+        }
+        if (page == 1 && batch.isEmpty) {
+          useRelationsFallback = true;
+        }
+      }
+      if (useRelationsFallback) {
+        try {
+          final users = await relations(
+            ownerUid,
+            RelationKind.following,
+            page: page,
+            force: force && page == 1,
+          );
+          batch = [
+            for (final user in users)
+              user.following ? user : user.copyWith(following: true),
+          ];
+        } on Object {
+          break;
+        }
+      }
+      if (batch.isEmpty) {
+        reachedEnd = true;
+        break;
+      }
+      var added = 0;
+      for (final user in batch) {
+        if (user.id.isEmpty || user.name.isEmpty || user.id == ownerUid) {
+          continue;
+        }
+        if (!fetched.containsKey(user.id)) added++;
+        final prev = fetched[user.id];
+        fetched[user.id] = prev == null
+            ? user
+            : mergeUserSnapshot(prev, user);
+      }
+      if (added == 0) {
+        reachedEnd = true;
+        break;
+      }
+    }
+
+    // 同步期间如果切换了账号或退出登录，丢弃这批旧账号结果。
+    if (!hasSession() || (session?.uid ?? '') != ownerUid) return const [];
+
+    _ensureFollowedLoaded();
+    if (fetched.isNotEmpty) {
+      if (reachedEnd) {
+        final next = <String, User>{};
+        for (final entry in fetched.entries) {
+          final prev = _followedUsers[entry.key];
+          next[entry.key] = prev == null
+              ? entry.value
+              : mergeUserSnapshot(prev, entry.value);
+        }
+        _followedUsers = next;
+      } else {
+        for (final entry in fetched.entries) {
+          final prev = _followedUsers[entry.key];
+          _followedUsers[entry.key] = prev == null
+              ? entry.value
+              : mergeUserSnapshot(prev, entry.value);
+        }
+      }
+      _followedUsersAt = DateTime.now().millisecondsSinceEpoch;
+      _followedUsersDirty = false;
+      store.saveFollowedUsers(
+        ownerUid,
+        _followedUsers.values.toList(),
+        updatedAt: _followedUsersAt,
+      );
+      if (_cachedMentionFriends.isEmpty || _cachedMentionUid != ownerUid) {
+        _cachedMentionFriends = _followedUsers.values.take(40).toList();
+        _cachedMentionUid = ownerUid;
+      }
+    }
+    return _followedUsers.values.toList();
+  }
+
+  /// 本地即时匹配已关注博主（0ms，不发网络请求）：覆盖在线关注缓存与本机关注标记。
+  List<User> matchFollowedUsersLocally(String query, {int limit = 5}) {
+    return matchFollowedCandidates(
+      query: query,
+      followed: _knownFollowedSnapshot(),
+      tagOf: followTags.tagOf,
+      limit: limit,
+    );
+  }
+
+  /// 完整匹配已关注博主：结合预热的关注列表与用户搜索结果（补齐超出缓存页数的关注，
+  /// 并顺手清理在网页端已取关的旧缓存）。
+  Future<List<User>> matchFollowedUsers(String query, {int limit = 5}) async {
+    final clean = normalizeFollowedQuery(query);
+    if (clean.isEmpty) return const [];
+
+    var remoteHits = const <User>[];
+    if (hasSession()) {
+      final results = await Future.wait<Object?>([
+        warmFollowedUsers().catchError((_) => const <User>[]),
+        searchUsers(
+          clean,
+          page: 1,
+          force: false,
+        ).catchError((_) => const <User>[]),
+      ]);
+      final searched = (results[1] as List<User>?) ?? const <User>[];
+      final own = session?.uid ?? '';
+      final followedRemote = <User>[];
+      for (final user in searched) {
+        if (user.id.isEmpty || user.id == own) continue;
+        if (user.following) {
+          followedRemote.add(user);
+        } else if (followTags.tagOf(user.id) != null) {
+          followedRemote.add(user);
+        } else {
+          _ensureFollowedLoaded();
+          if (_followedUsers.containsKey(user.id)) {
+            _evictFollowedUser(user.id);
+          }
+        }
+      }
+      if (followedRemote.isNotEmpty) {
+        _rememberFollowedUsers([
+          for (final user in followedRemote)
+            if (user.following) user,
+        ]);
+      }
+      remoteHits = followedRemote;
+    }
+
+    return matchFollowedCandidates(
+      query: clean,
+      followed: _knownFollowedSnapshot(),
+      remoteHits: remoteHits,
+      tagOf: followTags.tagOf,
+      limit: limit,
+    );
   }
 
   Future<FeedPage> favorites({String? cursor, bool force = false}) async =>

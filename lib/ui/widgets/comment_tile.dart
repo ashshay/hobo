@@ -2,8 +2,10 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
+import '../../data/font_scale.dart';
 import '../../data/models.dart';
 import '../../data/settings.dart';
+import '../font_tuning.dart';
 import 'common.dart';
 import 'glyphs.dart';
 import 'press_scale.dart';
@@ -61,7 +63,6 @@ class CommentTile extends StatelessWidget {
       authorId.isNotEmpty && comment.user?.id == authorId;
 
   @override
-  @override
   Widget build(BuildContext context) {
     // 楼中楼里的单条回复保持小卡片，只有一级评论跟随「评论区样式」。
     if (style == CommentStyle.merged && !nested) return _buildMerged(context);
@@ -69,6 +70,13 @@ class CommentTile extends StatelessWidget {
   }
 
   Widget _buildCard(BuildContext context) {
+    final nameStyle = context.tuneText(
+      AppTextStyle.subheadline,
+      FontCategory.author,
+      emphasized: true,
+      fontSize: nested ? 14 : 15,
+      color: context.colorScheme.onSurface,
+    );
     return Padding(
       padding: EdgeInsets.only(bottom: nested ? 8 : 10),
       child: HoboCard(
@@ -91,13 +99,7 @@ class CommentTile extends StatelessWidget {
                   child: _nameRow(
                     context,
                     showMeta: true,
-                    nameStyle: AppTextStyle.headline.of(context).copyWith(
-                      color: context.colorScheme.onSurface,
-                      fontWeight: FontWeightScope.resolve(
-                        context,
-                        FontWeight.w600,
-                      ),
-                    ),
+                    nameStyle: nameStyle,
                   ),
                 ),
               ],
@@ -112,39 +114,46 @@ class CommentTile extends StatelessWidget {
     );
   }
 
-  /// 融合样式：照 TiebaFrosted 的融合排版——没有卡片底，头像放大到 40，
-  /// 昵称加粗、正文用正文级字号，时间与点赞落在同一行，楼中楼收成一条圆角横条。
+  /// 融合样式：没有卡片底，头像、昵称、正文、时间与点赞顺排，楼中楼收成一条圆角横条。
+  /// 字号与卡片样式及主微博保持同一套层级（主微博 16pt > 评论 15pt > 楼中楼 14pt > 元信息 12pt）。
   Widget _buildMerged(BuildContext context) {
     final scheme = context.colorScheme;
     final meta = _metaText();
     final replyTotal = comment.replyCount > 0
         ? comment.replyCount
         : comment.replies.length;
-    final nameStyle = AppTextStyle.body.of(context).copyWith(
+    final nameStyle = context.tuneText(
+      AppTextStyle.subheadline,
+      FontCategory.author,
+      emphasized: true,
+      fontSize: 15,
       color: scheme.onSurface,
-      fontWeight: FontWeightScope.resolve(context, FontWeight.w700),
     );
-    final bodyStyle = AppTextStyle.body.of(
-      context,
-    ).copyWith(color: scheme.onSurface, height: 1.45);
+    final bodyStyle = context.tuneText(
+      AppTextStyle.subheadline,
+      FontCategory.comment,
+      fontSize: 15,
+      height: 1.45,
+      color: scheme.onSurface,
+    );
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onLongPress: onLongPress,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(0, 2, 0, 18),
+        padding: const EdgeInsets.fromLTRB(0, 2, 0, 16),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _avatar(context, size: 40),
-            const SizedBox(width: 12),
+            _avatar(context, size: 36),
+            const SizedBox(width: 10),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   _nameRow(context, showMeta: false, nameStyle: nameStyle),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 5),
                   _content(context, bodyStyle: bodyStyle, showReplies: false),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 6),
                   Row(
                     children: [
                       if (meta.isNotEmpty)
@@ -153,7 +162,8 @@ class CommentTile extends StatelessWidget {
                             meta,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: AppTextStyle.footnote.of(context).copyWith(
+                            style: AppTextStyle.caption1.of(context).copyWith(
+                              fontSize: 12,
                               color: scheme.onSurfaceVariant,
                             ),
                           ),
@@ -169,7 +179,7 @@ class CommentTile extends StatelessWidget {
                     ],
                   ),
                   if (replyTotal > 0 && onOpenReplies != null) ...[
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 8),
                     _MergedRepliesBar(
                       total: replyTotal,
                       onPressed: onOpenReplies,
@@ -224,9 +234,13 @@ class CommentTile extends StatelessWidget {
     final meta = _metaText();
     final style =
         nameStyle ??
-        AppTextStyle.subheadline
-            .of(context, emphasized: true)
-            .copyWith(fontSize: nested ? 14 : 15, color: scheme.onSurface);
+        context.tuneText(
+          AppTextStyle.subheadline,
+          FontCategory.author,
+          emphasized: true,
+          fontSize: nested ? 14 : 15,
+          color: scheme.onSurface,
+        );
     return GestureDetector(
       onTap: user == null ? null : () => onUser?.call(user),
       behavior: HitTestBehavior.opaque,
@@ -263,7 +277,8 @@ class CommentTile extends StatelessWidget {
               meta,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: AppTextStyle.footnote.of(context).copyWith(
+              style: AppTextStyle.caption1.of(context).copyWith(
+                fontSize: 12,
                 color: scheme.onSurfaceVariant,
               ),
             ),
@@ -281,7 +296,9 @@ class CommentTile extends StatelessWidget {
     final scheme = context.colorScheme;
     final style =
         bodyStyle ??
-        AppTextStyle.subheadline.of(context).copyWith(
+        context.tuneText(
+          AppTextStyle.subheadline,
+          nested ? FontCategory.subcomment : FontCategory.comment,
           fontSize: nested ? 14 : 15,
           height: 1.45,
           color: scheme.onSurface,
@@ -313,7 +330,9 @@ class CommentTile extends StatelessWidget {
             html: _replyHtml(comment.reply!),
             maxLines: 3,
             onLink: onLink,
-            style: AppTextStyle.footnote.of(context).copyWith(
+            style: context.tuneText(
+              AppTextStyle.footnote,
+              FontCategory.subcomment,
               fontSize: 12.5,
               height: 1.4,
               color: scheme.onSurfaceVariant,
@@ -454,14 +473,21 @@ class _ReplyBlock extends StatelessWidget {
         builder: (context) {
           final scheme = context.colorScheme;
           final fill = context.raisedSurfaceLevel.colorOf(scheme);
-          final bodyStyle = AppTextStyle.subheadline.of(context).copyWith(
+          final bodyStyle = context.tuneText(
+            AppTextStyle.subheadline,
+            FontCategory.subcomment,
             fontSize: 14,
             height: 1.42,
             color: scheme.onSurface,
           );
-          final nameStyle = AppTextStyle.subheadline
-              .of(context, emphasized: true)
-              .copyWith(fontSize: 14, height: 1.42, color: scheme.primary);
+          final nameStyle = context.tuneText(
+            AppTextStyle.subheadline,
+            FontCategory.author,
+            emphasized: true,
+            fontSize: 14,
+            height: 1.42,
+            color: scheme.primary,
+          );
           // 撑满正文宽度：块里是几行长短不一的回复，按内容收缩的话每层卡片
           // 宽窄都不一样，一列看下来像没对齐。
           return SizedBox(
@@ -492,7 +518,9 @@ class _ReplyBlock extends StatelessWidget {
                                   replies[i].user?.id == authorId)
                                 TextSpan(
                                   text: ' 楼主',
-                                  style: nameStyle.copyWith(fontSize: 11.5),
+                                  style: nameStyle.copyWith(
+                                    fontSize: (nameStyle.fontSize ?? 14) * 0.82,
+                                  ),
                                 ),
                               if (replies[i].reply?.user?.name.isNotEmpty == true)
                                 TextSpan(
@@ -590,28 +618,31 @@ class _MergedLikeButton extends StatelessWidget {
             children: [
               Text(
                 '赞',
-                style: AppTextStyle.footnote.of(context).copyWith(color: color),
+                style: AppTextStyle.caption1.of(context).copyWith(
+                  fontSize: 12,
+                  color: color,
+                ),
               ),
               if (likes > 0) ...[
                 const SizedBox(width: 4),
                 Text(
                   '$likes',
-                  style: AppTextStyle.footnote
+                  style: AppTextStyle.caption1
                       .of(context, emphasized: liked)
-                      .copyWith(color: color),
+                      .copyWith(fontSize: 12, color: color),
                 ),
               ],
-              const SizedBox(width: 5),
+              const SizedBox(width: 4),
               if (context.disableAnimations)
                 GlyphIcon(
                   HoboGlyphs.like,
-                  size: 17,
+                  size: 16,
                   color: color,
                   fill: liked ? 1 : 0,
                 )
               else
                 IconTheme(
-                  data: IconThemeData(size: 17, color: color),
+                  data: IconThemeData(size: 16, color: color),
                   child: AnimatedGlyph(glyph: HoboGlyphs.like, filled: liked),
                 ),
             ],
@@ -639,10 +670,10 @@ class _MergedRepliesBar extends StatelessWidget {
       child: SizedBox(
         width: double.infinity,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
           child: Text(
             '查看全部 $total 条回复',
-            style: AppTextStyle.subheadline
+            style: AppTextStyle.footnote
                 .of(context, emphasized: true)
                 .copyWith(color: context.colorScheme.primary),
           ),

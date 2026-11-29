@@ -18,6 +18,7 @@ class User {
   const User({
     required this.id,
     required this.name,
+    this.remark = '',
     this.avatar = '',
     this.verified = false,
     this.following = false,
@@ -35,6 +36,7 @@ class User {
 
   final String id;
   final String name;
+  final String remark;
   final String avatar;
   final bool verified;
   final bool following;
@@ -62,6 +64,7 @@ class User {
 
   User copyWith({
     String? name,
+    String? remark,
     String? avatar,
     bool? verified,
     bool? following,
@@ -76,6 +79,7 @@ class User {
     return User(
       id: id,
       name: name ?? this.name,
+      remark: remark ?? this.remark,
       avatar: avatar ?? this.avatar,
       verified: verified ?? this.verified,
       following: following ?? this.following,
@@ -95,6 +99,7 @@ class User {
   Map<String, dynamic> toJson() => {
     'id': id,
     'screen_name': name,
+    if (remark.isNotEmpty) 'remark': remark,
     'avatar_large': avatar,
     'verified': verified,
     'following': following,
@@ -116,6 +121,7 @@ class User {
     return User(
       id: id,
       name: o.str('screen_name'),
+      remark: o.str('remark'),
       avatar: firstNonEmpty([
         o.str('avatar_hd'),
         o.str('avatar_large'),

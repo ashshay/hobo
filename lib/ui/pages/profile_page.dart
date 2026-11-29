@@ -251,7 +251,7 @@ class _ProfilePageState extends State<ProfilePage>
     final next = !_following;
     setState(() => _following = next);
     try {
-      await repo.follow(_uid, follow: next);
+      await repo.follow(_uid, follow: next, user: _user);
       if (mounted) showHoboToast(context, next ? '已关注' : '已取消关注');
     } on Object catch (e) {
       if (!mounted) return;
@@ -849,6 +849,7 @@ class _ProfilePageState extends State<ProfilePage>
   }
 
   Future<void> _showMore(User user) async {
+    final repo = context.read<Repo>();
     final tags = context.read<FollowTags>();
     final current = tags.tagOf(user.id);
     final actions = <(String, VoidCallback)>[];
@@ -858,7 +859,15 @@ class _ProfilePageState extends State<ProfilePage>
       for (final tag in FollowTag.values) {
         actions.add((
           current == tag ? '取消${tag.menuLabel}' : '标记为${tag.menuLabel}',
-          () => tags.set(user.id, current == tag ? null : tag),
+          () {
+            final nextTag = current == tag ? null : tag;
+            tags.set(user.id, nextTag);
+            if (nextTag == null) {
+              repo.removeTaggedUser(user.id);
+            } else {
+              repo.rememberTaggedUser(user);
+            }
+          },
         ));
       }
     }

@@ -2,8 +2,10 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
+import '../../data/font_scale.dart';
 import '../../data/links.dart';
 import '../../data/models.dart';
+import '../font_tuning.dart';
 import '../theme.dart';
 import 'common.dart';
 import 'glyphs.dart';
@@ -113,7 +115,9 @@ class StatusCard extends StatelessWidget {
           const SizedBox(height: 8),
           WeiboText(
             html: status.textHtml,
-            style: AppTextStyle.body.of(context).copyWith(
+            style: context.tuneText(
+              AppTextStyle.body,
+              FontCategory.body,
               fontSize: 16,
               height: 1.42,
               color: context.colorScheme.onSurface,
@@ -245,12 +249,13 @@ class _Header extends StatelessWidget {
                         user?.name ?? '微博',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: AppTextStyle.subheadline
-                            .of(context, emphasized: true)
-                            .copyWith(
-                              fontSize: 15,
-                              color: context.colorScheme.onSurface,
-                            ),
+                        style: context.tuneText(
+                          AppTextStyle.subheadline,
+                          FontCategory.author,
+                          emphasized: true,
+                          fontSize: 15,
+                          color: context.colorScheme.onSurface,
+                        ),
                       ),
                     ),
                     if (user?.verified == true) ...[
@@ -827,7 +832,9 @@ class RetweetBlock extends StatelessWidget {
                       '@${status.user?.name ?? ''}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: AppTextStyle.caption1.of(context).copyWith(
+                      style: context.tuneText(
+                        AppTextStyle.caption1,
+                        FontCategory.author,
                         fontSize: 12,
                         color: context.colorScheme.primary,
                       ),
@@ -843,7 +850,9 @@ class RetweetBlock extends StatelessWidget {
             const SizedBox(height: 4),
             WeiboText(
               html: status.textHtml,
-              style: AppTextStyle.body.of(context).copyWith(
+              style: context.tuneText(
+                AppTextStyle.body,
+                FontCategory.retweet,
                 fontSize: 14,
                 height: 1.4,
                 color: context.colorScheme.onSurfaceVariant,

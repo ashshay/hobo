@@ -4,8 +4,10 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../data/font_scale.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
+import '../font_tuning.dart';
 import '../routes.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
@@ -287,7 +289,9 @@ class _VersionCard extends StatelessWidget {
             WeiboText(
               html: version.textHtml,
               onLink: (url) => handleLink(context, url),
-              style: AppTextStyle.body.of(context).copyWith(
+              style: context.tuneText(
+                AppTextStyle.body,
+                FontCategory.body,
                 fontSize: 15,
                 height: 1.44,
                 color: scheme.onSurface,

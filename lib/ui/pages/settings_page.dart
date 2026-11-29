@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../../data/api.dart';
 import '../../data/app_icon.dart';
+import '../../data/font_scale.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
@@ -70,8 +71,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               HoboRow(
                 title: '字体与字号',
-                subtitle:
-                    '${(settings.fontScale * 100).round()}% · ${fontWeightLabel(settings.fontWeightDelta)}',
+                subtitle: _fontSummary(settings),
                 leading: const GlyphIcon(HoboGlyphs.textSize, size: 20),
                 showChevron: true,
                 onPressed: () => openFontSettings(context),
@@ -390,6 +390,20 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   String get _version => Updater.versionLabel;
+
+  String _fontSummary(Settings settings) {
+    String pct(FontCategory category) =>
+        '${(settings.tuningOf(category).scale * 100).round()}%';
+    final scalePct = (settings.fontScale * 100).round();
+    if (scalePct != 100) {
+      return '全局 $scalePct% · 正文 ${pct(FontCategory.body)} · '
+          '评论 ${pct(FontCategory.comment)} · 楼中楼 ${pct(FontCategory.subcomment)}';
+    }
+    return '正文 ${pct(FontCategory.body)} · '
+        '转发 ${pct(FontCategory.retweet)} · '
+        '评论 ${pct(FontCategory.comment)} · '
+        '楼中楼 ${pct(FontCategory.subcomment)}';
+  }
 
   String _accentLabel(int argb) {
     if (argb == 0) return '跟随壁纸（Monet）';

@@ -1,7 +1,9 @@
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 
+import '../../data/font_scale.dart';
 import '../../data/models.dart';
+import '../font_tuning.dart';
 import '../theme.dart' show formatCount;
 import 'common.dart';
 import 'remote_image.dart';
@@ -109,9 +111,11 @@ class UserTile extends StatelessWidget {
                         user.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: AppTextStyle.subheadline.of(context).copyWith(
+                        style: context.tuneText(
+                          AppTextStyle.subheadline,
+                          FontCategory.author,
+                          emphasized: true,
                           fontSize: 15,
-                          fontWeight: FontWeight.w600,
                           color: context.colorScheme.onSurface,
                         ),
                       ),
