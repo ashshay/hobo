@@ -15,6 +15,7 @@ import '../../data/repo.dart';
 import '../../data/settings.dart';
 import '../widgets/common.dart';
 import '../widgets/glyphs.dart';
+import '../widgets/image_actions.dart' show formatBatchSaveSummary;
 import '../widgets/remote_image.dart';
 import '../widgets/status_card.dart' show picHeroTag;
 
@@ -95,12 +96,20 @@ class ImageViewerPage extends StatefulWidget {
     this.initialIndex = 0,
     this.routeAnimation,
     this.sourceCornerRadius = AppCorner.md,
+    this.batchSaver,
   });
 
   final List<Pic> pics;
   final int initialIndex;
   final Animation<double>? routeAnimation;
   final double sourceCornerRadius;
+
+  /// 可选注入的批量保存器（测试用）；不传则走 [MediaSaver.saveAllPics]。
+  final Future<BatchSaveResult> Function(
+    List<Pic> pics,
+    void Function(int current, int total) onProgress,
+  )?
+  batchSaver;
 
   @override
   State<ImageViewerPage> createState() => _ImageViewerPageState();
@@ -148,6 +157,9 @@ class _ImageViewerPageState extends State<ImageViewerPage>
   late int _index = widget.initialIndex;
   bool _chrome = true;
   bool _saving = false;
+  bool _savingAll = false;
+  int _saveAllCurrent = 0;
+  int _saveAllTotal = 0;
   bool _currentZoomed = false;
 
   // 实况图播放状态（仅维护当前页的一路播放器，切页或退出立即释放）。
@@ -467,6 +479,7 @@ class _ImageViewerPageState extends State<ImageViewerPage>
 
   /// 保存当前这张图到系统相册：实况图默认封装为 Motion Photo，静图直接存原图。
   Future<void> _saveCurrent() async {
+    if (_saving || _savingAll) return;
     final pic = _currentPic;
     if (pic.isLive) {
       await _saveCurrentLivePhoto();
@@ -475,8 +488,68 @@ class _ImageViewerPageState extends State<ImageViewerPage>
     }
   }
 
+  /// 一键保存当前图集的全部图片：底部胶囊实时更新进度，结束后弹一条汇总提示。
+  Future<void> _saveAll() async {
+    if (_saving || _savingAll || widget.pics.isEmpty) return;
+    if (widget.batchSaver == null && MediaSaver.isBatchSaving) {
+      showHoboToast(context, '正在批量保存图片，请稍候…');
+      return;
+    }
+    final banner = BannerHost.maybeOf(context);
+    final total = widget.pics.length;
+    setState(() {
+      _savingAll = true;
+      _saveAllCurrent = 1;
+      _saveAllTotal = total;
+    });
+    try {
+      final cachedVideos = <int, File>{
+        if (_livePageIndex != null && _liveFile != null)
+          _livePageIndex!: _liveFile!,
+      };
+      void handleProgress(int current, int count) {
+        if (!mounted) return;
+        setState(() {
+          _saveAllCurrent = current;
+          _saveAllTotal = count;
+        });
+      }
+
+      final custom = widget.batchSaver;
+      final result = custom != null
+          ? await custom(widget.pics, handleProgress)
+          : await MediaSaver.saveAllPics(
+              widget.pics,
+              cookie: context.read<Repo>().cookie(),
+              cachedVideos: cachedVideos,
+              onProgress: handleProgress,
+            );
+      final (message, level) = formatBatchSaveSummary(result);
+      if (banner != null && banner.mounted) {
+        banner.show(message, level: level);
+      } else if (mounted) {
+        showHoboToast(context, message, level: level);
+      }
+    } on Object catch (e) {
+      final message = '保存失败：$e';
+      if (banner != null && banner.mounted) {
+        banner.show(message, level: BannerLevel.error);
+      } else if (mounted) {
+        showHoboToast(context, message, level: BannerLevel.error);
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _savingAll = false;
+          _saveAllCurrent = 0;
+          _saveAllTotal = 0;
+        });
+      }
+    }
+  }
+
   Future<void> _saveCurrentStill() async {
-    if (_saving) return;
+    if (_saving || _savingAll) return;
     final pic = _currentPic;
     final url = pic.large.isNotEmpty ? pic.large : pic.thumb;
     if (url.isEmpty) return;
@@ -494,7 +567,7 @@ class _ImageViewerPageState extends State<ImageViewerPage>
   }
 
   Future<void> _saveCurrentLivePhoto() async {
-    if (_saving) return;
+    if (_saving || _savingAll) return;
     final pic = _currentPic;
     final imageUrl = pic.large.isNotEmpty ? pic.large : pic.thumb;
     if (imageUrl.isEmpty || !pic.isLive) return;
@@ -517,7 +590,7 @@ class _ImageViewerPageState extends State<ImageViewerPage>
   }
 
   Future<void> _saveCurrentLiveVideo() async {
-    if (_saving) return;
+    if (_saving || _savingAll) return;
     final pic = _currentPic;
     if (!pic.isLive) return;
     setState(() => _saving = true);
@@ -554,6 +627,8 @@ class _ImageViewerPageState extends State<ImageViewerPage>
           ('仅保存实况视频', _saveCurrentLiveVideo),
         ] else
           ('保存图片', _saveCurrentStill),
+        if (widget.pics.length > 1)
+          ('一键保存所有图片（${widget.pics.length} 张）', _saveAll),
         (
           '复制图片链接',
           () {
@@ -660,6 +735,29 @@ class _ImageViewerPageState extends State<ImageViewerPage>
                           muted: _liveMuted,
                           onTogglePlay: _onLivePillTap,
                           onToggleMute: _toggleLiveMute,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              if (widget.pics.length > 1)
+                Positioned(
+                  right: 14,
+                  bottom: MediaQuery.paddingOf(context).bottom + 34,
+                  child: IgnorePointer(
+                    ignoring: !showChrome || chromeRouteOpacity < 0.2,
+                    child: Opacity(
+                      opacity: chromeRouteOpacity,
+                      child: AnimatedOpacity(
+                        opacity: showChrome ? 1.0 : 0.0,
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOutCubic,
+                        child: _SaveAllPill(
+                          total: widget.pics.length,
+                          saving: _savingAll,
+                          current: _saveAllCurrent,
+                          savingTotal: _saveAllTotal,
+                          onTap: _saveAll,
                         ),
                       ),
                     ),
@@ -1188,6 +1286,70 @@ class _LiveControls extends StatelessWidget {
   }
 }
 
+class _SaveAllPill extends StatelessWidget {
+  const _SaveAllPill({
+    required this.total,
+    required this.saving,
+    required this.current,
+    required this.savingTotal,
+    required this.onTap,
+  });
+
+  final int total;
+  final bool saving;
+  final int current;
+  final int savingTotal;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final activeColor = context.colorScheme.primary;
+    final label = saving
+        ? '保存中 $current/${savingTotal > 0 ? savingTotal : total}'
+        : '保存全部 ($total)';
+    return Semantics(
+      button: true,
+      label: saving ? label : '一键保存所有图片（$total 张）',
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: Container(
+          height: 36,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: ShapeDecoration(
+            color: saving
+                ? activeColor.withValues(alpha: 0.85)
+                : const Color(0x8A141414),
+            shape: AppShape.full,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (saving)
+                const ActivityIndicator(size: 14, color: Color(0xFFFFFFFF))
+              else
+                const GlyphIcon(
+                  HoboGlyphs.download,
+                  size: 16,
+                  color: Color(0xFFFFFFFF),
+                ),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: AppTextStyle.caption1.of(context).copyWith(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: const Color(0xFFFFFFFF),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _TopBar extends StatelessWidget {
   const _TopBar({
     required this.index,
@@ -1250,7 +1412,7 @@ class _TopBar extends StatelessWidget {
                   ),
             tooltip: pic.isLive ? '保存实况图' : '保存图片',
           ),
-          if (pic.isLive)
+          if (pic.isLive || total > 1)
             IconButton(
               onPressed: onMore,
               icon: const GlyphIcon(
@@ -1258,7 +1420,7 @@ class _TopBar extends StatelessWidget {
                 size: 22,
                 color: Color(0xFFFFFFFF),
               ),
-              tooltip: '更多保存选项',
+              tooltip: '更多选项',
             )
           else
             IconButton(

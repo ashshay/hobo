@@ -217,6 +217,7 @@ class StatusList extends StatefulWidget {
     this.onOpenImage,
     this.onOpenVideo,
     this.onLongPressStatus,
+    this.onEditHistory,
     this.onLink,
     this.emptyTitle = '这里还没有内容',
     this.emptyMessage,
@@ -245,6 +246,7 @@ class StatusList extends StatefulWidget {
   final void Function(List<Pic> pics, int index)? onOpenImage;
   final ValueChanged<VideoInfo>? onOpenVideo;
   final ValueChanged<Status>? onLongPressStatus;
+  final ValueChanged<Status>? onEditHistory;
 
   /// 正文里的链接（`@`、话题、网页、「查看图片」）。
   final ValueChanged<String>? onLink;
@@ -448,6 +450,10 @@ class _StatusListState extends State<StatusList> {
         onLike: () => _toggleLike(status),
         onRepost: () => _repost(status),
         onComment: () => _openComments(status),
+        onEditHistory: widget.onEditHistory == null
+            ? null
+            : () => widget.onEditHistory!(status),
+        onQuotedEditHistory: widget.onEditHistory,
         onLongPress: widget.onLongPressStatus == null
             ? null
             : () => widget.onLongPressStatus!(status),

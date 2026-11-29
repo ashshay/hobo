@@ -650,6 +650,7 @@ class Status {
     this.favorited = false,
     this.region = '',
     this.editCount = 0,
+    this.edited = false,
     this.isVote = false,
     this.voteId,
     this.visibility,
@@ -672,9 +673,13 @@ class Status {
   final bool favorited;
   final String region;
   final int editCount;
+  final bool edited;
   final bool isVote;
   final String? voteId;
   final StatusVisibility? visibility;
+
+  /// 是否被编辑过：接口有时只给 `edit_at` / `edited` / `is_edit` 而不带 `edit_count`。
+  bool get isEdited => editCount > 0 || edited;
 
   String get plainText => stripHtml(textHtml);
 
@@ -704,6 +709,7 @@ class Status {
       favorited: favorited ?? this.favorited,
       region: region,
       editCount: editCount,
+      edited: edited,
       isVote: isVote,
       voteId: voteId,
       visibility: visibility,
@@ -749,6 +755,7 @@ class Status {
       'favorited': favorited,
       'region_name': region,
       'edit_count': editCount,
+      if (isEdited) 'edited': true,
       'is_vote': isVote ? 1 : 0,
       'vote_id': voteId,
     };
@@ -857,6 +864,15 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
       page?.str('type') == '23' ||
       voteId != null;
 
+  final editCount = o.intOf('edit_count', o.intOf('editCount'));
+  final editAt = firstNonEmpty([o.str('edit_at'), o.str('editAt')]).trim();
+  final edited =
+      editCount > 0 ||
+      editAt.isNotEmpty ||
+      o.boolean('edited') ||
+      o.boolean('is_edit') ||
+      o.boolean('isEdit');
+
   return Status(
     id: id,
     mid: firstNonEmpty([o.str('mid'), id]),
@@ -874,7 +890,8 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
     liked: o.boolean('liked'),
     favorited: o.boolean('favorited'),
     region: o.str('region_name'),
-    editCount: o.intOf('edit_count'),
+    editCount: editCount,
+    edited: edited,
     isVote: isVote,
     voteId: voteId,
     visibility: parseStatusVisibility(o),
@@ -988,35 +1005,89 @@ class EditVersion {
     this.textHtml = '',
     this.pics = const [],
     this.note = '',
+    this.source = '',
+    this.region = '',
   });
 
   final String createdAt;
   final String textHtml;
-  final List<String> pics;
+  final List<Pic> pics;
 
   /// 只改了可见范围的编辑记录没有正文，这里放一行说明。
   final String note;
+  final String source;
+  final String region;
+
+  String get plainText => note.isNotEmpty ? note : stripHtml(textHtml);
+
+  /// 跨页加载时的去重键。
+  String get dedupeKey =>
+      '$createdAt|$note|$textHtml|${pics.map((p) => p.large).join(",")}';
 
   static EditVersion? from(Map<String, dynamic>? o) {
     if (o == null) return null;
-    final note = o.has('history_type') ? stripHtml(o.str('text')) : '';
-    final text = note.isEmpty ? o.str('text') : '';
-    final ids = o.arr('pic_ids');
-    final pics = <String>[];
-    if (ids != null) {
-      for (final id in ids) {
-        final value = jStr(id);
-        if (value.isNotEmpty) pics.add('https://wx1.sinaimg.cn/large/$value.jpg');
-      }
-    }
+    final rawText = firstNonEmpty([o.str('text'), o.str('text_raw')]);
+    final note = o.has('history_type') && o.opt('history_type') != null
+        ? stripHtml(rawText)
+        : '';
+    final text = note.isEmpty ? rawText : '';
+    final pics = picsOf(o);
     if (note.isEmpty && text.isEmpty && pics.isEmpty) return null;
     return EditVersion(
       createdAt: normalizeWeiboTime(o.str('created_at')),
       textHtml: text,
       pics: pics,
       note: note,
+      source: stripHtml(o.str('source')),
+      region: o.str('region_name'),
     );
   }
+}
+
+/// 一页编辑历史：支持按页续拉以及把服务端业务错误显式带出来。
+class EditHistoryPageData {
+  const EditHistoryPageData({
+    required this.versions,
+    required this.total,
+    this.hasMore = false,
+    this.error,
+  });
+
+  final List<EditVersion> versions;
+  final int total;
+  final bool hasMore;
+  final String? error;
+}
+
+EditHistoryPageData parseEditHistoryPage(
+  Map<String, dynamic> root, {
+  int loadedBefore = 0,
+}) {
+  if (root.has('ok') && root.intOf('ok', 1) != 1) {
+    final msg = firstNonEmpty([
+      root.str('message'),
+      root.str('msg'),
+      '无法读取编辑历史',
+    ]);
+    return EditHistoryPageData(versions: const [], total: 0, error: msg);
+  }
+  final container = root.arr('statuses') != null
+      ? root
+      : (root.obj('data') ?? root);
+  final arr = container.arr('statuses');
+  final out = <EditVersion>[];
+  if (arr != null) {
+    for (final item in arr) {
+      final version = EditVersion.from(jObj(item));
+      if (version != null) out.add(version);
+    }
+  }
+  final rawTotal = container.intOf('total', container.intOf('total_number'));
+  final total = rawTotal > loadedBefore + out.length
+      ? rawTotal
+      : loadedBefore + out.length;
+  final hasMore = out.isNotEmpty && rawTotal > loadedBefore + out.length;
+  return EditHistoryPageData(versions: out, total: total, hasMore: hasMore);
 }
 
 class Comment {

@@ -62,6 +62,8 @@ class StatusCard extends StatelessWidget {
     this.onFavorite,
     this.onMore,
     this.onOpenQuoted,
+    this.onEditHistory,
+    this.onQuotedEditHistory,
     this.showActions = true,
     this.detail = false,
   });
@@ -84,6 +86,12 @@ class StatusCard extends StatelessWidget {
 
   /// 点转发块时打开被引用的原微博。
   final ValueChanged<Status>? onOpenQuoted;
+
+  /// 点击卡片右上角「已编辑」标签查看编辑历史。
+  final VoidCallback? onEditHistory;
+
+  /// 点击转发块里的「已编辑」标签查看原博编辑历史。
+  final ValueChanged<Status>? onQuotedEditHistory;
   final bool showActions;
   final bool detail;
 
@@ -97,7 +105,11 @@ class StatusCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _Header(status: status, onUser: onUser),
+          _Header(
+            status: status,
+            onUser: onUser,
+            onEditHistory: onEditHistory,
+          ),
           const SizedBox(height: 8),
           WeiboText(
             html: status.textHtml,
@@ -167,6 +179,9 @@ class StatusCard extends StatelessWidget {
               onImage: onImage,
               onLongPressImage: onLongPressImage,
               onLink: onLink,
+              onEditHistory: onQuotedEditHistory == null
+                  ? null
+                  : () => onQuotedEditHistory!(status.retweeted!),
             ),
           ],
           if (showActions) ...[
@@ -189,10 +204,11 @@ class StatusCard extends StatelessWidget {
 }
 
 class _Header extends StatelessWidget {
-  const _Header({required this.status, this.onUser});
+  const _Header({required this.status, this.onUser, this.onEditHistory});
 
   final Status status;
   final ValueChanged<User>? onUser;
+  final VoidCallback? onEditHistory;
 
   @override
   Widget build(BuildContext context) {
@@ -261,18 +277,65 @@ class _Header extends StatelessWidget {
             ),
           ),
         ),
-        if (status.editCount > 0)
+        if (status.isEdited)
           Padding(
             padding: const EdgeInsets.only(left: 6),
-            child: Text(
-              '已编辑',
-              style: AppTextStyle.caption1.of(context).copyWith(
-                fontSize: 11,
-                color: context.colorScheme.onSurfaceVariant,
-              ),
-            ),
+            child: _EditedTag(onTap: onEditHistory),
           ),
       ],
+    );
+  }
+}
+
+/// 卡片右上角与转发块里的「已编辑」标签：支持直接点击查看编辑历史。
+class _EditedTag extends StatelessWidget {
+  const _EditedTag({this.onTap, this.compact = false});
+
+  final VoidCallback? onTap;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final clickable = onTap != null;
+    final fg = clickable ? scheme.primary : scheme.onSurfaceVariant;
+    final bg = clickable
+        ? scheme.primaryContainer.withValues(alpha: 0.55)
+        : scheme.surfaceContainerHighest.withValues(alpha: 0.7);
+    final pill = Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 6 : 7,
+        vertical: compact ? 2 : 3,
+      ),
+      decoration: ShapeDecoration(color: bg, shape: AppShape.full),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GlyphIcon(HoboGlyphs.edit, size: compact ? 10 : 11, color: fg),
+          const SizedBox(width: 3),
+          Text(
+            '已编辑',
+            style: AppTextStyle.caption2.of(context).copyWith(
+              fontSize: compact ? 10 : 11,
+              fontWeight: clickable ? FontWeight.w500 : FontWeight.w400,
+              color: fg,
+            ),
+          ),
+        ],
+      ),
+    );
+    if (!clickable) return pill;
+    return Semantics(
+      button: true,
+      label: '查看编辑历史',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: pill,
+        ),
+      ),
     );
   }
 }
@@ -723,6 +786,7 @@ class RetweetBlock extends StatelessWidget {
     this.onImage,
     this.onLongPressImage,
     this.onLink,
+    this.onEditHistory,
   });
 
   final Status status;
@@ -734,6 +798,7 @@ class RetweetBlock extends StatelessWidget {
   final void Function(List<Pic> pics, int index)? onImage;
   final void Function(List<Pic> pics, int index)? onLongPressImage;
   final ValueChanged<String>? onLink;
+  final VoidCallback? onEditHistory;
 
   @override
   Widget build(BuildContext context) {
@@ -751,19 +816,29 @@ class RetweetBlock extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            GestureDetector(
-              onTap: status.user == null
-                  ? null
-                  : () => onUser?.call(status.user!),
-              child: Text(
-                '@${status.user?.name ?? ''}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppTextStyle.caption1.of(context).copyWith(
-                  fontSize: 12,
-                  color: context.colorScheme.primary,
+            Row(
+              children: [
+                Flexible(
+                  child: GestureDetector(
+                    onTap: status.user == null
+                        ? null
+                        : () => onUser?.call(status.user!),
+                    child: Text(
+                      '@${status.user?.name ?? ''}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTextStyle.caption1.of(context).copyWith(
+                        fontSize: 12,
+                        color: context.colorScheme.primary,
+                      ),
+                    ),
+                  ),
                 ),
-              ),
+                if (status.isEdited) ...[
+                  const SizedBox(width: 6),
+                  _EditedTag(onTap: onEditHistory, compact: true),
+                ],
+              ],
             ),
             const SizedBox(height: 4),
             WeiboText(

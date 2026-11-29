@@ -50,7 +50,7 @@
       <div>
         <p class="badge">
           <span class="dot" aria-hidden="true"></span>
-          最新版本 <strong>1.14.0</strong> · build 16
+          最新版本 <strong>1.15.0</strong> · build 17
         </p>
         <h1>微博客户端，<br><span>换个做法</span>。</h1>
         <p class="hero-lead">
@@ -202,7 +202,7 @@
             <p>
               在手机浏览器里打开
               <a href="https://github.com/ashshay/hobo/releases/latest">Releases 页面</a>，
-              点 <code>hobo-1.14.0-arm64.apk</code>。
+              点 <code>hobo-1.15.0-arm64.apk</code>。
             </p>
           </li>
           <li>
@@ -218,7 +218,7 @@
         <aside class="panel">
           <h3>这一版的包</h3>
           <dl class="spec">
-            <dt>版本</dt><dd>1.14.0（versionCode 16）</dd>
+            <dt>版本</dt><dd>1.15.0（versionCode 17）</dd>
             <dt>ABI</dt><dd>arm64-v8a</dd>
             <dt>大小</dt><dd>约 21 MB</dd>
             <dt>minSdk</dt><dd>24（Android 7.0）</dd>
@@ -230,7 +230,7 @@
           </p>
           <h3>用 adb 装</h3>
           <pre class="code"><code><span class="c"># 下载后</span>
-adb install -r hobo-1.14.0-arm64.apk</code></pre>
+adb install -r hobo-1.15.0-arm64.apk</code></pre>
         </aside>
       </div>
     </div>
@@ -245,6 +245,13 @@ adb install -r hobo-1.14.0-arm64.apk</code></pre>
       </div>
 
       <ol class="log">
+        <li>
+          <h3>1.15.0 <time>2026-11-29</time></h3>
+          <ul>
+            <li>新增与完善<strong>查看编辑历史</strong>：详情页正文卡下方新增「已编辑 N 次 · 查看编辑历史」专属入口卡片，全站微博卡片与转发块内的「已编辑」改为可直达编辑历史的胶囊标签，「更多操作」菜单补齐「查看编辑历史 / 查看原博编辑历史」；编辑历史页支持下拉刷新、多页续拉、版本标签（当前版本 / 第 N 版 / 初始版本）、完整 <code>PicGrid</code> 预览保存及长按划选复制；接口层兼容桌面端 Cookie / XSRF 自动预热重试与 <code>edit_at</code> / <code>is_edit</code> 等多字段识别。</li>
+            <li>新增<strong>一键保存所有图片</strong>：多图看图页右下角新增「保存全部 (N)」悬浮一键按钮并实时显示 <code>保存中 i/N</code> 进度；看图页更多菜单、缩略图长按菜单与微博「更多操作」菜单同步提供「一键保存所有图片（N 张）」；顺序落盘自动升级新浪图床 <code>/large</code> 原图并追加自增序号防重名，实况图优先封装 Motion Photo 且失败自动降级静图，内置防重入与单条汇总提示。</li>
+          </ul>
+        </li>
         <li>
           <h3>1.14.0 <time>2026-11-28</time></h3>
           <ul>

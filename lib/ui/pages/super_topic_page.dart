@@ -309,6 +309,7 @@ class _SuperTopicScreenState extends State<SuperTopicScreen>
           openImages(context, pics: pics, index: index),
       onOpenVideo: (video) => openVideo(context, video),
       onLink: (url) => handleLink(context, url),
+      onEditHistory: (status) => openStatusEditHistory(context, status),
       onLongPressStatus: (status) => showStatusActions(context, status),
     );
   }

@@ -13,6 +13,25 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'api.dart';
+import 'models.dart';
+
+/// 批量保存图片的结果统计。
+class BatchSaveResult {
+  const BatchSaveResult({
+    required this.total,
+    required this.saved,
+    this.liveSaved = 0,
+    this.lastError,
+  });
+
+  final int total;
+  final int saved;
+  final int liveSaved;
+  final String? lastError;
+
+  int get failed => total - saved;
+  bool get allSucceeded => total > 0 && saved == total;
+}
 
 class MediaSaver {
   MediaSaver._();
@@ -22,8 +41,62 @@ class MediaSaver {
   static const _imageExts = {'jpg', 'jpeg', 'png', 'gif', 'webp'};
   static const _videoExts = {'mp4', 'm4v', 'mov', 'webm'};
 
+  static final _sinaSizeSegment = RegExp(
+    r'^(https?://[^/]*sinaimg\.cn)/(?:large|original|woriginal|bmiddle|small|square|thumbnail|thumb\d+|orj\d+|mw\d+|crop\.[0-9.]+)(/.*)$',
+    caseSensitive: false,
+  );
+
+  /// 同一毫秒连续保存多张图片时追加自增序号，避免 MediaStore 文件名冲突并保持相册顺序。
+  static int _fileSeq = 0;
+
+  /// 防止连续点击触发多轮重叠的批量保存任务。
+  static bool _batchSaving = false;
+
+  static bool get isBatchSaving => _batchSaving;
+
   /// 同一条实况视频并发下载时复用同一个 Future，避免重复落盘。
   static final Map<String, Future<File>> _liveDownloads = {};
+
+  /// 将微博 CDN 缩略图 / 中图地址统一升级为 `/large` 原图地址；非 sinaimg 链接原样返回。
+  static String originalImageUrl(String url) {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return '';
+    return trimmed.replaceFirstMapped(
+      _sinaSizeSegment,
+      (m) => '${m[1]}/large${m[2]}',
+    );
+  }
+
+  static String _nextStamp() =>
+      '${DateTime.now().millisecondsSinceEpoch}_${++_fileSeq}';
+
+  /// 优先下载原图地址，若原图路径不可用则退回原始 URL。
+  static Future<(List<int> bytes, String url)> _downloadImageWithFallback(
+    String rawUrl, {
+    String? cookie,
+    String referer = 'https://m.weibo.cn/',
+  }) async {
+    final fallback = rawUrl.trim();
+    final preferred = originalImageUrl(fallback);
+    if (preferred.isNotEmpty && preferred != fallback) {
+      try {
+        final bytes = await Api.downloadBytes(
+          preferred,
+          cookie: cookie,
+          referer: referer,
+        );
+        if (bytes.isNotEmpty) return (bytes, preferred);
+      } on Object {
+        // 原图路径不可用时退回原地址。
+      }
+    }
+    final bytes = await Api.downloadBytes(
+      fallback,
+      cookie: cookie,
+      referer: referer,
+    );
+    return (bytes, fallback);
+  }
 
   /// 下载并保存一张静图，返回相册里的地址。
   static Future<String> saveImage(
@@ -31,7 +104,7 @@ class MediaSaver {
     String? cookie,
     String referer = 'https://m.weibo.cn/',
   }) async {
-    final bytes = await Api.downloadBytes(
+    final (bytes, chosenUrl) = await _downloadImageWithFallback(
       url,
       cookie: cookie,
       referer: referer,
@@ -39,7 +112,7 @@ class MediaSaver {
     if (bytes.isEmpty) throw ApiException('图片内容为空');
     final saved = await _channel.invokeMethod<String>('saveImage', {
       'bytes': Uint8List.fromList(bytes),
-      'name': _fileName(url, _imageExts, 'jpg'),
+      'name': _fileName(chosenUrl, _imageExts, 'jpg'),
     });
     return saved ?? '';
   }
@@ -93,22 +166,98 @@ class MediaSaver {
     if (imageUrl.isEmpty) throw ApiException('图片地址为空');
     if (liveUrl.isEmpty) throw ApiException('实况视频地址为空');
     final results = await Future.wait<Object>([
-      Api.downloadBytes(imageUrl, cookie: cookie),
+      _downloadImageWithFallback(imageUrl, cookie: cookie),
       cachedVideo != null &&
               cachedVideo.existsSync() &&
               isValidVideoContainer(cachedVideo)
           ? Future<File>.value(cachedVideo)
           : cacheLiveVideo(liveUrl, cookie: cookie),
     ]);
-    final imageBytes = results[0] as List<int>;
+    final (imageBytes, _) = results[0] as (List<int>, String);
     final videoFile = results[1] as File;
     if (imageBytes.isEmpty) throw ApiException('图片内容为空');
     final saved = await _channel.invokeMethod<String>('saveLivePhoto', {
       'imageBytes': Uint8List.fromList(imageBytes),
       'videoPath': videoFile.path,
-      'name': 'MVIMG_${DateTime.now().millisecondsSinceEpoch}.jpg',
+      'name': 'MVIMG_${_nextStamp()}.jpg',
     });
     return saved ?? '';
+  }
+
+  /// 按顺序一键保存一组图片到系统相册：
+  /// - 实况图优先保存为 Motion Photo，若实况短视频下载/封装失败则自动降级保存原图静图；
+  /// - 单张失败不中断其余图片，最终汇总成功与失败计数；
+  /// - 顺序落盘以保持图集顺序，并避免 Android 9 及以下权限回调并发覆盖。
+  static Future<BatchSaveResult> saveAllPics(
+    List<Pic> pics, {
+    String? cookie,
+    Map<int, File> cachedVideos = const {},
+    void Function(int current, int total)? onProgress,
+    Future<bool> Function(Pic pic, int originalIndex)? saveSingle,
+  }) async {
+    final valid = <(int index, Pic pic)>[];
+    for (var i = 0; i < pics.length; i++) {
+      final pic = pics[i];
+      if (pic.large.trim().isNotEmpty || pic.thumb.trim().isNotEmpty) {
+        valid.add((i, pic));
+      }
+    }
+    if (valid.isEmpty) {
+      return const BatchSaveResult(total: 0, saved: 0);
+    }
+    if (_batchSaving) {
+      throw ApiException('正在批量保存图片，请稍候');
+    }
+    _batchSaving = true;
+    var saved = 0;
+    var liveSaved = 0;
+    String? lastError;
+    try {
+      for (var i = 0; i < valid.length; i++) {
+        final (origIndex, pic) = valid[i];
+        onProgress?.call(i + 1, valid.length);
+        try {
+          if (saveSingle != null) {
+            final isLive = await saveSingle(pic, origIndex);
+            saved++;
+            if (isLive) liveSaved++;
+            continue;
+          }
+          final url = pic.large.trim().isNotEmpty
+              ? pic.large.trim()
+              : pic.thumb.trim();
+          if (pic.isLive) {
+            try {
+              await saveLivePhoto(
+                imageUrl: url,
+                liveUrl: pic.live,
+                cookie: cookie,
+                cachedVideo: cachedVideos[origIndex],
+              );
+              saved++;
+              liveSaved++;
+            } on Object {
+              // 实况短视频可能因签名过期失败，自动回退保存高清静图，不让整张丢失。
+              await saveImage(url, cookie: cookie);
+              saved++;
+            }
+          } else {
+            await saveImage(url, cookie: cookie);
+            saved++;
+          }
+        } on Object catch (e) {
+          lastError = e.toString();
+        }
+      }
+      return BatchSaveResult(
+        total: valid.length,
+        saved: saved,
+        liveSaved: liveSaved,
+        lastError: lastError,
+      );
+    } finally {
+      _batchSaving = false;
+    }
   }
 
   /// 仅保存实况图里的短视频到系统相册（原生侧会自动把 `.mov` 无损转封装为 `.mp4`）。
@@ -266,6 +415,6 @@ class MediaSaver {
     final path = Uri.tryParse(url)?.path ?? '';
     final ext = p.extension(path).replaceFirst('.', '').toLowerCase();
     final safe = allowed.contains(ext) ? ext : fallback;
-    return 'hobo_${DateTime.now().millisecondsSinceEpoch}.$safe';
+    return 'hobo_${_nextStamp()}.$safe';
   }
 }

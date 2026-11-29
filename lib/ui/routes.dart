@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
@@ -33,6 +35,7 @@ import 'pages/vote_page.dart';
 import 'pages/web_page.dart';
 import 'widgets/common.dart';
 import 'widgets/copy_dialog.dart';
+import 'widgets/image_actions.dart';
 
 void openStatus(BuildContext context, Status status) {
   openStatusById(context, status.id, status.mid, status: status);
@@ -193,6 +196,10 @@ void openRelations(
 void openEditHistory(BuildContext context, String mid) {
   if (mid.isEmpty) return;
   pushPage(context, EditHistoryPage(mid: mid));
+}
+
+void openStatusEditHistory(BuildContext context, Status status) {
+  openEditHistory(context, status.mid.isNotEmpty ? status.mid : status.id);
 }
 
 /// 「共 N 条回复」：展开这一层的全部回复。
@@ -357,10 +364,39 @@ Future<void> showStatusActions(BuildContext context, Status status) async {
       '复制链接',
       () => copyText(context, 'https://m.weibo.cn/detail/${status.id}'),
     ),
-    if (status.editCount > 0)
+    if (status.pics.length > 1)
       (
-        '编辑记录',
-        () => openEditHistory(context, status.mid),
+        '一键保存所有图片（${status.pics.length} 张）',
+        () => unawaited(saveAllImagesToGallery(context, status.pics)),
+      )
+    else if (status.pics.length == 1)
+      (
+        '保存图片',
+        () => unawaited(saveAllImagesToGallery(context, status.pics)),
+      )
+    else if ((status.retweeted?.pics.length ?? 0) > 1)
+      (
+        '一键保存原博所有图片（${status.retweeted!.pics.length} 张）',
+        () => unawaited(
+          saveAllImagesToGallery(context, status.retweeted!.pics),
+        ),
+      )
+    else if (status.retweeted?.pics.length == 1)
+      (
+        '保存原博图片',
+        () => unawaited(
+          saveAllImagesToGallery(context, status.retweeted!.pics),
+        ),
+      ),
+    if (status.isEdited)
+      (
+        '查看编辑历史',
+        () => openStatusEditHistory(context, status),
+      )
+    else if (status.retweeted?.isEdited == true)
+      (
+        '查看原博编辑历史',
+        () => openStatusEditHistory(context, status.retweeted!),
       ),
     if (status.user != null && status.user!.id.isNotEmpty)
       (

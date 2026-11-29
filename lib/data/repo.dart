@@ -1411,22 +1411,80 @@ class Repo extends ChangeNotifier {
   }
 
   Future<List<EditVersion>> editHistory(String mid, {int page = 1}) async {
-    if (mid.isEmpty) return const [];
-    final root = await Api.getDesktop(
-      Api.url(
-        'https://weibo.com/ajax/statuses/editHistory',
-        {'mid': mid, 'page': '${math.max(1, page)}'},
-      ),
-      cookie(),
-    );
-    final arr = root.arr('statuses');
-    if (arr == null) return const [];
-    final out = <EditVersion>[];
-    for (final item in arr) {
-      final version = EditVersion.from(jObj(item));
-      if (version != null) out.add(version);
+    final result = await editHistoryPage(mid, page: page);
+    return result.versions;
+  }
+
+  /// 分页拉取一条微博的编辑历史（`weibo.com/ajax/statuses/editHistory`）。
+  ///
+  /// 登录态下走桌面端 cookie 与 `XSRF-TOKEN`，首次缺令牌被 400/403 或非 JSON 拦下时
+  /// 自动预热一次 `weibo.com/` 再重试；未登录时尝试访客态，被拒则返回明确提示。
+  Future<EditHistoryPageData> editHistoryPage(
+    String mid, {
+    int page = 1,
+    int loadedBefore = 0,
+  }) async {
+    if (mid.isEmpty) {
+      return const EditHistoryPageData(versions: [], total: 0);
     }
-    return out;
+    final target = Api.url('https://weibo.com/ajax/statuses/editHistory', {
+      'mid': mid,
+      'page': '${math.max(1, page)}',
+    });
+    final loggedIn = hasSession();
+    var warmed = !loggedIn || _desktopXsrf().isNotEmpty;
+    while (true) {
+      String cookieHeader;
+      String? xsrf;
+      if (loggedIn) {
+        cookieHeader = _desktopCookie();
+        final token = _desktopXsrf();
+        xsrf = token.isEmpty ? null : token;
+      } else {
+        cookieHeader = cookie() ?? '';
+        if (cookieHeader.isEmpty) {
+          cookieHeader = await _visitorFor(null);
+        }
+      }
+      try {
+        final root = await Api.getDesktop(
+          target,
+          cookieHeader,
+          xsrfToken: xsrf,
+        );
+        final parsed = parseEditHistoryPage(root, loadedBefore: loadedBefore);
+        if (parsed.error != null) {
+          throw ApiException(parsed.error!);
+        }
+        return parsed;
+      } on ApiHttpException catch (e) {
+        if (loggedIn && !warmed && (e.code == 400 || e.code == 403)) {
+          warmed = true;
+          await _warmDesktopXsrf(_desktopCookie());
+          continue;
+        }
+        final decoded = _decodeBody(e.body);
+        final msg = _firstNonEmpty([
+          decoded?.str('message') ?? '',
+          decoded?.str('msg') ?? '',
+        ]);
+        if (msg.isNotEmpty) throw ApiException(msg);
+        if (!loggedIn && (e.code == 403 || e.code == 432)) {
+          throw ApiException('查看编辑历史需要登录后再试');
+        }
+        rethrow;
+      } on ApiException catch (e) {
+        if (loggedIn && !warmed && e.message == '响应不是 JSON') {
+          warmed = true;
+          await _warmDesktopXsrf(_desktopCookie());
+          continue;
+        }
+        if (!loggedIn && e.message == '响应不是 JSON') {
+          throw ApiException('查看编辑历史需要登录后再试');
+        }
+        rethrow;
+      }
+    }
   }
 
   Future<String> resolveShortUrl(String url) async {

@@ -168,6 +168,9 @@ class _FavoritesPageState extends State<FavoritesPage> {
             onLongPressImage: (pics, i) =>
                 showImageActions(context, pics: pics, index: i),
             onVideo: (video) => openVideo(context, video),
+            onEditHistory: () => openStatusEditHistory(context, status),
+            onQuotedEditHistory: (quoted) =>
+                openStatusEditHistory(context, quoted),
             onLongPress: () => _remove(status),
             onFavorite: () => _remove(status),
           );

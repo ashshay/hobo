@@ -247,6 +247,7 @@ class _AtMeTabState extends State<_AtMeTab> with TickerProviderStateMixin {
           openImages(context, pics: pics, index: index),
       onOpenVideo: (video) => openVideo(context, video),
       onLink: (url) => handleLink(context, url),
+      onEditHistory: (status) => openStatusEditHistory(context, status),
       onLongPressStatus: (status) => showStatusActions(context, status),
     );
   }

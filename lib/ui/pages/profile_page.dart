@@ -454,11 +454,20 @@ class _ProfilePageState extends State<ProfilePage>
 
   void _longPressPhoto(int index) {
     final photos = _album?.photos ?? const <AlbumPhoto>[];
-    if (photos.isEmpty) return;
+    if (index < 0 || index >= photos.length) return;
+    if (photos[index].isVideo) return;
+    final pics = <Pic>[];
+    var start = 0;
+    for (var i = 0; i < photos.length; i++) {
+      if (photos[i].isVideo) continue;
+      if (i == index) start = pics.length;
+      pics.add(photos[i].toPic());
+    }
+    if (pics.isEmpty) return;
     showImageActions(
       context,
-      pics: [for (final photo in photos) photo.toPic()],
-      index: index,
+      pics: pics,
+      index: start,
     );
   }
 
@@ -641,6 +650,8 @@ class _ProfilePageState extends State<ProfilePage>
         onLike: () => toggleStatusLike(context, controller, status),
         onRepost: () => repostStatus(context, controller, status),
         onComment: () => _openStatus(status),
+        onEditHistory: () => openStatusEditHistory(context, status),
+        onQuotedEditHistory: (quoted) => openStatusEditHistory(context, quoted),
         onLongPress: () => showStatusActions(context, status),
       ),
     );

@@ -316,7 +316,56 @@ class _DetailPageState extends State<DetailPage> {
           onRepost: _repost,
           onFavorite: _toggleFavorite,
           onMore: () => showStatusActions(context, status),
+          onEditHistory: () => openStatusEditHistory(context, status),
+          onQuotedEditHistory: (quoted) =>
+              openStatusEditHistory(context, quoted),
         ),
+        if (status.isEdited) ...[
+          const SizedBox(height: 10),
+          HoboCard(
+            onPressed: () => openStatusEditHistory(context, status),
+            child: Row(
+              children: [
+                GlyphIcon(
+                  HoboGlyphs.edit,
+                  size: 18,
+                  color: context.colorScheme.primary,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text.rich(
+                    TextSpan(
+                      children: [
+                        TextSpan(
+                          text: status.editCount > 0
+                              ? '已编辑 ${status.editCount} 次'
+                              : '已编辑',
+                          style: AppTextStyle.footnote.of(context).copyWith(
+                            fontSize: 13.5,
+                            color: context.colorScheme.onSurface,
+                          ),
+                        ),
+                        TextSpan(
+                          text: ' · 查看编辑历史',
+                          style: AppTextStyle.footnote.of(context).copyWith(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500,
+                            color: context.colorScheme.primary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                GlyphIcon(
+                  Glyphs.chevronForward,
+                  size: 18,
+                  color: context.colorScheme.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
+        ],
         if (status.isVote && status.voteId != null) ...[
           const SizedBox(height: 10),
           HoboCard(
