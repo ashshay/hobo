@@ -356,6 +356,52 @@ Pic? _picOf(Map<String, dynamic>? p) {
   );
 }
 
+/// 微博/新浪系媒体域名：Android 端禁用明文流量（`usesCleartextTraffic="false"`），
+/// 桌面端接口（如分组流 `weibo.com/ajax/feed/groupstimeline`）下发的视频直链与部分封面图
+/// 仍带 `http://`，统一升级为 `https://` 才能被原生播放器与下载链路正常加载。
+const _httpsUpgradeHosts = <String>[
+  'weibocdn.com',
+  'sinaimg.cn',
+  'weibo.com',
+  'weibo.cn',
+  'miaopai.com',
+];
+
+/// 归一化媒体地址：补全协议相对地址 `//...`，并把微博/新浪系 CDN 的 `http://` 升为 `https://`。
+String normalizeMediaUrl(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return '';
+  if (trimmed.startsWith('//')) return 'https:$trimmed';
+  if (!trimmed.toLowerCase().startsWith('http://')) return trimmed;
+  final uri = Uri.tryParse(trimmed);
+  final host = uri?.host.toLowerCase() ?? '';
+  if (_httpsUpgradeHosts.any((h) => host == h || host.endsWith('.$h'))) {
+    return 'https://${trimmed.substring(7)}';
+  }
+  return trimmed;
+}
+
+/// 读取带 `Expires=<unix秒>` 签名参数的过期时间戳；没有或格式不合法返回 null。
+int? mediaUrlExpiresAt(String url) {
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null) return null;
+  for (final entry in uri.queryParameters.entries) {
+    if (entry.key.toLowerCase() == 'expires') {
+      final value = int.tryParse(entry.value.trim());
+      if (value != null && value > 0) return value;
+    }
+  }
+  return null;
+}
+
+/// 判断带 `Expires` 签名的媒体地址是否已经过期（提前 10 秒视为临期失效）。
+bool isMediaUrlExpired(String url, {DateTime? now}) {
+  final expires = mediaUrlExpiresAt(url);
+  if (expires == null) return false;
+  final currentSec = (now ?? DateTime.now()).millisecondsSinceEpoch ~/ 1000;
+  return expires <= currentSec + 10;
+}
+
 /// 视频的一档清晰度。微博的 `media_info` 与 `playback_list` 里同一段视频会给出
 /// 好几条地址，这里统一成「标签 + 直链 + 分辨率」。
 class VideoQuality {
@@ -386,6 +432,7 @@ class VideoInfo {
     required this.cover,
     required this.url,
     this.qualities = const [],
+    this.statusId = '',
   });
 
   final String title;
@@ -394,6 +441,9 @@ class VideoInfo {
 
   /// 可选清晰度，从高到低；[url] 是默认那一档。只有一档时播放页不显示切换。
   final List<VideoQuality> qualities;
+
+  /// 所属微博 id：直链签名过期或播放失败时，播放页可据此回源重拉新鲜地址。
+  final String statusId;
 
   /// [url] 对应的那一档；对不上时退回第一档。
   VideoQuality? get current {
@@ -782,20 +832,8 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
       (page.str('type') == 'video' || page.str('object_type') == 'video')) {
     final media = page.obj('media_info');
     final urls = page.obj('urls');
-    final directUrl = firstNonEmpty([
-      media?.str('stream_url_hd') ?? '',
-      media?.str('stream_url') ?? '',
-      media?.str('mp4_720p_mp4') ?? '',
-      media?.str('mp4_hd_url') ?? '',
-      media?.str('mp4_sd_url') ?? '',
-      _firstPlaybackUrl(media?.arr('playback_list')),
-      urls?.str('mp4_720p_mp4') ?? '',
-      urls?.str('mp4_hd_mp4') ?? '',
-      urls?.str('mp4_ld_mp4') ?? '',
-      urls?.str('hevc_mp4_hd') ?? '',
-      urls?.str('stream_url_hd') ?? '',
-      urls?.str('stream_url') ?? '',
-    ]);
+    final playbackEntries = _parsePlaybackEntries(media?.arr('playback_list'));
+    final directUrl = _pickDirectVideoUrl(media, urls, playbackEntries);
     final fallbackPageUrl = firstNonEmpty([
       media?.str('h5_url') ?? '',
       page.str('page_url'),
@@ -806,13 +844,14 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
     ]);
     final resolvedUrl = directUrl.isNotEmpty
         ? directUrl
-        : (unwrapSinaUrl(fallbackPageUrl) ?? fallbackPageUrl);
-    final cover = page.obj('page_pic')?.str('url') ?? '';
+        : normalizeMediaUrl(unwrapSinaUrl(fallbackPageUrl) ?? fallbackPageUrl);
+    final cover = _pagePicUrl(page);
     video = VideoInfo(
       title: firstNonEmpty([page.str('page_title'), page.str('content1')]),
       cover: firstNonEmpty([cover, pics.isNotEmpty ? pics.first.thumb : '']),
       url: resolvedUrl,
-      qualities: _videoQualities(media, urls),
+      qualities: _videoQualities(media, urls, playbackEntries),
+      statusId: id,
     );
   } else if (page != null && pics.isEmpty) {
     final pageUrlRaw = firstNonEmpty([
@@ -820,12 +859,15 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
       page.obj('page_pic')?.str('scheme') ?? '',
     ]);
     final pageUrl = unwrapSinaUrl(pageUrlRaw) ?? pageUrlRaw;
-    final resolvedTarget = resolveWeiboLink(pageUrl) ?? pageUrl;
+    final resolvedTarget = normalizeMediaUrl(
+      resolveWeiboLink(pageUrl) ?? pageUrl,
+    );
     if (isVideoLink(resolvedTarget)) {
       video = VideoInfo(
         title: firstNonEmpty([page.str('page_title'), page.str('content1')]),
-        cover: page.obj('page_pic')?.str('url') ?? '',
+        cover: _pagePicUrl(page),
         url: resolvedTarget,
+        statusId: id,
       );
     }
   }
@@ -834,10 +876,7 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
   if (page != null &&
       (page.str('type') == 'bigPic' || page.str('object_type') == 'bigPic')) {
     final pagePic = page.obj('page_pic');
-    final picUrl = firstNonEmpty([
-      pagePic?.str('url') ?? '',
-      page.str('page_pic'),
-    ]);
+    final picUrl = _pagePicUrl(page);
     if (picUrl.isNotEmpty) {
       bigPic = BigPicInfo(
         url: picUrl,
@@ -904,90 +943,299 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
   );
 }
 
-String _firstPlaybackUrl(List<dynamic>? arr) {
-  if (arr == null) return '';
-  var fallback = '';
-  for (final item in arr) {
-    final play = jObj(item)?.obj('play_info');
-    if (play == null) continue;
-    final url = play.str('url');
-    if (url.isEmpty) continue;
-    if (fallback.isEmpty) fallback = url;
-    final mime = play.str('mime');
-    if (mime.toLowerCase().contains('mp4') || url.contains('.mp4')) {
-      return url;
+/// `page_info.page_pic` 在 m.weibo.cn 是对象（`{"url": "..."}`），
+/// 在桌面端 `weibo.com/ajax` 里直接是字符串，两种形态都要读到并归一到 HTTPS。
+String _pagePicUrl(Map<String, dynamic> page) {
+  final picObj = page.obj('page_pic');
+  if (picObj != null) return normalizeMediaUrl(picObj.str('url'));
+  final raw = page.opt('page_pic');
+  if (raw is String) return normalizeMediaUrl(raw);
+  return '';
+}
+
+class _PlaybackEntry {
+  const _PlaybackEntry({
+    required this.quality,
+    required this.mime,
+    required this.codec,
+  });
+
+  final VideoQuality quality;
+  final String mime;
+  final String codec;
+
+  int get shortSide {
+    final w = quality.width;
+    final h = quality.height;
+    if (w > 0 && h > 0) return w < h ? w : h;
+    return h;
+  }
+
+  bool get isMp4 =>
+      mime.contains('mp4') ||
+      quality.url.split('?').first.toLowerCase().endsWith('.mp4');
+
+  bool get isHevc =>
+      codec.contains('hevc') ||
+      codec.contains('hvc1') ||
+      codec.contains('hev1') ||
+      codec.contains('265');
+}
+
+const _nonVideoExtensions = <String>[
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.gif',
+  '.webp',
+  '.srt',
+  '.vtt',
+  '.ass',
+];
+
+/// 判断 `playback_list` 里的单条记录是否为可播放视频流。
+/// 桌面端接口会在 `playback_list` 中混入缩略图雪碧图（`scrubber_hd`、`image/jpeg`、
+/// `meta.type=3`）与字幕文件（`zh_media_subtitle`、`application/x-subrip`、`meta.type=4`），
+/// 必须过滤掉，避免污染清晰度菜单或被误选为播放地址。
+bool _isPlayablePlaybackItem(
+  Map<String, dynamic> item,
+  Map<String, dynamic> play,
+) {
+  final meta = item.obj('meta');
+  if (meta != null) {
+    if (meta.boolean('is_hidden')) return false;
+    if (meta.has('type')) {
+      final metaType = meta.intOf('type');
+      if (metaType != 0 && metaType != 1) return false;
     }
   }
-  return fallback;
+  final url = play.str('url').trim();
+  if (url.isEmpty) return false;
+  final mime = play.str('mime').trim().toLowerCase();
+  if (mime.isNotEmpty &&
+      !mime.startsWith('video/') &&
+      !mime.contains('mpegurl')) {
+    return false;
+  }
+  final label = play.str('label').trim().toLowerCase();
+  if (label.startsWith('scrubber') || label.contains('subtitle')) {
+    return false;
+  }
+  final path = url.split('?').first.split('#').first.toLowerCase();
+  if (_nonVideoExtensions.any(path.endsWith)) return false;
+  return true;
+}
+
+String _playbackQualityLabel(
+  Map<String, dynamic> play,
+  Map<String, dynamic>? meta,
+  int height,
+) {
+  final rawLabel = play.str('label').trim();
+  final desc = firstNonEmpty([
+    play.str('quality_desc').trim(),
+    meta?.str('quality_desc').trim() ?? '',
+  ]);
+  final qLabel = firstNonEmpty([
+    play.str('quality_label').trim(),
+    meta?.str('quality_label').trim() ?? '',
+  ]);
+  final isInternalCode =
+      rawLabel.isEmpty ||
+      RegExp(
+        r'^(mp4|hevc|h265|dash|flv|hls)_',
+        caseSensitive: false,
+      ).hasMatch(rawLabel);
+  if (!isInternalCode) return rawLabel;
+  if (desc.isNotEmpty && qLabel.isNotEmpty) {
+    return desc.contains(qLabel) ? desc : '$desc $qLabel';
+  }
+  return firstNonEmpty([qLabel, desc, _qualityLabelOf(height)]);
+}
+
+/// 同一段视频在 `playback_list` 与旧字段 `stream_url_hd` / `mp4_*` 中往往指向同一个
+/// 媒体文件，仅 query 里的签名参数不同；去重时按 `host + path` 比较。
+String _mediaPathKey(String url) {
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null || uri.host.isEmpty) return url.trim().toLowerCase();
+  return '${uri.host.toLowerCase()}${uri.path.toLowerCase()}';
+}
+
+List<_PlaybackEntry> _parsePlaybackEntries(List<dynamic>? arr) {
+  if (arr == null) return const [];
+  final out = <_PlaybackEntry>[];
+  final seen = <String>{};
+  for (final raw in arr) {
+    final item = jObj(raw);
+    final play = item?.obj('play_info');
+    if (item == null || play == null) continue;
+    if (!_isPlayablePlaybackItem(item, play)) continue;
+    final url = normalizeMediaUrl(play.str('url'));
+    if (url.isEmpty || !seen.add(url)) continue;
+    final height = play.intOf('height');
+    out.add(
+      _PlaybackEntry(
+        quality: VideoQuality(
+          label: _playbackQualityLabel(play, item.obj('meta'), height),
+          url: url,
+          width: play.intOf('width'),
+          height: height,
+          size: play.intOf('size'),
+        ),
+        mime: play.str('mime').trim().toLowerCase(),
+        codec: play.str('video_codecs').trim().toLowerCase(),
+      ),
+    );
+  }
+  return out;
+}
+
+/// 从 `playback_list` 里选默认档：优先未过期 MP4，其次尽量不超过 1080p 且优先 H.264，
+/// 避免默认拉起 4K 或旧设备不兼容的编码；更高画质仍在清晰度菜单中供切换。
+_PlaybackEntry _pickDefaultPlayback(List<_PlaybackEntry> entries) {
+  final fresh = entries
+      .where((e) => !isMediaUrlExpired(e.quality.url))
+      .toList();
+  final pool = fresh.isNotEmpty ? fresh : entries;
+  final mp4s = pool.where((e) => e.isMp4).toList();
+  final candidates = mp4s.isNotEmpty ? mp4s : pool;
+  final ranked = [...candidates]
+    ..sort((a, b) {
+      final bySide = b.shortSide.compareTo(a.shortSide);
+      if (bySide != 0) return bySide;
+      return b.quality.height.compareTo(a.quality.height);
+    });
+  final standard = ranked.where((e) => e.shortSide <= 1080).toList();
+  final target = standard.isNotEmpty ? standard : ranked;
+  // 同为 >=720p 时优先 H.264，兼容性最好；否则按清晰度取最高。
+  for (final entry in target) {
+    if (!entry.isHevc && entry.shortSide >= 720) return entry;
+  }
+  return target.first;
+}
+
+/// 挑选默认直链：
+/// - 桌面端接口（分组流 `groupstimeline` / 在线收藏 `all_fav`）下发的 `stream_url_hd` 等
+///   旧字段既是明文 `http://`，又经常带着已过期的缓存 `Expires`（直连必 403），
+///   而同条响应的 `playback_list` 是实时重签的 `https://` 多清晰度流，必须优先使用；
+/// - 移动端 `m.weibo.cn` 没有 `playback_list`，仍走 `stream_url_hd` / `urls.*` 并升级 HTTPS。
+String _pickDirectVideoUrl(
+  Map<String, dynamic>? media,
+  Map<String, dynamic>? urls,
+  List<_PlaybackEntry> playbackEntries,
+) {
+  final legacyRaw = <String>[
+    media?.str('stream_url_hd') ?? '',
+    media?.str('stream_url') ?? '',
+    media?.str('mp4_720p_mp4') ?? '',
+    media?.str('mp4_hd_url') ?? '',
+    media?.str('mp4_sd_url') ?? '',
+    urls?.str('mp4_720p_mp4') ?? '',
+    urls?.str('mp4_hd_mp4') ?? '',
+    urls?.str('mp4_ld_mp4') ?? '',
+    urls?.str('hevc_mp4_hd') ?? '',
+    urls?.str('stream_url_hd') ?? '',
+    urls?.str('stream_url') ?? '',
+  ].map((u) => u.trim()).where((u) => u.isNotEmpty).toList();
+
+  if (playbackEntries.isNotEmpty) {
+    final preferred = _pickDefaultPlayback(playbackEntries);
+    if (legacyRaw.isEmpty) return preferred.quality.url;
+    final firstLegacy = legacyRaw.first;
+    final firstLegacyNormalized = normalizeMediaUrl(firstLegacy);
+    final legacyIsCleartext = firstLegacy.toLowerCase().startsWith('http://');
+    final legacyExpired = isMediaUrlExpired(firstLegacyNormalized);
+    final legacyExp = mediaUrlExpiresAt(firstLegacyNormalized);
+    final playbackExp = mediaUrlExpiresAt(preferred.quality.url);
+    final playbackIsFresher =
+        legacyExp != null && playbackExp != null && playbackExp > legacyExp + 60;
+    final legacyPath = _mediaPathKey(firstLegacyNormalized);
+    final coveredByPlayback = playbackEntries.any(
+      (e) => _mediaPathKey(e.quality.url) == legacyPath,
+    );
+    if (legacyIsCleartext ||
+        legacyExpired ||
+        playbackIsFresher ||
+        coveredByPlayback) {
+      return preferred.quality.url;
+    }
+    return firstLegacyNormalized;
+  }
+
+  for (final raw in legacyRaw) {
+    final normalized = normalizeMediaUrl(raw);
+    if (!isMediaUrlExpired(normalized)) return normalized;
+  }
+  return legacyRaw.isEmpty ? '' : normalizeMediaUrl(legacyRaw.first);
 }
 
 /// 同一段视频的几档地址：`playback_list` 带标签与分辨率，`media_info` 的
-/// `mp4_*` / `stream_url*` 只有档位名，按 URL 去重后从高到低排。
+/// `mp4_*` / `stream_url*` 只有档位名，按媒体路径去重并过滤失效旧链接后从高到低排。
 List<VideoQuality> _videoQualities(
   Map<String, dynamic>? media,
   Map<String, dynamic>? urls,
+  List<_PlaybackEntry> playbackEntries,
 ) {
   final out = <VideoQuality>[];
+  final seenUrls = <String>{};
+  final seenPaths = <String>{};
 
-  void add(
-    String label,
-    String url, {
-    int width = 0,
-    int height = 0,
-    int size = 0,
-  }) {
-    final value = url.trim();
-    if (value.isEmpty || out.any((quality) => quality.url == value)) return;
+  void add(VideoQuality quality, {bool legacy = false}) {
+    final value = normalizeMediaUrl(quality.url);
+    if (value.isEmpty) return;
+    final pathKey = _mediaPathKey(value);
+    if (legacy) {
+      if (seenPaths.contains(pathKey)) return;
+      if (isMediaUrlExpired(value) &&
+          out.any((existing) => !isMediaUrlExpired(existing.url))) {
+        return;
+      }
+    }
+    if (!seenUrls.add(value)) return;
+    seenPaths.add(pathKey);
     out.add(
       VideoQuality(
-        label: label,
+        label: quality.label,
         url: value,
-        width: width,
-        height: height,
-        size: size,
+        width: quality.width,
+        height: quality.height,
+        size: quality.size,
       ),
     );
   }
 
-  final playback = media?.arr('playback_list');
-  if (playback != null) {
-    for (final item in playback) {
-      final play = jObj(item)?.obj('play_info');
-      if (play == null) continue;
-      final height = play.intOf('height');
-      add(
-        firstNonEmpty([
-          play.str('label'),
-          play.str('quality_label'),
-          _qualityLabelOf(height),
-        ]),
-        play.str('url'),
-        width: play.intOf('width'),
-        height: height,
-        size: play.intOf('size'),
-      );
-    }
+  for (final entry in playbackEntries) {
+    add(entry.quality);
   }
 
-  String pick(String key) => firstNonEmpty([
-    media?.str(key) ?? '',
-    urls?.str(key) ?? '',
-  ]);
+  String pick(String key) => normalizeMediaUrl(
+    firstNonEmpty([media?.str(key) ?? '', urls?.str(key) ?? '']),
+  );
 
-  add('超清', pick('mp4_1080p_mp4'));
+  add(VideoQuality(label: '超清', url: pick('mp4_1080p_mp4')), legacy: true);
   add(
-    '高清',
-    firstNonEmpty([
-      pick('mp4_720p_mp4'),
-      pick('stream_url_hd'),
-      pick('mp4_hd_url'),
-      pick('mp4_hd_mp4'),
-      pick('hevc_mp4_hd'),
-    ]),
+    VideoQuality(
+      label: '高清',
+      url: firstNonEmpty([
+        pick('mp4_720p_mp4'),
+        pick('stream_url_hd'),
+        pick('mp4_hd_url'),
+        pick('mp4_hd_mp4'),
+        pick('hevc_mp4_hd'),
+      ]),
+    ),
+    legacy: true,
   );
   add(
-    '标清',
-    firstNonEmpty([pick('mp4_sd_url'), pick('mp4_ld_mp4'), pick('stream_url')]),
+    VideoQuality(
+      label: '标清',
+      url: firstNonEmpty([
+        pick('mp4_sd_url'),
+        pick('mp4_ld_mp4'),
+        pick('stream_url'),
+      ]),
+    ),
+    legacy: true,
   );
 
   // 有分辨率的按高度排，其余保持接口顺序（接口本身是从高到低给的）。
@@ -1174,7 +1422,7 @@ class Comment {
     bool withStatus = false,
   }) {
     if (o == null) return null;
-    final id = o.str('id');
+    final id = firstNonEmpty([o.str('idstr'), o.str('idStr'), o.str('id')]);
     if (id.isEmpty) return null;
     final children = depth < 1 ? o.arr('comments') : null;
     final replies = <Comment>[];
@@ -1186,7 +1434,7 @@ class Comment {
     }
     return Comment(
       id: id,
-      textHtml: o.str('text'),
+      textHtml: firstNonEmpty([o.str('text'), o.str('text_raw')]),
       user: User.from(o.obj('user')),
       createdAt: normalizeWeiboTime(o.str('created_at')),
       likes: o.has('like_count')
@@ -1368,12 +1616,17 @@ class TopicItem {
   final String avatar;
 }
 
-/// 消息中心「收到的赞」的一条：谁赞了你的哪条微博。
+/// 消息中心「收到的赞」的一条：谁赞了你的微博，或赞了你的评论。
+///
+/// `m.weibo.cn/message/attitude` 只返回微博被赞（含 `status`）；
+/// 桌面端 `weibo.com/ajax/message/attitudes` 同时返回微博被赞与评论被赞
+/// （评论被赞带 `comment` 对象，原微博挂在 `comment.status` 下）。
 class LikeNotice {
   const LikeNotice({
     required this.id,
     this.user,
     this.status,
+    this.comment,
     this.createdAt = '',
     this.source = '',
   });
@@ -1381,32 +1634,105 @@ class LikeNotice {
   final String id;
   final User? user;
 
-  /// 被赞的那条微博；微博被删或不可见时为空。
+  /// 被赞的那条微博（评论被赞时为该评论所属的原微博）；微博被删或不可见时为空。
   final Status? status;
+
+  /// 被赞的那条评论；微博被赞时为空。
+  final Comment? comment;
   final String createdAt;
   final String source;
 
+  /// 是否为评论被赞。
+  bool get isCommentLike => comment != null;
+
+  /// 点击通知时应跳转的目标微博。
+  Status? get targetStatus => status ?? comment?.status;
+
   static LikeNotice? from(Map<String, dynamic>? o) {
     if (o == null) return null;
-    final id = firstNonEmpty([o.str('id'), o.str('idStr')]);
+    final id = firstNonEmpty([o.str('idstr'), o.str('idStr'), o.str('id')]);
     if (id.isEmpty) return null;
+    final commentObj = o.obj('comment');
+    Comment? comment;
+    if (commentObj != null) {
+      comment = Comment.from(commentObj, withStatus: true);
+      if (comment == null) {
+        final fallbackText = firstNonEmpty([
+          commentObj.str('text'),
+          commentObj.str('text_raw'),
+        ]);
+        if (fallbackText.isNotEmpty || commentObj.boolean('deleted')) {
+          comment = Comment(
+            id: firstNonEmpty([
+              commentObj.str('idstr'),
+              commentObj.str('idStr'),
+              commentObj.str('id'),
+              'comment_$id',
+            ]),
+            textHtml: fallbackText,
+            user: User.from(commentObj.obj('user')),
+            createdAt: normalizeWeiboTime(commentObj.str('created_at')),
+            pics: picsOf(commentObj),
+            status: Status.from(commentObj.obj('status')),
+          );
+        }
+      }
+    }
+    final status =
+        comment?.status ??
+        Status.from(commentObj?.obj('status') ?? o.obj('status'));
     return LikeNotice(
       id: id,
       user: User.from(o.obj('user')),
-      status: Status.from(o.obj('status')),
+      status: status,
+      comment: comment,
       createdAt: normalizeWeiboTime(o.str('created_at')),
       source: stripHtml(o.str('source')),
     );
   }
 }
 
-/// 通知列表的一页。接口按 `page=N` 翻页，翻到底回的是 `"data": false`，
-/// 所以「空且 [hasMore] 为 false」就是到底了。
+/// 通知列表的一页。
+///
+/// 移动端接口按 `page=N` 翻页，翻到底回的是 `"data": false`，所以「空且 [hasMore]
+/// 为 false」就是到底了；桌面端游标接口（如 `weibo.com/ajax/message/attitudes`）
+/// 会把下一页游标填进 [nextCursor]。
 class NoticeBatch<T> {
-  const NoticeBatch(this.items, {this.hasMore = false});
+  const NoticeBatch(this.items, {this.hasMore = false, this.nextCursor});
 
   final List<T> items;
   final bool hasMore;
+  final String? nextCursor;
+}
+
+/// 解析桌面端 `weibo.com/ajax/message/attitudes` 一页响应（同时包含微博赞与评论赞）。
+NoticeBatch<LikeNotice> parseDesktopLikesPage(
+  Map<String, dynamic> root, {
+  String? currentCursor,
+}) {
+  final data = root.obj('data');
+  final arr = data?.arr('attitudes');
+  if (arr == null || arr.isEmpty) {
+    return const NoticeBatch<LikeNotice>([]);
+  }
+  final items = <LikeNotice>[];
+  for (final raw in arr) {
+    final parsed = LikeNotice.from(jObj(raw));
+    if (parsed != null) items.add(parsed);
+  }
+  final rawNext = firstNonEmpty([
+    data?.str('next_cursor_str') ?? '',
+    data?.str('next_cursor') ?? '',
+  ]).trim();
+  final nextCursor =
+      rawNext.isEmpty || rawNext == '0' || rawNext == currentCursor
+      ? null
+      : rawNext;
+  return NoticeBatch<LikeNotice>(
+    items,
+    hasMore: nextCursor != null,
+    nextCursor: nextCursor,
+  );
 }
 
 class MessageItem {

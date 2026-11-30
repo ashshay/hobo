@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 
 import '../../data/settings.dart';
 import 'glyphs.dart';
+import 'press_scale.dart';
 
 /// 轻提示：走 prism 的通知横幅，和系统通知同一套观感。
 void showHoboToast(
@@ -192,6 +193,7 @@ class HoboAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.titleTextStyle,
     this.toolbarHeight,
     this.titleSpacing,
+    this.centerTitle = false,
     this.hidden = false,
   });
 
@@ -203,6 +205,12 @@ class HoboAppBar extends StatelessWidget implements PreferredSizeWidget {
 
   /// 标题与 leading 之间的间距：放搜索框时用它把输入框贴到返回键边上。
   final double? titleSpacing;
+
+  /// 标题在整条顶栏里居中，而不是排在 leading 与 actions 之间那块空档里。
+  ///
+  /// 中间放胶囊这类等宽控件时要用它：默认布局的「中间」右边被 actions 占掉一块，
+  /// 控件看上去会偏左。
+  final bool centerTitle;
 
   /// 滚动信息流时整条顶栏向上滑走。
   final bool hidden;
@@ -222,6 +230,7 @@ class HoboAppBar extends StatelessWidget implements PreferredSizeWidget {
           leading: leading,
           title: title,
           actions: actions,
+          centerTitle: centerTitle,
           titleTextStyle: titleTextStyle,
           toolbarHeight: toolbarHeight,
           titleSpacing: titleSpacing,
@@ -430,7 +439,7 @@ class HoboCard extends StatelessWidget {
   final double radius;
   final BorderSide? border;
 
-  /// 按下时整张卡缩到多小。1 表示不动。
+  /// 按下时整张卡缩到多小。1 表示不动。滑动列表时不缩，只有按住 / 长按才缩。
   final double pressScale;
 
   @override
@@ -441,18 +450,23 @@ class HoboCard extends StatelessWidget {
           ? AppShape.all(radius)
           : AppShape.all(radius).copyWith(side: border!),
       padding: padding,
-      pressScale: pressScale,
       onPressed: onPressed,
       child: child,
     );
-    if (onLongPress == null) return card;
+    // 缩放放在按压面外面：prism 的 pressScale 一按下就缩，列表里划过卡片也会缩一下；
+    // 这里改用 [PressScale]，滚动区域里只在按住 / 长按时才缩。
+    final pressable = onPressed != null || onLongPress != null;
+    final scaled = pressable && pressScale != 1
+        ? PressScale(scale: pressScale, child: card)
+        : card;
+    if (onLongPress == null) return scaled;
     return GestureDetector(
       onLongPress: () {
         Feedback.forLongPress(context);
         onLongPress!();
       },
       behavior: HitTestBehavior.opaque,
-      child: card,
+      child: scaled,
     );
   }
 }

@@ -286,6 +286,7 @@ class MediaSaver {
     String referer = 'https://m.weibo.cn/',
     void Function(int received, int total)? onProgress,
   }) async {
+    final target = normalizeMediaUrl(url);
     final dir = await getTemporaryDirectory();
     final file = File(
       p.join(
@@ -294,17 +295,32 @@ class MediaSaver {
       ),
     );
     try {
-      final size = await Api.downloadToFile(
-        url,
-        file,
-        cookie: cookie,
-        referer: referer,
-        onProgress: onProgress,
-      );
+      int size;
+      try {
+        size = await Api.downloadToFile(
+          target,
+          file,
+          cookie: cookie,
+          referer: referer,
+          onProgress: onProgress,
+        );
+      } on ApiHttpException catch (e) {
+        final fallbackReferer = referer == 'https://weibo.com/'
+            ? 'https://m.weibo.cn/'
+            : 'https://weibo.com/';
+        if (e.code != 403) rethrow;
+        size = await Api.downloadToFile(
+          target,
+          file,
+          cookie: cookie,
+          referer: fallbackReferer,
+          onProgress: onProgress,
+        );
+      }
       if (size <= 0) throw ApiException('视频内容为空');
       final saved = await _channel.invokeMethod<String>('saveVideo', {
         'path': file.path,
-        'name': _fileName(url, _videoExts, 'mp4'),
+        'name': _fileName(target, _videoExts, 'mp4'),
         'mime': 'video/mp4',
       });
       return saved ?? '';

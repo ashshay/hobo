@@ -18,6 +18,7 @@ class NoticeCard extends StatelessWidget {
     required this.createdAt,
     this.html = '',
     this.status,
+    this.unread = false,
     this.onOpen,
     this.onUser,
     this.onLink,
@@ -34,6 +35,9 @@ class NoticeCard extends StatelessWidget {
 
   /// 相关微博，只取摘要显示。
   final Status? status;
+
+  /// 通知中心里没看过的那几条，时间前面点一颗小圆点。
+  final bool unread;
 
   final VoidCallback? onOpen;
   final ValueChanged<User>? onUser;
@@ -92,6 +96,17 @@ class NoticeCard extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 8),
+                    if (unread) ...[
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: ShapeDecoration(
+                          color: scheme.primary,
+                          shape: AppShape.full,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                    ],
                     Text(
                       formatWeiboTime(createdAt),
                       style: AppTextStyle.caption1.of(context).copyWith(

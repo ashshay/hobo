@@ -3,6 +3,7 @@ import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../data/html_text.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
 import '../../data/store.dart';
@@ -87,15 +88,16 @@ class _MessagesPageState extends State<MessagesPage>
     final repo = context.watch<Repo>();
     return PrismScaffold(
       bar: HoboAppBar(
-        title: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: _capsuleWidth),
-            child: HoboCapsule<int>(
-              value: _tab,
-              onChanged: _select,
-              pageController: _pager,
-              segments: _segments,
-            ),
+        // 四格胶囊要落在整条顶栏的正中：默认布局的「中间」被右侧刷新键挤掉一块，
+        // 直接塞进去会整体偏左。
+        centerTitle: true,
+        title: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: _capsuleWidth),
+          child: HoboCapsule<int>(
+            value: _tab,
+            onChanged: _select,
+            pageController: _pager,
+            segments: _segments,
           ),
         ),
         actions: [
@@ -305,7 +307,7 @@ class _CommentsTab extends StatelessWidget {
   }
 }
 
-/// 收到的赞。
+/// 收到的赞（含微博被赞与评论被赞）。
 class _LikesTab extends StatelessWidget {
   const _LikesTab({required this.reload});
 
@@ -315,26 +317,46 @@ class _LikesTab extends StatelessWidget {
   Widget build(BuildContext context) {
     return NoticeList<LikeNotice>(
       reload: reload,
-      loader: (page, {required force}) =>
-          context.read<Repo>().likesToMe(page, force: force),
+      cursorLoader: (page, {cursor, required force}) =>
+          context.read<Repo>().likesToMe(page, cursor: cursor, force: force),
       keyOf: (notice) => notice.id,
       emptyTitle: '还没有收到赞',
-      emptyMessage: '别人赞你的微博时会出现在这里',
-      itemBuilder: (context, notice) => NoticeCard(
-        user: notice.user,
-        action: '赞了你的微博',
-        createdAt: notice.createdAt,
-        status: notice.status,
-        onOpen: _openStatusOf(context, notice.status),
-        onUser: (user) => openUser(context, user),
-      ),
+      emptyMessage: '别人赞你的微博或评论时会出现在这里',
+      itemBuilder: (context, notice) {
+        final target = notice.targetStatus;
+        final comment = notice.comment;
+        final commentHtml = comment == null
+            ? ''
+            : (comment.textHtml.trim().isNotEmpty
+                  ? comment.textHtml
+                  : (comment.pics.isNotEmpty ? '[图片]' : ''));
+        return NoticeCard(
+          user: notice.user,
+          action: notice.isCommentLike ? '赞了你的评论' : '赞了你的微博',
+          createdAt: notice.createdAt,
+          html: commentHtml,
+          status: target,
+          onOpen: _openStatusOf(context, target),
+          onUser: (user) => openUser(context, user),
+          onLink: (url) => handleLink(context, url),
+        );
+      },
     );
   }
 }
 
+/// 私信会话列表的一行预览：正文是微博的富文本，表情取 alt、链接只留文字，
+/// 什么都没有（纯图片消息）时给个「[图片]」。
+String chatPreview(String text) {
+  final plain = chatPlainText(text);
+  return plain.isEmpty ? '[图片]' : plain;
+}
+
 /// 点卡片进被评论 / 被赞的那条微博；微博已删就没什么可进的。
 VoidCallback? _openStatusOf(BuildContext context, Status? status) =>
-    status == null ? null : () => openStatus(context, status);
+    status == null || status.id.isEmpty
+    ? null
+    : () => openStatus(context, status);
 
 /// 私信会话列表。
 class _DmTab extends StatefulWidget {
@@ -497,7 +519,14 @@ class _DmTabState extends State<_DmTab> {
                 Stack(
                   clipBehavior: Clip.none,
                   children: [
-                    Avatar(url: user?.avatar ?? '', size: 46),
+                    Avatar(
+                      url: user?.avatar ?? '',
+                      size: 46,
+                      // 点头像进主页；点这一行其余地方还是进会话。
+                      onTap: user == null || user.id.isEmpty
+                          ? null
+                          : () => openUserById(context, user.id),
+                    ),
                     if (unread)
                       Positioned(
                         right: -1,
@@ -547,7 +576,7 @@ class _DmTabState extends State<_DmTab> {
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        item.text.isEmpty ? '[图片]' : item.text,
+                        chatPreview(item.text),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: AppTextStyle.footnote.of(context).copyWith(

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/services.dart';
@@ -82,6 +83,83 @@ class ImageViewerRoute extends PageRoute<void> {
   }
 }
 
+/// 长图判定与「按宽度铺满」的纯几何，看图页与单测共用。
+///
+/// 看图页里图片是 `Center` 里按 contain 排版的：一张竖长图（截图、聊天记录）会先按
+/// 高度塞进视口，宽度只剩窄窄一条，字小到看不清。[readableScale] 就是「把宽度铺满」
+/// 的那一档，[topAligned] 给出对应的起始矩阵——从图片最上面看起，而不是停在中间。
+class LongImageFit {
+  const LongImageFit._();
+
+  /// 高宽比到多少算长图。长截图、聊天记录长图一般在 2 以上；普通竖图（3:4、9:16）
+  /// 落在 1.3–1.8，不会被误判。
+  static const ratio = 2.0;
+
+  /// 普通图放到 4 倍就够看了；长图的可读比例更高时按它抬高上限。
+  static const defaultMaxScale = 4.0;
+
+  static bool isLong(double aspect) =>
+      aspect > 0 && aspect.isFinite && 1 / aspect >= ratio;
+
+  /// 图片按 contain 放进 [viewport] 后的尺寸。
+  static Size fittedSize(double aspect, Size viewport) {
+    if (aspect <= 0 || !aspect.isFinite || viewport.isEmpty) return viewport;
+    final width = viewport.height * aspect;
+    if (width <= viewport.width) return Size(width, viewport.height);
+    return Size(viewport.width, viewport.width / aspect);
+  }
+
+  /// 长图按宽度铺满视口的缩放；已经够宽（或不是长图）时返回 1。
+  static double readableScale(double aspect, Size viewport) {
+    final fitted = fittedSize(aspect, viewport);
+    if (fitted.width <= 0) return 1;
+    final scale = viewport.width / fitted.width;
+    return scale <= 1.01 ? 1 : scale;
+  }
+
+  /// 这一页最多能放大到多少倍：可读比例够不着 4 倍时跟着抬高。
+  static double maxScale(double aspect, Size viewport) =>
+      math.max(defaultMaxScale, readableScale(aspect, viewport));
+
+  /// 按 [scale] 放大后「从图片顶部看起、横向居中」的矩阵。
+  ///
+  /// 长图本来就是按高度塞满视口的，顶部已经对齐，纵向不动；能被整张放下的图
+  /// 才需要纵向居中。
+  static Matrix4 topAligned({
+    required double aspect,
+    required Size viewport,
+    required double scale,
+  }) {
+    final fitted = fittedSize(aspect, viewport);
+    final dx = viewport.width * (1 - scale) / 2;
+    final dy = fitted.height >= viewport.height - 0.5
+        ? 0.0
+        : viewport.height * (1 - scale) / 2;
+    return Matrix4.identity()
+      ..translateByDouble(dx, dy, 0, 1)
+      ..scaleByDouble(scale, scale, 1, 1);
+  }
+
+  /// 放大后单轴上允许的平移量：图片不能从视口边上拖出空白。
+  ///
+  /// 比 [InteractiveViewer] 自带的边界窄一点——它按整块视口（而不是图片本身）
+  /// 算边界，长图放大后滚不到最下面。
+  static double clampAxis({
+    required double value,
+    required double viewport,
+    required double content,
+    required double scale,
+  }) {
+    final extent = content * scale;
+    if (extent <= viewport) return viewport * (1 - scale) / 2;
+    final origin = (viewport - content) / 2;
+    return value.clamp(
+      viewport - scale * (origin + content),
+      -scale * origin,
+    );
+  }
+}
+
 /// 看图：左右翻页 + 双指缩放 + 双击放大 / 复原 + 下拉手势关闭 + 实况图查看与保存。
 ///
 /// 展开与收起动画：
@@ -89,6 +167,9 @@ class ImageViewerRoute extends PageRoute<void> {
 /// - 穿梭层同时叠放已解码缩略图与高清原图，且平滑插值超椭圆圆角（缩略图圆角 → 0），
 ///   首帧无灰块闪烁、落位无圆角跳变；
 /// - 未放大时支持单指上下拖拽跟手缩放并动态透出底层页面，松手超过阈值直接飞回原位。
+///
+/// 长图（见 [LongImageFit]）另外两件事：打开时自动放大到宽度铺满、从最上面看起；
+/// 放大后上下拖动加权平移，一屏一屏挪长图不用来回搓。
 class ImageViewerPage extends StatefulWidget {
   const ImageViewerPage({
     super.key,
@@ -120,6 +201,9 @@ class _ImageViewerPageState extends State<ImageViewerPage>
   static const _dismissDistance = 108.0;
   static const _dismissVelocity = 680.0;
   static const _maxDragExtent = 320.0;
+
+  /// 长图放大后上下拖动的权重：手指走 1，图片走 1.6，长图一屏一屏挪得快一些。
+  static const _longPanWeight = 1.6;
 
   late final PageController _pageController = PageController(
     initialPage: widget.initialIndex,
@@ -162,6 +246,35 @@ class _ImageViewerPageState extends State<ImageViewerPage>
   int _saveAllTotal = 0;
   bool _currentZoomed = false;
 
+  /// 当前页的视口（图片 contain 进来以后的实际画布），长图的可读缩放按它算。
+  Size _viewport = Size.zero;
+
+  /// 已经自动放大过的页：只打扰一次，用户自己缩过以后不再动它。
+  final Set<int> _autoScaled = {};
+
+  /// 放大后是否锁住左右翻页：普通图放大就锁；长图在「刚好铺满宽度」这一档
+  /// 横向没有可平移的余量，继续留给翻页，再放大才锁。
+  bool _pageLocked = false;
+
+  // 长图放大后的加权平移：只读指针事件，不进手势竞技场，双指时让给缩放。
+  final Set<int> _panPointers = {};
+  int? _panPointer;
+  Offset _panLast = Offset.zero;
+  Duration _panStamp = Duration.zero;
+  double _panVelocity = 0;
+  double _panDy = 0;
+  double _panDx = 0;
+  bool _panVertical = false;
+
+  /// 松手时按最后一小段速度再滑一段：长图一屏一屏挪太累，甩一下就能翻过去。
+  late final AnimationController _panFling = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 420),
+  );
+  int _flingIndex = 0;
+  double _flingFrom = 0;
+  double _flingTo = 0;
+
   // 实况图播放状态（仅维护当前页的一路播放器，切页或退出立即释放）。
   int _liveGen = 0;
   int? _livePageIndex;
@@ -187,17 +300,35 @@ class _ImageViewerPageState extends State<ImageViewerPage>
     super.initState();
     _zoomController.addListener(_applyZoom);
     _dragResetController.addListener(_applyDragReset);
+    _panFling.addListener(_applyPanFling);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_prepareLiveFor(_index));
     });
+    // 长图的自动放大要等展开动画走完（Hero 还在飞行时改矩阵会跟着一起晃）。
+    final route = widget.routeAnimation;
+    if (route == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _maybeAutoReadable(_index));
+    } else {
+      route.addStatusListener(_onRouteStatus);
+      if (route.status == AnimationStatus.completed) {
+        WidgetsBinding.instance
+            .addPostFrameCallback((_) => _maybeAutoReadable(_index));
+      }
+    }
+  }
+
+  void _onRouteStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed) _maybeAutoReadable(_index);
   }
 
   @override
   void dispose() {
+    widget.routeAnimation?.removeStatusListener(_onRouteStatus);
     _liveGen++;
     _disposeLiveController();
     _zoomController.dispose();
     _dragResetController.dispose();
+    _panFling.dispose();
     for (final controller in _controllers.values) {
       controller.dispose();
     }
@@ -368,13 +499,184 @@ class _ImageViewerPageState extends State<ImageViewerPage>
       final ctrl = TransformationController();
       ctrl.addListener(() {
         if (!mounted || index != _index) return;
-        final zoomed = ctrl.value.getMaxScaleOnAxis() > 1.03;
-        if (zoomed != _currentZoomed) {
-          setState(() => _currentZoomed = zoomed);
+        final scale = ctrl.value.getMaxScaleOnAxis();
+        final zoomed = scale > 1.03;
+        final locked = _locksPaging(index, scale);
+        if (zoomed != _currentZoomed || locked != _pageLocked) {
+          setState(() {
+            _currentZoomed = zoomed;
+            _pageLocked = locked;
+          });
         }
       });
       return ctrl;
     });
+  }
+
+  /// 这一页的宽高比：接口给了宽高就直接用，没给就等图片解码出来的实际尺寸。
+  double? _aspectOf(int index) {
+    if (index < 0 || index >= widget.pics.length) return null;
+    final pic = widget.pics[index];
+    if (pic.width > 0 && pic.height > 0) return pic.width / pic.height;
+    return _resolvedAspects[index];
+  }
+
+  bool _isLongImage(int index) {
+    final aspect = _aspectOf(index);
+    return aspect != null && LongImageFit.isLong(aspect);
+  }
+
+  /// 放大后要不要锁住左右翻页。
+  bool _locksPaging(int index, double scale) {
+    if (scale <= 1.03) return false;
+    final aspect = _aspectOf(index);
+    if (aspect == null || !LongImageFit.isLong(aspect) || _viewport.isEmpty) {
+      return true;
+    }
+    final readable = LongImageFit.readableScale(aspect, _viewport);
+    return (scale - readable).abs() > 0.02;
+  }
+
+  bool get _longZoomed => _currentZoomed && _isLongImage(_index);
+
+  /// 长图打开 / 翻到这一页时把宽度铺满，并从图片最上面看起。
+  void _maybeAutoReadable(int index) {
+    if (!mounted || index != _index || _autoScaled.contains(index)) return;
+    final aspect = _aspectOf(index);
+    final viewport = _viewport;
+    if (aspect == null || viewport.isEmpty) return;
+    _autoScaled.add(index);
+    if (!LongImageFit.isLong(aspect)) return;
+    final scale = LongImageFit.readableScale(aspect, viewport);
+    if (scale <= 1.01) return;
+    _animateZoom(
+      index,
+      LongImageFit.topAligned(aspect: aspect, viewport: viewport, scale: scale),
+    );
+  }
+
+  void _onLongPanDown(PointerDownEvent event) {
+    _panPointers.add(event.pointer);
+    if (_panPointers.length > 1) {
+      // 双指交给 InteractiveViewer 缩放，中途也不再平移。
+      _panPointer = null;
+      return;
+    }
+    _panFling.stop();
+    if (!_longZoomed) return;
+    _panPointer = event.pointer;
+    _panLast = event.position;
+    _panStamp = event.timeStamp;
+    _panVelocity = 0;
+    _panDy = 0;
+    _panDx = 0;
+    _panVertical = false;
+  }
+
+  void _onLongPanMove(PointerMoveEvent event) {
+    if (event.pointer != _panPointer) return;
+    if (!_longZoomed || _zoomController.isAnimating || _draggingDismiss) return;
+    final delta = event.position - _panLast;
+    final idle = event.timeStamp - _panStamp;
+    _panLast = event.position;
+    _panStamp = event.timeStamp;
+    _panDy += delta.dy;
+    _panDx += delta.dx;
+    // 横滑留给翻页：先看出这次是不是在上下拖，再决定要不要自己接管。
+    if (!_panVertical) {
+      if (_panDy.abs() <= _panDx.abs() + 6) return;
+      _panVertical = true;
+    }
+    final weighted = Offset(delta.dx, delta.dy * _longPanWeight);
+    if (idle > Duration.zero && idle < const Duration(milliseconds: 200)) {
+      _panVelocity = weighted.dy / (idle.inMicroseconds / 1e6);
+    }
+    _panLongImage(_index, weighted);
+  }
+
+  void _onLongPanEnd(PointerEvent event) {
+    _panPointers.remove(event.pointer);
+    if (event.pointer != _panPointer) return;
+    _panPointer = null;
+    if (!_panVertical || !_longZoomed) return;
+    // 手指停住再松开就不该继续滑。
+    if (event.timeStamp - _panStamp > const Duration(milliseconds: 140)) return;
+    _startPanFling(_panVelocity);
+  }
+
+  void _startPanFling(double velocity) {
+    if (velocity.abs() < 320) return;
+    final controller = _controllers[_index];
+    final aspect = _aspectOf(_index);
+    final viewport = _viewport;
+    if (controller == null || aspect == null || viewport.isEmpty) return;
+    final matrix = controller.value;
+    final scale = matrix.getMaxScaleOnAxis();
+    if (scale <= 1.01) return;
+    final fitted = LongImageFit.fittedSize(aspect, viewport);
+    final origin = matrix.getTranslation().y;
+    final target = LongImageFit.clampAxis(
+      value: origin + velocity * 0.22,
+      viewport: viewport.height,
+      content: fitted.height,
+      scale: scale,
+    );
+    if ((target - origin).abs() < 2) return;
+    _flingIndex = _index;
+    _flingFrom = origin;
+    _flingTo = target;
+    _panFling
+      ..stop()
+      ..value = 0
+      ..forward();
+  }
+
+  void _applyPanFling() {
+    final controller = _controllers[_flingIndex];
+    final aspect = _aspectOf(_flingIndex);
+    final viewport = _viewport;
+    if (controller == null || aspect == null || viewport.isEmpty) {
+      _panFling.stop();
+      return;
+    }
+    final matrix = controller.value;
+    final fitted = LongImageFit.fittedSize(aspect, viewport);
+    final value = Curves.decelerate.transform(_panFling.value);
+    final dy = LongImageFit.clampAxis(
+      value: _flingFrom + (_flingTo - _flingFrom) * value,
+      viewport: viewport.height,
+      content: fitted.height,
+      scale: matrix.getMaxScaleOnAxis(),
+    );
+    controller.value = matrix.clone()
+      ..setTranslationRaw(matrix.getTranslation().x, dy, 0);
+  }
+
+  /// 长图放大后的加权平移：InteractiveViewer 的边界按整块视口算，滚不到长图底部，
+  /// 拖动也是 1:1 的；这里直接改矩阵，按图片自己的尺寸夹边。
+  void _panLongImage(int index, Offset delta) {
+    final controller = _controllers[index];
+    final aspect = _aspectOf(index);
+    final viewport = _viewport;
+    if (controller == null || aspect == null || viewport.isEmpty) return;
+    final matrix = controller.value;
+    final scale = matrix.getMaxScaleOnAxis();
+    if (scale <= 1.01) return;
+    final fitted = LongImageFit.fittedSize(aspect, viewport);
+    final origin = matrix.getTranslation();
+    final dx = LongImageFit.clampAxis(
+      value: origin.x + delta.dx,
+      viewport: viewport.width,
+      content: fitted.width,
+      scale: scale,
+    );
+    final dy = LongImageFit.clampAxis(
+      value: origin.y + delta.dy,
+      viewport: viewport.height,
+      content: fitted.height,
+      scale: scale,
+    );
+    controller.value = matrix.clone()..setTranslationRaw(dx, dy, 0);
   }
 
   void _applyZoom() {
@@ -389,6 +691,7 @@ class _ImageViewerPageState extends State<ImageViewerPage>
   }
 
   void _animateZoom(int index, Matrix4 target) {
+    _panFling.stop();
     _zoomingIndex = index;
     _zoomFrom = _controllerFor(index).value;
     _zoomTo = target;
@@ -472,7 +775,13 @@ class _ImageViewerPageState extends State<ImageViewerPage>
     _resolvedAspects[index] = aspect;
     if (mounted && index == _index) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) setState(() {});
+        if (!mounted) return;
+        // 接口没给宽高时，长图的可读放大要等这里拿到真实比例。
+        _maybeAutoReadable(index);
+        setState(() {
+          final scale = _controllers[index]?.value.getMaxScaleOnAxis() ?? 1.0;
+          _pageLocked = _locksPaging(index, scale);
+        });
       });
     }
   }
@@ -805,24 +1114,33 @@ class _ImageViewerPageState extends State<ImageViewerPage>
           offset: _dragOffset,
           child: Transform.scale(
             scale: _dragScale,
-            child: PageView.builder(
-              controller: _pageController,
-              physics: _currentZoomed || _draggingDismiss
-                  ? const NeverScrollableScrollPhysics()
-                  : const BouncingScrollPhysics(),
-              itemCount: widget.pics.length,
-              onPageChanged: (index) {
-                if (index == _index) return;
-                final zoomed =
-                    _controllers[index]?.value.getMaxScaleOnAxis() ?? 1.0;
-                setState(() {
-                  _index = index;
-                  _currentZoomed = zoomed > 1.03;
-                  _resetLiveState();
-                });
-                unawaited(_prepareLiveFor(index));
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                // 图片按 contain 排进这块画布；长图的可读缩放、平移边界都按它算。
+                _viewport = constraints.biggest;
+                return PageView.builder(
+                  controller: _pageController,
+                  physics: _pageLocked || _draggingDismiss
+                      ? const NeverScrollableScrollPhysics()
+                      : const BouncingScrollPhysics(),
+                  itemCount: widget.pics.length,
+                  onPageChanged: (index) {
+                    if (index == _index) return;
+                    _panFling.stop();
+                    final scale =
+                        _controllers[index]?.value.getMaxScaleOnAxis() ?? 1.0;
+                    setState(() {
+                      _index = index;
+                      _currentZoomed = scale > 1.03;
+                      _pageLocked = _locksPaging(index, scale);
+                      _resetLiveState();
+                    });
+                    unawaited(_prepareLiveFor(index));
+                    _maybeAutoReadable(index);
+                  },
+                  itemBuilder: (context, index) => _buildPage(context, index),
+                );
               },
-              itemBuilder: (context, index) => _buildPage(context, index),
             ),
           ),
         ),
@@ -958,6 +1276,34 @@ class _ImageViewerPageState extends State<ImageViewerPage>
       content = AspectRatio(aspectRatio: knownAspect, child: heroWidget);
     }
 
+    // 长图：横向按宽度铺满后没得平移（也在这一档保留翻页），纵向自己带权重地滚。
+    final longImage = knownAspect != null && LongImageFit.isLong(knownAspect);
+
+    Widget viewer = InteractiveViewer(
+      transformationController: _controllerFor(index),
+      // 长图的平移由 [_panLongImage] 接管：InteractiveViewer 的边界按整块视口算，
+      // 长图放大后滚不到图片底部。
+      panEnabled: _currentZoomed && !longImage,
+      minScale: 1.0,
+      maxScale: knownAspect == null
+          ? LongImageFit.defaultMaxScale
+          : LongImageFit.maxScale(knownAspect, _viewport),
+      onInteractionStart: (_) {
+        if (_liveHolding) _onLiveHoldEnd();
+      },
+      child: Center(child: content),
+    );
+    if (longImage) {
+      // 只读指针事件，不和页面的 tap / 双击 / 横滑抢手势竞技场。
+      viewer = Listener(
+        onPointerDown: _onLongPanDown,
+        onPointerMove: _onLongPanMove,
+        onPointerUp: _onLongPanEnd,
+        onPointerCancel: _onLongPanEnd,
+        child: viewer,
+      );
+    }
+
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () => setState(() => _chrome = !_chrome),
@@ -971,16 +1317,7 @@ class _ImageViewerPageState extends State<ImageViewerPage>
       onVerticalDragUpdate: _currentZoomed ? null : _onVerticalDragUpdate,
       onVerticalDragEnd: _currentZoomed ? null : _onVerticalDragEnd,
       onVerticalDragCancel: _currentZoomed ? null : _springDragBack,
-      child: InteractiveViewer(
-        transformationController: _controllerFor(index),
-        panEnabled: _currentZoomed,
-        minScale: 1.0,
-        maxScale: 4.0,
-        onInteractionStart: (_) {
-          if (_liveHolding) _onLiveHoldEnd();
-        },
-        child: Center(child: content),
-      ),
+      child: viewer,
     );
   }
 }

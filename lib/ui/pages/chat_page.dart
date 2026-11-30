@@ -7,12 +7,14 @@ import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../data/html_text.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
 import '../routes.dart';
 import '../widgets/common.dart';
 import '../widgets/glyphs.dart';
 import '../widgets/remote_image.dart';
+import '../widgets/weibo_text.dart';
 
 /// 私信会话。列表是「最新在前」，界面用 reverse 铺，index 0 在屏幕最下面。
 class ChatPage extends StatefulWidget {
@@ -303,10 +305,21 @@ class _ChatPageState extends State<ChatPage> {
                 : const SizedBox.shrink();
           }
           final message = _messages[index];
+          final mine = message.senderId == _myUid;
+          // 群聊里每条消息的发送者不同，头像跟着这条消息走；拿不到就退回会话对象。
+          final peerUid = !mine && message.senderId.isNotEmpty
+              ? message.senderId
+              : widget.uid;
           return _Bubble(
             message: message,
-            mine: message.senderId == _myUid,
+            mine: mine,
             avatar: widget.avatar,
+            onAvatarTap: peerUid.isEmpty
+                ? null
+                : () => openUserById(context, peerUid),
+            onOwnAvatarTap: _myUid.isEmpty
+                ? null
+                : () => openUserById(context, _myUid),
             onRetry: message.failed
                 ? () {
                     setState(() => _messages.remove(message));
@@ -382,6 +395,8 @@ class _Bubble extends StatelessWidget {
     required this.avatar,
     this.onRetry,
     this.onImageTap,
+    this.onAvatarTap,
+    this.onOwnAvatarTap,
   });
 
   final ChatMessage message;
@@ -390,6 +405,10 @@ class _Bubble extends StatelessWidget {
   final VoidCallback? onRetry;
   final VoidCallback? onImageTap;
 
+  /// 点对方头像进对方主页；点自己头像进自己的主页。
+  final VoidCallback? onAvatarTap;
+  final VoidCallback? onOwnAvatarTap;
+
   @override
   Widget build(BuildContext context) {
     if (message.isNotice) {
@@ -397,7 +416,8 @@ class _Bubble extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 8),
         child: Center(
           child: Text(
-            message.text,
+            // 系统提示也可能带标签，私信正文里的表情是 `<img alt="[可爱]">`。
+            chatPlainText(message.text),
             textAlign: TextAlign.center,
             style: AppTextStyle.caption1.of(context).copyWith(
               fontSize: 11,
@@ -432,8 +452,15 @@ class _Bubble extends StatelessWidget {
                   : context.colorScheme.surfaceContainerHigh,
               shape: AppShape.all(AppCorner.lg),
             ),
-            child: Text(
-              message.text,
+            // 私信正文是微博的富文本：表情是 `<img alt="[害羞]">`，链接是 `<a href>`。
+            // 直接当纯文本贴出来就是一屏 HTML，这里按正文那套解析，表情内联成图片。
+            child: WeiboText(
+              html: message.text,
+              onLink: (url) => handleLink(context, url),
+              maxLines: 200,
+              linkColor: mine
+                  ? context.colorScheme.onPrimary
+                  : context.colorScheme.primary,
               style: AppTextStyle.body.of(context).copyWith(
                 fontSize: 14.5,
                 height: 1.35,
@@ -485,16 +512,19 @@ class _Bubble extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (!mine) ...[
-            Avatar(url: avatar, size: 32),
+            Avatar(url: avatar, size: 32, onTap: onAvatarTap),
             const SizedBox(width: 8),
           ],
           Flexible(child: bubble),
           if (mine) ...[
             const SizedBox(width: 8),
-            Avatar(url: context.read<Repo>().session?.uid.isEmpty ?? true
-                ? ''
-                : _myAvatar(context),
-            size: 32),
+            Avatar(
+              url: context.read<Repo>().session?.uid.isEmpty ?? true
+                  ? ''
+                  : _myAvatar(context),
+              size: 32,
+              onTap: onOwnAvatarTap,
+            ),
           ],
         ],
       ),

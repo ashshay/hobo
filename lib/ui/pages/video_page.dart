@@ -7,6 +7,7 @@ import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../data/api.dart';
 import '../../data/media_saver.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
@@ -25,6 +26,114 @@ String formatPlaybackRate(double rate) {
     return '${rate.toStringAsFixed(1)}x';
   }
   return '${rate}x';
+}
+
+/// 判断地址是否像是可直接交给原生播放器解码的视频流。
+/// 微博视频页（`video.weibo.com/show?fid=...`）和第三方视频网页返回 false，
+/// 由播放页引导到内置网页打开。
+bool isDirectVideoMediaUrl(String url) {
+  final trimmed = url.trim();
+  if (trimmed.isEmpty) return false;
+  final lower = trimmed.toLowerCase();
+  final path = lower.split('?').first.split('#').first;
+  if (path.endsWith('.mp4') ||
+      path.endsWith('.m4v') ||
+      path.endsWith('.mov') ||
+      path.endsWith('.m3u8') ||
+      path.endsWith('.webm')) {
+    return true;
+  }
+  final uri = Uri.tryParse(trimmed);
+  final host = uri?.host.toLowerCase() ?? '';
+  if ((host.endsWith('.weibocdn.com') || host.endsWith('.sinaimg.cn')) &&
+      (lower.contains('kid=unistore,video') || lower.contains('label=mp4_'))) {
+    return true;
+  }
+  return false;
+}
+
+/// 单次播放器初始化尝试：包含目标地址、请求头与命中的清晰度档位。
+class VideoPlaybackAttempt {
+  const VideoPlaybackAttempt({
+    required this.url,
+    required this.referer,
+    required this.userAgent,
+    this.quality,
+  });
+
+  final String url;
+  final String referer;
+  final String userAgent;
+  final VideoQuality? quality;
+}
+
+/// 为一次视频加载规划尝试顺序：
+/// - 始终先把微博系明文 `http://` 归一化为 `https://`（兼容旧收藏/历史里留存的地址）；
+/// - 针对当前档位依次尝试 `m.weibo.cn` 与 `weibo.com` Referer；
+/// - 首次加载（[allowFallback] = true）时，把其余未过期清晰度档位也排进候选，
+///   任一单档 403 / 签名过期 / 编码不支持时自动回退到可播档位。
+List<VideoPlaybackAttempt> buildVideoPlaybackAttempts(
+  VideoInfo video,
+  VideoQuality? selected, {
+  required bool allowFallback,
+  DateTime? now,
+}) {
+  final out = <VideoPlaybackAttempt>[];
+  final seen = <String>{};
+
+  void addPair(String rawUrl, VideoQuality? quality, {bool withDesktop = false}) {
+    final normalized = normalizeMediaUrl(rawUrl);
+    if (!isDirectVideoMediaUrl(normalized)) return;
+    final candidates = <String>[
+      if (normalized.toLowerCase().startsWith('http://'))
+        'https://${normalized.substring(7)}',
+      normalized,
+    ];
+    for (final url in candidates) {
+      if (seen.add('$url|m')) {
+        out.add(
+          VideoPlaybackAttempt(
+            url: url,
+            referer: 'https://m.weibo.cn/',
+            userAgent: Api.webUa,
+            quality: quality,
+          ),
+        );
+      }
+      if (withDesktop && seen.add('$url|w')) {
+        out.add(
+          VideoPlaybackAttempt(
+            url: url,
+            referer: 'https://weibo.com/',
+            userAgent: Api.desktopUa,
+            quality: quality,
+          ),
+        );
+      }
+    }
+  }
+
+  final primaryUrl = selected?.url ?? video.url;
+  addPair(primaryUrl, selected, withDesktop: true);
+
+  if (!allowFallback) return out;
+
+  final freshQualities = <VideoQuality>[];
+  final expiredQualities = <VideoQuality>[];
+  for (final quality in video.qualities) {
+    if (isMediaUrlExpired(quality.url, now: now)) {
+      expiredQualities.add(quality);
+    } else {
+      freshQualities.add(quality);
+    }
+  }
+  for (final quality in [...freshQualities, ...expiredQualities]) {
+    addPair(quality.url, quality);
+  }
+  if (video.url.isNotEmpty) {
+    addPair(video.url, video.current);
+  }
+  return out;
 }
 
 /// 视频播放。微博 CDN 只认带 Referer 的请求，所以给播放器带上请求头；
@@ -52,7 +161,8 @@ class _VideoPageState extends State<VideoPage> {
   VideoPlayerController? _controller;
   bool _loading = true;
   String? _error;
-  late VideoQuality? _quality = widget.video.current;
+  late VideoInfo _video = widget.video;
+  late VideoQuality? _quality = _video.current;
   late VideoSpeed _speed = VideoSpeed.normal;
 
   /// 长按临时倍速；松手或取消时清零并恢复到 [_speed]。
@@ -70,7 +180,7 @@ class _VideoPageState extends State<VideoPage> {
   /// 当前主题亮度：本页是纯黑底，离开时要把状态栏图标改回主题那一档。
   Brightness _themeBrightness = Brightness.light;
 
-  String get _url => _quality?.url ?? widget.video.url;
+  String get _url => normalizeMediaUrl(_quality?.url ?? _video.url);
 
   @override
   void initState() {
@@ -109,71 +219,117 @@ class _VideoPageState extends State<VideoPage> {
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
   }
 
-  bool _looksLikeMedia(String url) {
-    final path = url.split('?').first.toLowerCase();
-    return path.endsWith('.mp4') ||
-        path.endsWith('.m4v') ||
-        path.endsWith('.mov') ||
-        path.endsWith('.m3u8') ||
-        path.endsWith('.webm');
+  Future<VideoInfo?> _refreshVideoInfo() async {
+    final statusId = _video.statusId.trim();
+    if (statusId.isEmpty) return null;
+    try {
+      final status = await context.read<Repo>().detail(statusId, force: true);
+      final fresh = status?.video ?? status?.retweeted?.video;
+      if (fresh == null || fresh.url.isEmpty) return null;
+      return fresh;
+    } on Object {
+      return null;
+    }
   }
 
-  Future<bool> _init({Duration? startAt, bool play = true}) async {
-    final url = _url;
-    if (!_looksLikeMedia(url)) {
+  Future<bool> _init({
+    Duration? startAt,
+    bool play = true,
+    bool allowRefresh = true,
+  }) async {
+    final switching = _controller != null;
+    final attempts = buildVideoPlaybackAttempts(
+      _video,
+      _quality,
+      allowFallback: !switching,
+    );
+    if (attempts.isEmpty) {
+      if (!switching && allowRefresh && _video.statusId.isNotEmpty) {
+        final fresh = await _refreshVideoInfo();
+        if (!mounted) return false;
+        if (fresh != null) {
+          setState(() {
+            _video = fresh;
+            _quality = fresh.current;
+          });
+          return _init(startAt: startAt, play: play, allowRefresh: false);
+        }
+      }
       setState(() {
         _loading = false;
         _error = '这一条不是视频直链';
       });
       return false;
     }
+
     final repo = context.read<Repo>();
     final cookie = repo.cookie();
-    final controller = VideoPlayerController.networkUrl(
-      Uri.parse(url),
-      httpHeaders: {
-        'Referer': 'https://m.weibo.cn/',
-        'User-Agent': 'Mozilla/5.0 (Linux; Android 13; MI 9) AppleWebKit/537.36 '
-            '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36',
-        if (cookie != null && cookie.isNotEmpty) 'Cookie': cookie,
-      },
-    );
-    try {
-      await controller.initialize();
-      if (!mounted) {
+    Object? lastError;
+
+    for (final attempt in attempts) {
+      final controller = VideoPlayerController.networkUrl(
+        Uri.parse(attempt.url),
+        httpHeaders: {
+          'Referer': attempt.referer,
+          'User-Agent': attempt.userAgent,
+          if (cookie != null && cookie.isNotEmpty) 'Cookie': cookie,
+        },
+      );
+      try {
+        await controller.initialize();
+        if (!mounted) {
+          await controller.dispose();
+          return false;
+        }
+        final previous = _controller;
+        setState(() {
+          _controller = controller;
+          if (attempt.quality != null) _quality = attempt.quality;
+          _boostRate = null;
+          _loading = false;
+          _error = null;
+        });
+        await previous?.dispose();
+        // 换清晰度会新建控制器，倍速得重新设一遍。
+        await controller.setPlaybackSpeed(_speed.rate);
+        if (startAt != null && startAt > Duration.zero) {
+          await controller.seekTo(startAt);
+        }
+        if (play) await controller.play();
+        return true;
+      } on Object catch (e) {
+        lastError = e;
         await controller.dispose();
-        return false;
+        if (!mounted) return false;
       }
-      final previous = _controller;
-      setState(() {
-        _controller = controller;
-        _boostRate = null;
-        _loading = false;
-        _error = null;
-      });
-      await previous?.dispose();
-      // 换清晰度会新建控制器，倍速得重新设一遍。
-      await controller.setPlaybackSpeed(_speed.rate);
-      if (startAt != null && startAt > Duration.zero) {
-        await controller.seekTo(startAt);
-      }
-      if (play) await controller.play();
-      return true;
-    } on Object catch (e) {
-      await controller.dispose();
+    }
+
+    // 列表缓存超过一小时（或收藏/历史里的旧条目）时，微博视频签名会过期返回 403；
+    // 首次加载全部候选均失败时回源拉一次最新详情再重试一轮。
+    if (!switching && allowRefresh && _video.statusId.isNotEmpty) {
+      final fresh = await _refreshVideoInfo();
       if (!mounted) return false;
-      // 换清晰度失败时保留原来那一档，别把正在看的画面弄没。
-      if (_controller != null) {
-        setState(() => _loading = false);
-        showHoboToast(context, '切换清晰度失败：$e', level: BannerLevel.error);
-        return false;
+      if (fresh != null && fresh.url.isNotEmpty) {
+        setState(() {
+          _video = fresh;
+          _quality = fresh.current;
+        });
+        return _init(startAt: startAt, play: play, allowRefresh: false);
       }
-      setState(() {
-        _loading = false;
-        _error = e.toString();
-      });
+    }
+
+    // 换清晰度失败时保留原来那一档，别把正在看的画面弄没。
+    if (!mounted) return false;
+    if (_controller != null) {
+      setState(() => _loading = false);
+      showHoboToast(context, '切换清晰度失败：$lastError', level: BannerLevel.error);
       return false;
     }
+    setState(() {
+      _loading = false;
+      _error = lastError?.toString() ?? '视频加载失败';
+    });
+    return false;
   }
 
   void _toggle() {
@@ -267,7 +423,7 @@ class _VideoPageState extends State<VideoPage> {
   // ---------------------------------------------------------------------------
 
   Future<void> _pickQuality() async {
-    final qualities = widget.video.qualities;
+    final qualities = _video.qualities;
     if (qualities.length < 2) return;
     final picked = await showHoboChoices<VideoQuality>(
       context,
@@ -278,11 +434,13 @@ class _VideoPageState extends State<VideoPage> {
             value: quality,
             label: quality.label,
             subtitle: quality.detail.isEmpty ? null : quality.detail,
-            selected: quality.url == _url,
+            selected: normalizeMediaUrl(quality.url) == _url,
           ),
       ],
     );
-    if (picked == null || !mounted || picked.url == _url) return;
+    if (picked == null || !mounted || normalizeMediaUrl(picked.url) == _url) {
+      return;
+    }
     final position = _controller?.value.position ?? Duration.zero;
     final wasPlaying = _controller?.value.isPlaying ?? true;
     final previous = _quality;
@@ -467,7 +625,7 @@ class _VideoPageState extends State<VideoPage> {
             child: Text(
               _saving
                   ? '正在下载 ${(_saveProgress * 100).round()}%'
-                  : (widget.video.title.isEmpty ? '视频' : widget.video.title),
+                  : (_video.title.isEmpty ? '视频' : _video.title),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: AppTextStyle.footnote.of(context).copyWith(
@@ -476,7 +634,7 @@ class _VideoPageState extends State<VideoPage> {
               ),
             ),
           ),
-          if (widget.video.qualities.length > 1)
+          if (_video.qualities.length > 1)
             TextButton(
               onPressed: _pickQuality,
               child: Text(
@@ -500,7 +658,7 @@ class _VideoPageState extends State<VideoPage> {
           ),
           IconButton(
             onPressed: () =>
-                openWeb(context, _url, title: widget.video.title),
+                openWeb(context, _url, title: _video.title),
             tooltip: '用网页打开',
             icon: const GlyphIcon(
               HoboGlyphs.link,
@@ -537,7 +695,7 @@ class _VideoPageState extends State<VideoPage> {
               const SizedBox(height: 12),
               TextButton(
                 onPressed: () =>
-                    openWeb(context, _url, title: widget.video.title),
+                    openWeb(context, _url, title: _video.title),
                 child: const Text('用网页打开'),
               ),
             ],

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hobo/ui/widgets/common.dart';
 import 'package:hobo/ui/widgets/press_scale.dart';
 import 'package:prism_ui/prism_ui.dart';
 
@@ -13,7 +14,7 @@ const _center = Offset(400, 300);
 /// 取矩阵的 x 轴长度：`getMaxScaleOnAxis` 会把恒为 1 的 z 轴也算进去，永远返回 1。
 double _scaleOf(WidgetTester tester, Type of) {
   final transform = tester.widget<Transform>(
-    find.descendant(of: find.byType(of), matching: find.byType(Transform)),
+    find.descendant(of: find.byType(of), matching: find.byType(Transform)).first,
   );
   final storage = transform.transform.storage;
   return math.sqrt(storage[0] * storage[0] + storage[1] * storage[1]);
@@ -39,9 +40,25 @@ Widget _host(Widget child) => MediaQuery(
   ),
 );
 
+/// 可滚动宿主：内容比屏幕高，`_center` 落在第一张卡上。
+Widget _scrollingHost(Widget child) => MediaQuery(
+  data: const MediaQueryData(size: Size(800, 600)),
+  child: Directionality(
+    textDirection: TextDirection.ltr,
+    child: ListView(
+      physics: const ClampingScrollPhysics(),
+      children: [
+        Center(child: SizedBox(width: 400, height: 500, child: child)),
+        for (var i = 0; i < 8; i++)
+          const SizedBox(width: 400, height: 200, child: ColoredBox(color: Color(0xFF202020))),
+      ],
+    ),
+  ),
+);
+
 void main() {
   group('PressScale', () {
-    testWidgets('按下缩小，松手回弹', (tester) async {
+    testWidgets('滚动区域外按下立即缩小，松手回弹', (tester) async {
       await tester.pumpWidget(
         _host(
           const PressScale(
@@ -61,9 +78,38 @@ void main() {
       expect(_scaleOf(tester, PressScale), closeTo(1, 0.001));
     });
 
-    testWidgets('手指移动超过 10px 就回弹，不黏住', (tester) async {
+    testWidgets('滚动区域里按住不放才缩，点一下立刻松手不缩', (tester) async {
       await tester.pumpWidget(
-        _host(
+        _scrollingHost(
+          const PressScale(
+            scale: 0.97,
+            child: ColoredBox(color: Color(0xFF123456)),
+          ),
+        ),
+      );
+      expect(_scaleOf(tester, PressScale), 1);
+
+      // 按下当帧：还在等 holdDelay，不缩。
+      final tap = await tester.startGesture(_center);
+      await tester.pump();
+      expect(_scaleOf(tester, PressScale), 1);
+      await tap.up();
+      await _settle(tester, 140);
+      expect(_scaleOf(tester, PressScale), 1);
+
+      // 按住超过 holdDelay + 缩放时长：缩到位。
+      final hold = await tester.startGesture(_center);
+      await _settle(tester, 60);
+      await _settle(tester, 90);
+      expect(_scaleOf(tester, PressScale), closeTo(0.97, 0.001));
+      await hold.up();
+      await _settle(tester, 140);
+      expect(_scaleOf(tester, PressScale), closeTo(1, 0.001));
+    });
+
+    testWidgets('滚动区域里滑动卡片不缩', (tester) async {
+      await tester.pumpWidget(
+        _scrollingHost(
           const PressScale(
             scale: 0.97,
             child: ColoredBox(color: Color(0xFF123456)),
@@ -71,12 +117,39 @@ void main() {
         ),
       );
       final gesture = await tester.startGesture(_center);
+      await tester.pump();
+      // 手指一动就属于滑动：全程不许缩。
+      await gesture.moveBy(const Offset(0, -40));
+      await tester.pump();
+      expect(_scaleOf(tester, PressScale), 1);
+      await _settle(tester, 90);
+      expect(_scaleOf(tester, PressScale), 1);
+      await gesture.moveBy(const Offset(0, -60));
+      await _settle(tester, 90);
+      expect(_scaleOf(tester, PressScale), 1);
+      await gesture.up();
+      await _settle(tester, 140);
+      expect(_scaleOf(tester, PressScale), 1);
+    });
+
+    testWidgets('滚动区域里按下后超过 10px 就回弹，不黏住', (tester) async {
+      await tester.pumpWidget(
+        _scrollingHost(
+          const PressScale(
+            scale: 0.97,
+            child: ColoredBox(color: Color(0xFF123456)),
+          ),
+        ),
+      );
+      final gesture = await tester.startGesture(_center);
+      await _settle(tester, 60);
       await _settle(tester, 90);
       expect(_scaleOf(tester, PressScale), closeTo(0.97, 0.001));
 
-      await gesture.moveBy(const Offset(0, 30));
+      await gesture.moveBy(const Offset(0, -30));
       await _settle(tester, 140);
       expect(_scaleOf(tester, PressScale), closeTo(1, 0.001));
+      await gesture.up();
     });
 
     testWidgets('系统关闭动画时不动', (tester) async {
@@ -105,6 +178,49 @@ void main() {
       await _settle(tester, 90);
       expect(_scaleOf(tester, PressScale), 1);
       await gesture.up();
+    });
+  });
+
+  group('HoboCard 按压', () {
+    testWidgets('卡片在列表里滑动时不缩，按住才缩', (tester) async {
+      await tester.pumpWidget(
+        _scrollingHost(
+          HoboCard(
+            onPressed: () {},
+            onLongPress: () {},
+            child: const SizedBox(width: 200, height: 100),
+          ),
+        ),
+      );
+      expect(_scaleOf(tester, HoboCard), 1);
+
+      final swipe = await tester.startGesture(const Offset(400, 150));
+      await tester.pump();
+      await swipe.moveBy(const Offset(0, -60));
+      await _settle(tester, 90);
+      expect(_scaleOf(tester, HoboCard), 1);
+      await swipe.up();
+      await _settle(tester, 140);
+      expect(_scaleOf(tester, HoboCard), 1);
+    });
+
+    testWidgets('prism 按压面自己不再缩放', (tester) async {
+      await tester.pumpWidget(
+        _host(
+          HoboCard(
+            onPressed: () {},
+            onLongPress: () {},
+            child: const SizedBox(width: 200, height: 100),
+          ),
+        ),
+      );
+      final surface = tester.widget<PressSurface>(
+        find.descendant(
+          of: find.byType(HoboCard),
+          matching: find.byType(PressSurface),
+        ).first,
+      );
+      expect(surface.pressScale, 1);
     });
   });
 

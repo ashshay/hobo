@@ -49,7 +49,7 @@ class RemoteImage extends StatelessWidget {
         : (width! * dpr).round().clamp(64, 1440);
     Widget image;
     if (url.isEmpty) {
-      image = ColoredBox(color: placeholder);
+      image = _placeholder(placeholder);
     } else {
       image = Image.network(
         url,
@@ -62,15 +62,15 @@ class RemoteImage extends StatelessWidget {
         cacheWidth: cacheWidth,
         frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
           if (wasSynchronouslyLoaded || frame != null) return child;
-          // 加载中只铺底色：不能在这里套 Stack(expand)，调用方可能给的是无界约束。
-          return ColoredBox(color: placeholder);
+          return _placeholder(placeholder);
         },
-        errorBuilder: (context, error, stack) => ColoredBox(
-          color: placeholder,
+        errorBuilder: (context, error, stack) => _placeholder(
+          placeholder,
           child: Center(
             child: GlyphIcon(
+              // 头像只有几十像素，图标跟着缩，别顶满整块。
               Glyphs.eyeOff,
-              size: 20,
+              size: (width == null ? 20.0 : width! * 0.5).clamp(12.0, 20.0),
               color: context.colorScheme.onSurfaceVariant,
             ),
           ),
@@ -82,6 +82,16 @@ class RemoteImage extends StatelessWidget {
       borderRadius: BorderRadius.circular(radius),
       child: image,
     );
+  }
+
+  /// 占位与失败态也要占住同样的地方。
+  ///
+  /// 只铺底色的 `ColoredBox` 在松约束下会缩成 0×0，图片解码完那一帧又变成目标尺寸：
+  /// 评论区、私信里的头像就是这么「抽搐」一下的。给了宽高就按宽高撑住。
+  Widget _placeholder(Color color, {Widget? child}) {
+    final box = ColoredBox(color: color, child: child);
+    if (width == null && height == null) return box;
+    return SizedBox(width: width, height: height, child: box);
   }
 }
 

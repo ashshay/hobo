@@ -11,7 +11,8 @@ import 'refresh.dart';
 class NoticeList<T> extends StatefulWidget {
   const NoticeList({
     super.key,
-    required this.loader,
+    this.loader,
+    this.cursorLoader,
     required this.keyOf,
     required this.itemBuilder,
     required this.emptyTitle,
@@ -19,10 +20,19 @@ class NoticeList<T> extends StatefulWidget {
     this.reload,
     this.padding,
     this.refreshInset,
-  });
+  }) : assert(loader != null || cursorLoader != null);
 
-  /// 取第 [page] 页；`hasMore` 为 false 表示到底了。
-  final Future<NoticeBatch<T>> Function(int page, {required bool force}) loader;
+  /// 按页号取第 [page] 页；`hasMore` 为 false 表示到底了。
+  final Future<NoticeBatch<T>> Function(int page, {required bool force})?
+      loader;
+
+  /// 支持游标翻页的通知源：刷新时 [cursor] 为 null，续页传入上一页返回的 `nextCursor`。
+  final Future<NoticeBatch<T>> Function(
+    int page, {
+    String? cursor,
+    required bool force,
+  })?
+      cursorLoader;
 
   /// 去重键：同一条通知可能落在相邻两页的边界上。
   final String Function(T item) keyOf;
@@ -46,6 +56,8 @@ class _NoticeListState<T> extends State<NoticeList<T>> {
   final Set<String> _seen = {};
   final ScrollController _scroll = ScrollController();
   int _page = 0;
+  String? _cursor;
+  int _epoch = 0;
   bool _loading = true;
   bool _loadingMore = false;
   bool _atEnd = false;
@@ -77,25 +89,40 @@ class _NoticeListState<T> extends State<NoticeList<T>> {
 
   void _onReload() => _refresh();
 
+  Future<NoticeBatch<T>> _fetch(
+    int page, {
+    String? cursor,
+    required bool force,
+  }) {
+    final byCursor = widget.cursorLoader;
+    if (byCursor != null) {
+      return byCursor(page, cursor: cursor, force: force);
+    }
+    return widget.loader!(page, force: force);
+  }
+
   Future<void> _refresh() async {
     if (!mounted) return;
+    final epoch = ++_epoch;
     setState(() {
       _loading = _items.isEmpty;
       _error = null;
     });
     try {
-      final batch = await widget.loader(1, force: true);
-      if (!mounted) return;
+      final batch = await _fetch(1, force: true);
+      if (!mounted || epoch != _epoch) return;
       setState(() {
         _items.clear();
         _seen.clear();
         _absorb(batch.items);
         _page = 1;
+        _cursor = batch.nextCursor;
         _atEnd = !batch.hasMore;
         _loading = false;
+        _loadingMore = false;
       });
     } on Object catch (e) {
-      if (!mounted) return;
+      if (!mounted || epoch != _epoch) return;
       setState(() {
         _error = e.toString();
         _loading = false;
@@ -105,18 +132,20 @@ class _NoticeListState<T> extends State<NoticeList<T>> {
 
   Future<void> _loadMore() async {
     if (_loadingMore || _atEnd || _loading || _items.isEmpty) return;
+    final epoch = _epoch;
     setState(() => _loadingMore = true);
     try {
-      final batch = await widget.loader(_page + 1, force: false);
-      if (!mounted) return;
+      final batch = await _fetch(_page + 1, cursor: _cursor, force: false);
+      if (!mounted || epoch != _epoch) return;
       setState(() {
         _absorb(batch.items);
         _page += 1;
+        _cursor = batch.nextCursor;
         _atEnd = !batch.hasMore;
         _loadingMore = false;
       });
     } on Object {
-      if (mounted) setState(() => _loadingMore = false);
+      if (mounted && epoch == _epoch) setState(() => _loadingMore = false);
     }
   }
 

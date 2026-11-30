@@ -50,7 +50,7 @@
       <div>
         <p class="badge">
           <span class="dot" aria-hidden="true"></span>
-          最新版本 <strong>1.17.0</strong> · build 19
+          最新版本 <strong>1.18.0</strong> · build 20
         </p>
         <h1>微博客户端，<br><span>换个做法</span>。</h1>
         <p class="hero-lead">
@@ -202,7 +202,7 @@
             <p>
               在手机浏览器里打开
               <a href="https://github.com/ashshay/hobo/releases/latest">Releases 页面</a>，
-              点 <code>hobo-1.17.0-arm64.apk</code>。
+              点 <code>hobo-1.18.0-arm64.apk</code>。
             </p>
           </li>
           <li>
@@ -218,7 +218,7 @@
         <aside class="panel">
           <h3>这一版的包</h3>
           <dl class="spec">
-            <dt>版本</dt><dd>1.17.0（versionCode 19）</dd>
+            <dt>版本</dt><dd>1.18.0（versionCode 20）</dd>
             <dt>ABI</dt><dd>arm64-v8a</dd>
             <dt>大小</dt><dd>约 21 MB</dd>
             <dt>minSdk</dt><dd>24（Android 7.0）</dd>
@@ -230,7 +230,7 @@
           </p>
           <h3>用 adb 装</h3>
           <pre class="code"><code><span class="c"># 下载后</span>
-adb install -r hobo-1.17.0-arm64.apk</code></pre>
+adb install -r hobo-1.18.0-arm64.apk</code></pre>
         </aside>
       </div>
     </div>
@@ -245,6 +245,18 @@ adb install -r hobo-1.17.0-arm64.apk</code></pre>
       </div>
 
       <ol class="log">
+        <li>
+          <h3>1.18.0 <time>2026-11-30</time></h3>
+          <ul>
+            <li>新增<strong>通知中心</strong>：评论与赞不再只在消息页分栏里看——设置 →「通知」→「通知中心」把两类合成一条时间线，新的在前、未读带圆点、顶部胶囊筛「全部 / 评论 / 赞」、右上角「全部已读」，点一条直达被评论 / 被赞的那条微博。未读按账号存在本机（<code>notices.json</code>），冷启动先铺上次那一屏再回源，换号自动换成那个号的那一份，退出登录清空。</li>
+            <li>新增<strong>评论 / 点赞通知与横幅</strong>：默认每 15 分钟自动拉一次（可设 5 / 15 / 30 / 60 分钟或关闭），两类可以单独关掉；新到的通知在前台弹一条 prism 横幅，点开进通知中心。切到后台不再按分钟拉，回到前台补一次；冷启动那一次只算未读、不弹，免得一开应用就糊一脸。</li>
+            <li>新增<strong>长图自动放大</strong>：高宽比 ≥ 2 的竖长图（截图、聊天记录）打开即放大到“宽度铺满”的可读比例，并从图片最上面看起；放大后上下拖动按 <strong>1.6 倍权重</strong>平移、松手按速度再滑一小段，一屏一屏挪长图不用来回搓。平移边界按图片自己的尺寸算（<code>InteractiveViewer</code> 自带的边界按整块视口算，长图放大后滚不到底部）；按宽度铺满这一档仍然可以左右翻页，再放大才锁页。9:16 的普通竖图不会被误判。</li>
+            <li>修复<strong>滑动列表时卡片一缩一缩</strong>：卡片、图片、视频的“按下缩小”改为在滚动区域里<strong>延迟 60ms 才缩</strong>，这期间手指移动超过 10px 或列表真的滚起来就立刻放弃，连第一帧都不缩；滚动区域外的按钮照旧按下即缩。长按仍有按住态，点按的即时反馈交给 prism 按压面原有的墨水与星点。</li>
+            <li>修复<strong>评论区 / 私信头像加载时「抽搐」一下</strong>：加载占位只铺了一层底色，在松约束里会缩成 0×0，图片解码完那一帧又撑到目标尺寸，于是头像（以及整行排布）会从「无」瞬间跳到全尺寸；现在占位与失败态都按目标宽高撑住，失败时图标也跟着头像尺寸缩。</li>
+            <li>修复<strong>私信里表情不显示、满屏 HTML 源码</strong>：私信正文是微博的富文本（`<img alt="[害羞]">` 是表情、`<a href>` 是链接），之前当纯文本贴出来，一屏都是标签。现在走正文同一套解析：表情按行高内联成图片、链接只留文字并可点、`<br>` 换行照旧；会话列表的预览也改成纯文本摘要。</li>
+            <li>修复<strong>消息页顶栏四格胶囊整体偏左</strong>：<code>@我 / 评论 / 赞 / 私信</code> 原来塞在顶栏的“中间空档”里，右边被刷新键占掉一块，看上去偏左半个按钮；现在给 <code>HoboAppBar</code> 加了 <code>centerTitle</code>，胶囊按整条顶栏居中（实测轨道中心与屏幕中心重合）。</li>
+          </ul>
+        </li>
         <li>
           <h3>1.17.0 <time>2026-11-29</time></h3>
           <ul>

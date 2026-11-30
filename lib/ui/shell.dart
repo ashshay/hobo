@@ -7,6 +7,7 @@ import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../data/notice_center.dart';
 import '../data/repo.dart';
 import '../data/settings.dart';
 import '../data/update.dart';
@@ -29,20 +30,51 @@ class HoboShell extends StatefulWidget {
   State<HoboShell> createState() => _HoboShellState();
 }
 
-class _HoboShellState extends State<HoboShell> {
+class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
   int _index = 0;
   final GlobalKey _dockKey = GlobalKey();
   DateTime? _lastHomeTapAt;
   Timer? _longPressTimer;
   Offset? _pressStart;
   bool _autoUpdateTriggered = false;
+  NoticeCenter? _notices;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_checkAutoUpdate());
+      if (!mounted) return;
+      // 通知中心起来以后自己排定时拉取，新通知回到这里弹横幅。
+      final center = context.read<NoticeCenter>();
+      _notices = center..onHeadsUp = _onHeadsUp;
+      center.bootstrap();
     });
+  }
+
+  /// 切到后台别继续按分钟拉通知，回来再补一次。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _notices?.setForeground(state == AppLifecycleState.resumed);
+  }
+
+  /// 新通知：顶上弹一条 prism 横幅，点开进通知中心。
+  void _onHeadsUp(List<NoticeItem> fresh) {
+    if (!mounted || fresh.isEmpty) return;
+    // 只在主界面（没有盖着别的页面）弹，别在图看页、登录页上面挡一层。
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    final first = fresh.first;
+    final name = first.user?.name ?? '有人';
+    final text = fresh.length == 1
+        ? '$name ${first.action}'
+        : '$name ${first.action}，还有 ${fresh.length - 1} 条新通知';
+    BannerHost.maybeOf(context)?.show(
+      text,
+      onTap: () {
+        if (mounted) openNoticeCenter(context);
+      },
+    );
   }
 
   /// 冷启动后在首页静默检测一次更新；有新版本且未勾选「不再提醒」时弹出更新窗口。
@@ -82,7 +114,9 @@ class _HoboShellState extends State<HoboShell> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _longPressTimer?.cancel();
+    if (_notices?.onHeadsUp == _onHeadsUp) _notices?.onHeadsUp = null;
     super.dispose();
   }
 

@@ -2513,14 +2513,85 @@ class Repo extends ChangeNotifier {
         force: force,
       );
 
-  /// 收到的赞。
-  Future<NoticeBatch<LikeNotice>> likesToMe(int page, {bool force = false}) =>
-      _notices(
-        'https://m.weibo.cn/message/attitude',
-        page,
-        LikeNotice.from,
-        force: force,
-      );
+  static const _desktopLikesUrl = 'https://weibo.com/ajax/message/attitudes';
+  static const _desktopLikesReferer = 'https://weibo.com/like/inbox';
+
+  /// 收到的赞（含微博被赞与评论被赞）。
+  ///
+  /// `m.weibo.cn/message/attitude` 只返回微博被赞，不含自己的评论被点赞；
+  /// 网页端 `weibo.com/ajax/message/attitudes` 同时返回微博赞与评论赞，按
+  /// `max_id` / `next_cursor` 游标翻页。首屏优先走网页端，若桌面会话受阻则回退移动端。
+  Future<NoticeBatch<LikeNotice>> likesToMe(
+    int page, {
+    String? cursor,
+    bool force = false,
+  }) async {
+    final trimmedCursor = cursor?.trim() ?? '';
+    final useDesktop =
+        hasSession() && (page <= 1 || trimmedCursor.isNotEmpty);
+    if (useDesktop) {
+      try {
+        return await _desktopLikesToMe(
+          maxId: page <= 1 ? null : trimmedCursor,
+        );
+      } on Object {
+        // 续页已经处于桌面游标流时，不能混用移动端页码接口，直接把错误交给上层。
+        if (page > 1) rethrow;
+      }
+    }
+    return _notices(
+      'https://m.weibo.cn/message/attitude',
+      page,
+      LikeNotice.from,
+      force: force,
+    );
+  }
+
+  Future<NoticeBatch<LikeNotice>> _desktopLikesToMe({String? maxId}) async {
+    final target = Api.url(_desktopLikesUrl, {
+      if (maxId != null && maxId.isNotEmpty) 'max_id': maxId,
+    });
+    var warmed = false;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final cookieHeader = _desktopCookie();
+      final xsrf = _desktopXsrf();
+      try {
+        final root = await Api.getDesktop(
+          target,
+          cookieHeader,
+          referer: _desktopLikesReferer,
+          xsrfToken: xsrf.isEmpty ? null : xsrf,
+        );
+        if (root.intOf('ok', 0) == 1) {
+          return parseDesktopLikesPage(root, currentCursor: maxId);
+        }
+        if (!warmed) {
+          warmed = true;
+          await _warmDesktopXsrf(cookieHeader);
+          continue;
+        }
+        throw ApiException(
+          _favoriteError(root, '通知加载失败'),
+          root.str('errno'),
+        );
+      } on ApiHttpException catch (e) {
+        if (!warmed && (e.code == 400 || e.code == 403)) {
+          warmed = true;
+          await _warmDesktopXsrf(cookieHeader);
+          continue;
+        }
+        rethrow;
+      } on ApiException catch (e) {
+        if (!warmed && e.message == '响应不是 JSON') {
+          warmed = true;
+          await _warmDesktopXsrf(cookieHeader);
+          continue;
+        }
+        rethrow;
+      }
+    }
+    throw ApiException('通知加载失败');
+  }
 
   /// 聊天记录：接口给的是最新在前，群聊接口给的是旧→新，这里统一成最新在前。
   Future<ChatPage> chat({

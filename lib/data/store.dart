@@ -597,6 +597,28 @@ class Store {
     _write('chat-seen.json', o);
   }
 
+  // ---- 消息通知：每个账号一份（已读 id + 最近一屏） ----
+
+  /// 这个账号上次落盘的通知状态：`items` / `seen` / `at`（上次拉取时间）。
+  Map<String, dynamic> noticeState(String uid) {
+    if (uid.isEmpty) return <String, dynamic>{};
+    final entry = _readObject('notices.json')[uid];
+    if (entry is! Map) return <String, dynamic>{};
+    return {for (final e in entry.entries) e.key.toString(): e.value};
+  }
+
+  void saveNoticeState(
+    String uid, {
+    required List<Map<String, dynamic>> items,
+    required List<String> seen,
+    int? checkedAt,
+  }) {
+    if (uid.isEmpty) return;
+    final root = _readObject('notices.json');
+    root[uid] = {'items': items, 'seen': seen, 'at': ?checkedAt};
+    _write('notices.json', root);
+  }
+
   static Map<String, String> _cookieMap(Object? raw) {
     if (raw is! Map) return <String, String>{};
     final out = <String, String>{};

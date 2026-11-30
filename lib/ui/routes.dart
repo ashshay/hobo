@@ -24,6 +24,7 @@ import 'pages/library_pages.dart';
 import 'pages/login_page.dart';
 import 'pages/messages_page.dart';
 import 'pages/nearby_page.dart';
+import 'pages/notice_center_page.dart';
 import 'pages/profile_page.dart';
 import 'pages/relations_page.dart';
 import 'pages/replies_page.dart';
@@ -135,6 +136,10 @@ Future<bool?> openCompose(BuildContext context, {String initialText = ''}) {
 
 void openSettings(BuildContext context) {
   pushPage(context, SettingsPage());
+}
+
+void openNoticeCenter(BuildContext context) {
+  pushPage(context, const NoticeCenterPage());
 }
 
 void openFontSettings(BuildContext context) {
