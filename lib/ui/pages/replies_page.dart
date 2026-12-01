@@ -125,102 +125,129 @@ class _RepliesPageState extends State<RepliesPage> {
   @override
   Widget build(BuildContext context) {
     final total = _total > 0 ? _total : widget.comment.replyCount;
+    final commentStyle = context.select<Settings, CommentStyle>(
+      (s) => s.commentStyle,
+    );
     return HoboPage(
       title: '共 $total 条回复',
       leading: const HoboBackButton(),
-      body: ListView(
-        padding: EdgeInsets.fromLTRB(16, pageTopInset(context), 16, 24),
-        children: [
-          // 被回复的那一层评论放在最上面。
-          CommentTile(
-            comment: widget.comment,
-            authorId: widget.authorId,
-            style: context.watch<Settings>().commentStyle,
-            onUser: (user) => openUser(context, user),
-            onLink: (url) => handleLink(context, url),
-            onOpenImage: (pics, index) =>
-                openImages(context, pics: pics, index: index),
-            onLongPressImage: (pics, index) =>
-                showImageActions(context, pics: pics, index: index),
-            onLongPress: () => showCommentActions(
-              context,
-              widget.comment,
-              onReply: () => _replyTo(widget.comment),
-            ),
-            onReply: () => _replyTo(widget.comment),
-            onLike: null,
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 10),
-            child: Row(
-              children: [
-                Text(
-                  '全部回复',
-                  style: AppTextStyle.headline.of(context).copyWith(
-                    fontSize: 15,
-                    color: context.colorScheme.onSurface,
+      body: CustomScrollView(
+        slivers: [
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(16, pageTopInset(context), 16, 0),
+            sliver: SliverList(
+              delegate: SliverChildListDelegate([
+                // 被回复的那一层评论放在最上面。
+                CommentTile(
+                  comment: widget.comment,
+                  authorId: widget.authorId,
+                  style: commentStyle,
+                  onUser: (user) => openUser(context, user),
+                  onLink: (url) => handleLink(context, url),
+                  onOpenImage: (pics, index) =>
+                      openImages(context, pics: pics, index: index),
+                  onLongPressImage: (pics, index) =>
+                      showImageActions(context, pics: pics, index: index),
+                  onLongPress: () => showCommentActions(
+                    context,
+                    widget.comment,
+                    onReply: () => _replyTo(widget.comment),
+                  ),
+                  onReply: () => _replyTo(widget.comment),
+                  onLike: null,
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Row(
+                    children: [
+                      Text(
+                        '全部回复',
+                        style: AppTextStyle.headline.of(context).copyWith(
+                          fontSize: 15,
+                          color: context.colorScheme.onSurface,
+                        ),
+                      ),
+                      const Spacer(),
+                      if (_loadingMore) const ActivityIndicator(size: 14),
+                    ],
                   ),
                 ),
-                const Spacer(),
-                if (_loadingMore) const ActivityIndicator(size: 14),
-              ],
+              ]),
             ),
           ),
           if (_loading && _replies.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 24),
-              child: Center(child: ActivityIndicator(size: 22)),
+            const SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(child: ActivityIndicator(size: 22)),
+              ),
             )
           else if (_replies.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 24),
-              child: Center(
-                child: Text(
-                  _error ?? '还没有回复',
-                  style: AppTextStyle.footnote.of(context).copyWith(
-                    color: context.colorScheme.onSurfaceVariant,
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 24),
+                child: Center(
+                  child: Text(
+                    _error ?? '还没有回复',
+                    style: AppTextStyle.footnote.of(context).copyWith(
+                      color: context.colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
               ),
             )
           else
-            for (final reply in _replies)
-              CommentTile(
-                comment: reply,
-                authorId: widget.authorId,
-                nested: true,
-                onUser: (user) => openUser(context, user),
-                onLink: (url) => handleLink(context, url),
-                onOpenImage: (pics, index) =>
-                    openImages(context, pics: pics, index: index),
-                onLongPressImage: (pics, index) =>
-                    showImageActions(context, pics: pics, index: index),
-                onLongPress: () => showCommentActions(
-                  context,
-                  reply,
-                  onReply: () => _replyTo(reply),
-                ),
-                onReply: () => _replyTo(reply),
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverList.builder(
+                itemCount: _replies.length,
+                itemBuilder: (context, index) {
+                  final reply = _replies[index];
+                  return CommentTile(
+                    key: ValueKey(reply.id.isEmpty ? 'r$index' : reply.id),
+                    comment: reply,
+                    authorId: widget.authorId,
+                    nested: true,
+                    onUser: (user) => openUser(context, user),
+                    onLink: (url) => handleLink(context, url),
+                    onOpenImage: (pics, index) =>
+                        openImages(context, pics: pics, index: index),
+                    onLongPressImage: (pics, index) =>
+                        showImageActions(context, pics: pics, index: index),
+                    onLongPress: () => showCommentActions(
+                      context,
+                      reply,
+                      onReply: () => _replyTo(reply),
+                    ),
+                    onReply: () => _replyTo(reply),
+                  );
+                },
               ),
+            ),
           if (_replies.isNotEmpty && !_atEnd)
-            Center(
-              child: TextButton(
-                onPressed: _loadingMore ? null : () => _load(more: true),
-                child: const Text('加载更多回复'),
+            SliverToBoxAdapter(
+              child: Center(
+                child: TextButton(
+                  onPressed: _loadingMore ? null : () => _load(more: true),
+                  child: const Text('加载更多回复'),
+                ),
               ),
             ),
           if (_atEnd && _replies.isNotEmpty)
-            Center(
-              child: Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(
-                  '没有更多回复了',
-                  style: AppTextStyle.caption1.of(context).copyWith(
-                    color: context.colorScheme.onSurfaceVariant,
+            SliverToBoxAdapter(
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    '没有更多回复了',
+                    style: AppTextStyle.caption1.of(context).copyWith(
+                      color: context.colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
               ),
             ),
+          const SliverToBoxAdapter(child: SizedBox(height: 24)),
         ],
       ),
     );

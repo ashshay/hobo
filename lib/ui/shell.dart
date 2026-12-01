@@ -237,23 +237,73 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final repo = context.watch<Repo>();
-    final settings = context.watch<Settings>();
-    final chrome = context.watch<ChromeController>();
-    final dockAvatar = settings.profileTabAvatar && repo.hasSession()
-        ? repo.ownAvatar()
-        : '';
+    // 只订阅壳层真正关心的字段：避免滚动显隐底栏或无关设置/Cookie 更新重建整棵四栏页面树。
+    final (:hasSession, :uid, :ownAvatar) = context
+        .select<Repo, ({bool hasSession, String uid, String ownAvatar})>(
+          (repo) => (
+            hasSession: repo.hasSession(),
+            uid: repo.session?.uid ?? '',
+            ownAvatar: repo.hasSession() ? repo.ownAvatar() : '',
+          ),
+        );
+    final (:profileTabAvatar, :blurEffects, :dockGlassStyle, :glassStyle) =
+        context.select<
+          Settings,
+          ({
+            bool profileTabAvatar,
+            bool blurEffects,
+            DockGlassPreset dockGlassStyle,
+            NavigationDockGlassStyle glassStyle,
+          })
+        >(
+          (s) => (
+            profileTabAvatar: s.profileTabAvatar,
+            blurEffects: s.blurEffects,
+            dockGlassStyle: s.dockGlassStyle,
+            glassStyle: s.navigationDockGlassStyle,
+          ),
+        );
+    final dockAvatar = profileTabAvatar && hasSession ? ownAvatar : '';
     final pages = <Widget>[
-      FeedPage(key: ValueKey('feed-${repo.session?.uid ?? ''}')),
+      FeedPage(key: ValueKey('feed-$uid')),
       const SearchPage(showBack: false),
       const MessagesPage(),
-      repo.hasSession()
-          ? ProfilePage(
-              key: ValueKey('me-${repo.session?.uid}'),
-              showBack: false,
-            )
+      hasSession
+          ? ProfilePage(key: ValueKey('me-$uid'), showBack: false)
           : const _GuestMePage(),
     ];
+    final dock = Listener(
+      onPointerDown: _handleDockPointerDown,
+      onPointerMove: _handleDockPointerMove,
+      onPointerUp: _handleDockPointerUp,
+      onPointerCancel: (_) => _cancelLongPress(),
+      child: NavigationDock(
+        key: _dockKey,
+        destinations: [
+          const NavigationDockDestination(glyph: HoboGlyphs.home, label: '微博'),
+          const NavigationDockDestination(
+            glyph: HoboGlyphs.explore,
+            label: '发现',
+          ),
+          const NavigationDockDestination(
+            glyph: HoboGlyphs.messages,
+            label: '消息',
+          ),
+          NavigationDockDestination(
+            glyph: HoboGlyphs.person,
+            label: '我',
+            icon: dockAvatar.isEmpty
+                ? null
+                : Avatar(url: dockAvatar, size: 28),
+          ),
+        ],
+        selectedIndex: _index,
+        onSelected: _onDockSelected,
+        tintSelection:
+            blurEffects && dockGlassStyle == DockGlassPreset.crystal,
+        glassStyle: glassStyle,
+      ),
+    );
     return Surface(
       color: SurfaceLevel.page.colorOf(context.colorScheme),
       child: Stack(
@@ -268,48 +318,17 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
             left: 0,
             right: 0,
             bottom: 0,
-            child: AnimatedSlide(
-              offset: chrome.hidden ? const Offset(0, 1) : Offset.zero,
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOutCubic,
-              child: AnimatedLiquidGlassFade(
-                opacity: chrome.hidden ? 0 : 1,
-                duration: const Duration(milliseconds: 160),
-                child: Listener(
-                  onPointerDown: _handleDockPointerDown,
-                  onPointerMove: _handleDockPointerMove,
-                  onPointerUp: _handleDockPointerUp,
-                  onPointerCancel: (_) => _cancelLongPress(),
-                  child: NavigationDock(
-                    key: _dockKey,
-                    destinations: [
-                      const NavigationDockDestination(
-                        glyph: HoboGlyphs.home,
-                        label: '微博',
-                      ),
-                      const NavigationDockDestination(
-                        glyph: HoboGlyphs.explore,
-                        label: '发现',
-                      ),
-                      const NavigationDockDestination(
-                        glyph: HoboGlyphs.messages,
-                        label: '消息',
-                      ),
-                      NavigationDockDestination(
-                        glyph: HoboGlyphs.person,
-                        label: '我',
-                        icon: dockAvatar.isEmpty
-                            ? null
-                            : Avatar(url: dockAvatar, size: 28),
-                      ),
-                    ],
-                    selectedIndex: _index,
-                    onSelected: _onDockSelected,
-                    tintSelection:
-                        settings.blurEffects &&
-                        settings.dockGlassStyle == DockGlassPreset.crystal,
-                    glassStyle: settings.navigationDockGlassStyle,
-                  ),
+            child: Selector<ChromeController, bool>(
+              selector: (_, chrome) => chrome.hidden,
+              child: dock,
+              builder: (_, hidden, child) => AnimatedSlide(
+                offset: hidden ? const Offset(0, 1) : Offset.zero,
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                child: AnimatedLiquidGlassFade(
+                  opacity: hidden ? 0 : 1,
+                  duration: const Duration(milliseconds: 160),
+                  child: child,
                 ),
               ),
             ),

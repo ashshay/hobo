@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../data/api.dart';
 import '../../data/app_icon.dart';
 import '../../data/font_scale.dart';
+import '../../data/image_disk_cache.dart';
 import '../../data/models.dart';
 import '../../data/notice_center.dart';
 import '../../data/repo.dart';
@@ -377,6 +378,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 leading: const GlyphIcon(HoboGlyphs.delete, size: 20),
                 onPressed: () {
                   Api.cache?.clear();
+                  ImageDiskCache.clear();
+                  PaintingBinding.instance.imageCache.clear();
                   showHoboToast(context, '缓存已清除');
                 },
               ),

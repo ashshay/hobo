@@ -41,6 +41,7 @@ class _ChatPageState extends State<ChatPage> {
   Timer? _poll;
   bool _loading = true;
   bool _loadingMore = false;
+  bool _loadMoreQueued = false;
   bool _atStart = false;
   bool _sending = false;
   String? _error;
@@ -265,6 +266,15 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
+  void _scheduleLoadMore() {
+    if (_loadMoreQueued || _loadingMore || _atStart) return;
+    _loadMoreQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _loadMoreQueued = false;
+      if (mounted) _loadMore();
+    });
+  }
+
   Widget _buildMessages() {
     if (_loading) return const HoboLoading(label: '正在加载聊天记录…');
     if (_messages.isEmpty) {
@@ -274,13 +284,14 @@ class _ChatPageState extends State<ChatPage> {
         action: TextButton(onPressed: _loadInitial, child: const Text('重试')),
       );
     }
+    final ownAvatar = context.read<Repo>().ownAvatar();
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         // 反过来铺的列表：滚到「最大 extent 之外」就是翻到了更早的消息。
         if (notification.metrics.axis == Axis.vertical &&
             notification.metrics.pixels >
                 notification.metrics.maxScrollExtent - 200) {
-          _loadMore();
+          _scheduleLoadMore();
         }
         return false;
       },
@@ -311,9 +322,11 @@ class _ChatPageState extends State<ChatPage> {
               ? message.senderId
               : widget.uid;
           return _Bubble(
+            key: ValueKey(message.id),
             message: message,
             mine: mine,
             avatar: widget.avatar,
+            ownAvatar: ownAvatar,
             onAvatarTap: peerUid.isEmpty
                 ? null
                 : () => openUserById(context, peerUid),
@@ -390,9 +403,11 @@ class _ChatPageState extends State<ChatPage> {
 
 class _Bubble extends StatelessWidget {
   const _Bubble({
+    super.key,
     required this.message,
     required this.mine,
     required this.avatar,
+    this.ownAvatar = '',
     this.onRetry,
     this.onImageTap,
     this.onAvatarTap,
@@ -402,6 +417,7 @@ class _Bubble extends StatelessWidget {
   final ChatMessage message;
   final bool mine;
   final String avatar;
+  final String ownAvatar;
   final VoidCallback? onRetry;
   final VoidCallback? onImageTap;
 
@@ -431,7 +447,7 @@ class _Bubble extends StatelessWidget {
     final content = message.isImage
         ? GestureDetector(
             onTap: onImageTap,
-            child: ClipRSuperellipse(
+            child: ClipRRect(
               borderRadius: BorderRadius.circular(AppCorner.md),
               child: RemoteImage(
                 url: message.thumbUrl.isNotEmpty
@@ -519,9 +535,7 @@ class _Bubble extends StatelessWidget {
           if (mine) ...[
             const SizedBox(width: 8),
             Avatar(
-              url: context.read<Repo>().session?.uid.isEmpty ?? true
-                  ? ''
-                  : _myAvatar(context),
+              url: ownAvatar,
               size: 32,
               onTap: onOwnAvatarTap,
             ),
@@ -529,13 +543,5 @@ class _Bubble extends StatelessWidget {
         ],
       ),
     );
-  }
-
-  String _myAvatar(BuildContext context) {
-    final uid = context.read<Repo>().session?.uid ?? '';
-    for (final account in context.read<Repo>().store.accounts()) {
-      if (account.uid == uid) return account.avatar;
-    }
-    return '';
   }
 }

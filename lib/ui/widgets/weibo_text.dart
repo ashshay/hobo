@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 
 import '../../data/html_text.dart';
+import '../../data/image_disk_cache.dart';
 
 /// 微博正文的富文本：链接可点，`<img>` 表情按行高内联成图片。
 ///
@@ -67,8 +68,10 @@ class _WeiboTextState extends State<WeiboText> {
 
   TextSpan _buildSpan(TextStyle style, Color linkColor) {
     final base = MediaQuery.textScalerOf(context);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
     final fontSize = style.fontSize ?? 15;
     final emojiSize = base.scale(fontSize) * 1.02;
+    final emojiCacheWidth = (emojiSize * dpr).round().clamp(32, 128);
     final spans = <InlineSpan>[];
     final segments = parseWeiboHtml(widget.html);
     if (segments.isEmpty) return TextSpan(text: '', style: style);
@@ -98,8 +101,12 @@ class _WeiboTextState extends State<WeiboText> {
               alignment: PlaceholderAlignment.middle,
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 1),
-                child: Image.network(
-                  url,
+                child: Image(
+                  image: ResizeImage.resizeIfNeeded(
+                    emojiCacheWidth,
+                    null,
+                    HoboNetworkImage(url),
+                  ),
                   width: emojiSize,
                   height: emojiSize,
                   gaplessPlayback: true,

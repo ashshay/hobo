@@ -185,6 +185,7 @@ class _PhotoTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tileWidth = (MediaQuery.sizeOf(context).width - 30) / 3;
     return Semantics(
       container: true,
       button: true,
@@ -193,7 +194,7 @@ class _PhotoTile extends StatelessWidget {
       child: GestureDetector(
         onTap: onTap,
         onLongPress: onLongPress,
-        child: ClipRSuperellipse(
+        child: ClipRRect(
           borderRadius: BorderRadius.circular(3),
           child: Stack(
             fit: StackFit.expand,
@@ -204,6 +205,8 @@ class _PhotoTile extends StatelessWidget {
                     RectTween(begin: begin, end: end),
                 child: RemoteImage(
                   url: photo.thumb,
+                  width: tileWidth > 0 ? tileWidth : null,
+                  maxCacheWidth: 480,
                   fit: BoxFit.cover,
                   filterQuality: FilterQuality.low,
                   placeholderColor: context.surfaceLevel.next.colorOf(

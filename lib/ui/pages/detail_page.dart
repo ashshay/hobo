@@ -288,217 +288,244 @@ class _DetailPageState extends State<DetailPage> {
       );
     }
     final padding = EdgeInsets.fromLTRB(16, pageTopInset(context), 16, 24);
+    final commentStyle = context.select<Settings, CommentStyle>(
+      (s) => s.commentStyle,
+    );
+    final headerWidgets = <Widget>[
+      StatusCard(
+        status: status,
+        detail: true,
+        onOpen: null,
+        onOpenQuoted: (quoted) => openStatus(context, quoted),
+        onUser: (user) => openUser(context, user),
+        onImage: (pics, index) => openImages(context, pics: pics, index: index),
+        onLongPressImage: (pics, index) =>
+            showImageActions(context, pics: pics, index: index),
+        onVideo: (videos, index) => openVideos(context, videos, index: index),
+        // 长按正文直接进复制面板；卡片「更多」里也是同一个入口。
+        onLongPress: () => showHoboCopyDialog(context, statusCopyText(status)),
+        onLink: (url) => handleLink(context, url),
+        onLike: _toggleLike,
+        onComment: _comment,
+        onRepost: _repost,
+        onFavorite: _toggleFavorite,
+        onMore: () => showStatusActions(context, status),
+        onEditHistory: () => openStatusEditHistory(context, status),
+        onQuotedEditHistory: (quoted) => openStatusEditHistory(context, quoted),
+      ),
+      if (status.isEdited) ...[
+        const SizedBox(height: 10),
+        HoboCard(
+          onPressed: () => openStatusEditHistory(context, status),
+          child: Row(
+            children: [
+              GlyphIcon(
+                HoboGlyphs.edit,
+                size: 18,
+                color: context.colorScheme.primary,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text: status.editCount > 0
+                            ? '已编辑 ${status.editCount} 次'
+                            : '已编辑',
+                        style: AppTextStyle.footnote.of(context).copyWith(
+                          fontSize: 13.5,
+                          color: context.colorScheme.onSurface,
+                        ),
+                      ),
+                      TextSpan(
+                        text: ' · 查看编辑历史',
+                        style: AppTextStyle.footnote.of(context).copyWith(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500,
+                          color: context.colorScheme.primary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              GlyphIcon(
+                Glyphs.chevronForward,
+                size: 18,
+                color: context.colorScheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ],
+      if (status.isVote && status.voteId != null) ...[
+        const SizedBox(height: 10),
+        HoboCard(
+          onPressed: () => openVote(context, status.voteId!, status: status),
+          child: Row(
+            children: [
+              GlyphIcon(
+                HoboGlyphs.vote,
+                size: 20,
+                color: context.colorScheme.primary,
+              ),
+              const SizedBox(width: 10),
+              const Expanded(child: Text('参与投票')),
+              GlyphIcon(
+                Glyphs.chevronForward,
+                size: 18,
+                color: context.colorScheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ],
+      const SizedBox(height: 18),
+      Row(
+        children: [
+          Text(
+            '评论 ${status.comments}',
+            style: AppTextStyle.headline.of(context).copyWith(
+              fontSize: 17,
+              color: context.colorScheme.onSurface,
+            ),
+          ),
+          const Spacer(),
+          // 官方评论区那样：右侧一个「按热度 / 按时间」的切换。
+          GestureDetector(
+            onTap: () => _switchSort(
+              _sort == CommentSort.hot ? CommentSort.time : CommentSort.hot,
+            ),
+            behavior: HitTestBehavior.opaque,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _sort == CommentSort.hot ? '按热度' : '按时间',
+                    style: AppTextStyle.footnote.of(context).copyWith(
+                      fontSize: 13,
+                      color: context.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  GlyphIcon(
+                    Glyphs.sort,
+                    size: 16,
+                    color: context.colorScheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 4),
+    ];
     return HoboRefresh(
       onRefresh: _loadAll,
       topInset: padding.top,
-      child: ListView(
-        padding: padding,
+      child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(
           parent: ClampingScrollPhysics(),
         ),
-        children: [
-        StatusCard(
-          status: status,
-          detail: true,
-          onOpen: null,
-          onOpenQuoted: (quoted) => openStatus(context, quoted),
-          onUser: (user) => openUser(context, user),
-          onImage: (pics, index) => openImages(context, pics: pics, index: index),
-          onLongPressImage: (pics, index) =>
-              showImageActions(context, pics: pics, index: index),
-          onVideo: (videos, index) => openVideos(context, videos, index: index),
-          // 长按正文直接进复制面板；卡片「更多」里也是同一个入口。
-          onLongPress: () =>
-              showHoboCopyDialog(context, statusCopyText(status)),
-          onLink: (url) => handleLink(context, url),
-          onLike: _toggleLike,
-          onComment: _comment,
-          onRepost: _repost,
-          onFavorite: _toggleFavorite,
-          onMore: () => showStatusActions(context, status),
-          onEditHistory: () => openStatusEditHistory(context, status),
-          onQuotedEditHistory: (quoted) =>
-              openStatusEditHistory(context, quoted),
-        ),
-        if (status.isEdited) ...[
-          const SizedBox(height: 10),
-          HoboCard(
-            onPressed: () => openStatusEditHistory(context, status),
-            child: Row(
-              children: [
-                GlyphIcon(
-                  HoboGlyphs.edit,
-                  size: 18,
-                  color: context.colorScheme.primary,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text.rich(
-                    TextSpan(
-                      children: [
-                        TextSpan(
-                          text: status.editCount > 0
-                              ? '已编辑 ${status.editCount} 次'
-                              : '已编辑',
-                          style: AppTextStyle.footnote.of(context).copyWith(
-                            fontSize: 13.5,
-                            color: context.colorScheme.onSurface,
-                          ),
-                        ),
-                        TextSpan(
-                          text: ' · 查看编辑历史',
-                          style: AppTextStyle.footnote.of(context).copyWith(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w500,
-                            color: context.colorScheme.primary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                GlyphIcon(
-                  Glyphs.chevronForward,
-                  size: 18,
-                  color: context.colorScheme.onSurfaceVariant,
-                ),
-              ],
+        slivers: [
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(
+              padding.left,
+              padding.top,
+              padding.right,
+              0,
             ),
+            sliver: SliverList(delegate: SliverChildListDelegate(headerWidgets)),
           ),
-        ],
-        if (status.isVote && status.voteId != null) ...[
-          const SizedBox(height: 10),
-          HoboCard(
-            onPressed: () => openVote(context, status.voteId!, status: status),
-            child: Row(
-              children: [
-                GlyphIcon(
-                  HoboGlyphs.vote,
-                  size: 20,
-                  color: context.colorScheme.primary,
-                ),
-                const SizedBox(width: 10),
-                const Expanded(child: Text('参与投票')),
-                GlyphIcon(
-                  Glyphs.chevronForward,
-                  size: 18,
-                  color: context.colorScheme.onSurfaceVariant,
-                ),
-              ],
-            ),
-          ),
-        ],
-        const SizedBox(height: 18),
-        Row(
-          children: [
-            Text(
-              '评论 ${status.comments}',
-              style: AppTextStyle.headline.of(context).copyWith(
-                fontSize: 17,
-                color: context.colorScheme.onSurface,
-              ),
-            ),
-            const Spacer(),
-            // 官方评论区那样：右侧一个「按热度 / 按时间」的切换。
-            GestureDetector(
-              onTap: () => _switchSort(
-                _sort == CommentSort.hot ? CommentSort.time : CommentSort.hot,
-              ),
-              behavior: HitTestBehavior.opaque,
+          if (_loadingComments && _comments.isEmpty)
+            const SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 4,
-                  vertical: 6,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      _sort == CommentSort.hot ? '按热度' : '按时间',
-                      style: AppTextStyle.footnote.of(context).copyWith(
-                        fontSize: 13,
-                        color: context.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    GlyphIcon(
-                      Glyphs.sort,
-                      size: 16,
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(child: ActivityIndicator(size: 22)),
+              ),
+            )
+          else if (_comments.isEmpty)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 28),
+                child: Center(
+                  child: Text(
+                    '还没有评论',
+                    style: AppTextStyle.footnote.of(context).copyWith(
                       color: context.colorScheme.onSurfaceVariant,
                     ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        if (_loadingComments && _comments.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 24),
-            child: Center(child: ActivityIndicator(size: 22)),
-          )
-        else if (_comments.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 28),
-            child: Center(
-              child: Text(
-                '还没有评论',
-                style: AppTextStyle.footnote.of(context).copyWith(
-                  color: context.colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-          )
-        else
-          for (var i = 0; i < _comments.length; i++)
-            CommentTile(
-              comment: _comments[i],
-              floor: i + 1,
-              authorId: status.user?.id ?? '',
-              style: context.watch<Settings>().commentStyle,
-              onReply: () => _reply(_comments[i]),
-              onLike: () => _likeComment(_comments[i]),
-              onUser: (user) => openUser(context, user),
-              onLink: (url) => handleLink(context, url),
-              onOpenImage: (pics, index) =>
-                  openImages(context, pics: pics, index: index),
-              onLongPressImage: (pics, index) =>
-                  showImageActions(context, pics: pics, index: index),
-              // 长按一条评论取文字，点按仍是点赞 / 回复那一排。
-              onLongPress: () => showCommentActions(
-                context,
-                _comments[i],
-                onReply: () => _reply(_comments[i]),
-              ),
-              // 「查看全部 N 条回复」展开这一层的全部回复。
-              onOpenReplies: () => openReplies(
-                context,
-                statusId: status.id,
-                mid: status.mid,
-                comment: _comments[i],
-                authorId: status.user?.id ?? '',
-              ),
-            ),
-        if (_comments.isNotEmpty)
-          Center(
-            child: _end
-                ? Text(
-                    '没有更多评论了',
-                    style: AppTextStyle.caption1.of(context).copyWith(
-                      color: context.colorScheme.onSurfaceVariant,
-                    ),
-                  )
-                : TextButton(
-                    onPressed: _loadingMore
-                        ? null
-                        : () => _loadComments(more: true),
-                    child: _loadingMore
-                        ? const ActivityIndicator(size: 16)
-                        : const Text('加载更多评论'),
                   ),
+                ),
+              ),
+            )
+          else
+            SliverPadding(
+              padding: EdgeInsets.symmetric(horizontal: padding.left),
+              sliver: SliverList.builder(
+                itemCount: _comments.length,
+                itemBuilder: (context, i) {
+                  final comment = _comments[i];
+                  return CommentTile(
+                    key: ValueKey(comment.id.isEmpty ? 'c$i' : comment.id),
+                    comment: comment,
+                    floor: i + 1,
+                    authorId: status.user?.id ?? '',
+                    style: commentStyle,
+                    onReply: () => _reply(comment),
+                    onLike: () => _likeComment(comment),
+                    onUser: (user) => openUser(context, user),
+                    onLink: (url) => handleLink(context, url),
+                    onOpenImage: (pics, index) =>
+                        openImages(context, pics: pics, index: index),
+                    onLongPressImage: (pics, index) =>
+                        showImageActions(context, pics: pics, index: index),
+                    // 长按一条评论取文字，点按仍是点赞 / 回复那一排。
+                    onLongPress: () => showCommentActions(
+                      context,
+                      comment,
+                      onReply: () => _reply(comment),
+                    ),
+                    // 「查看全部 N 条回复」展开这一层的全部回复。
+                    onOpenReplies: () => openReplies(
+                      context,
+                      statusId: status.id,
+                      mid: status.mid,
+                      comment: comment,
+                      authorId: status.user?.id ?? '',
+                    ),
+                  );
+                },
+              ),
+            ),
+          if (_comments.isNotEmpty)
+            SliverToBoxAdapter(
+              child: Center(
+                child: _end
+                    ? Text(
+                        '没有更多评论了',
+                        style: AppTextStyle.caption1.of(context).copyWith(
+                          color: context.colorScheme.onSurfaceVariant,
+                        ),
+                      )
+                    : TextButton(
+                        onPressed: _loadingMore
+                            ? null
+                            : () => _loadComments(more: true),
+                        child: _loadingMore
+                            ? const ActivityIndicator(size: 16)
+                            : const Text('加载更多评论'),
+                      ),
+              ),
+            ),
+          SliverToBoxAdapter(
+            child: SizedBox(
+              height: padding.bottom + 8 + MediaQuery.paddingOf(context).bottom,
+            ),
           ),
-        SizedBox(height: 8 + MediaQuery.paddingOf(context).bottom),
         ],
       ),
     );

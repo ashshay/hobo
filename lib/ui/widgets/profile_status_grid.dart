@@ -115,6 +115,8 @@ class _StatusTile extends StatelessWidget {
                 children: [
                   RemoteImage(
                     url: sizedImageUrl(cover, 480),
+                    width: (MediaQuery.sizeOf(context).width - 42) / 2,
+                    maxCacheWidth: 540,
                     fit: BoxFit.cover,
                     placeholderColor: context.surfaceLevel.next.next.colorOf(
                       scheme,

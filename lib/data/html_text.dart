@@ -2,6 +2,8 @@
 /// 这里把它拆成「文本 / 链接 / 表情」三种片段，供纯文本摘要与富文本渲染共用。
 library;
 
+import 'dart:collection';
+
 sealed class WeiboSegment {
   const WeiboSegment();
 }
@@ -38,6 +40,14 @@ final _attr = RegExp(
 );
 final _numericEntity = RegExp(r'&#(\d+);');
 final _hexEntity = RegExp(r'&#[xX]([0-9a-fA-F]+);');
+final _doubleEncodedNumeric = RegExp(r'&amp;#(\d+);');
+final _namedEntity = RegExp(r'&(\w+);');
+final _trailingLineSpaces = RegExp(r'[ \t]+\n');
+final _excessNewlines = RegExp(r'\n{3,}');
+
+const _parseCacheCapacity = 512;
+final LinkedHashMap<String, List<WeiboSegment>> _parseCache =
+    LinkedHashMap<String, List<WeiboSegment>>();
 
 const _namedEntities = <String, String>{
   'amp': '&',
@@ -58,10 +68,11 @@ const _namedEntities = <String, String>{
 
 /// 微博偶尔把数字实体重复转义（`&amp;#10;`），先一层层剥掉，换行和文字才不会被当成字面量。
 String normalizeWeiboHtml(String html) {
+  if (!html.contains('&amp;#')) return html;
   var normalized = html;
   for (var i = 0; i < 4; i++) {
     final next = normalized.replaceAllMapped(
-      RegExp(r'&amp;#(\d+);'),
+      _doubleEncodedNumeric,
       (m) => '&#${m[1]};',
     );
     if (next == normalized) break;
@@ -83,7 +94,7 @@ String decodeHtmlEntities(String input) {
     return String.fromCharCode(code);
   });
   return out.replaceAllMapped(
-    RegExp(r'&(\w+);'),
+    _namedEntity,
     (m) => _namedEntities[m[1]!.toLowerCase()] ?? m[0]!,
   );
 }
@@ -116,6 +127,12 @@ final _emailLead = RegExp(r'[A-Za-z0-9._%+-]$');
 
 /// HTML → 片段列表。链接里嵌套的标签会被压平成文字，链接本身保留可点。
 List<WeiboSegment> parseWeiboHtml(String html) {
+  if (html.isEmpty) return const [];
+  final cached = _parseCache.remove(html);
+  if (cached != null) {
+    _parseCache[html] = cached;
+    return cached;
+  }
   final source = normalizeWeiboHtml(html);
   final segments = <WeiboSegment>[];
   final buffer = StringBuffer();
@@ -199,7 +216,12 @@ List<WeiboSegment> parseWeiboHtml(String html) {
     buffer.write(source.substring(cursor));
   }
   flush();
-  return segments;
+  final result = List<WeiboSegment>.unmodifiable(segments);
+  if (_parseCache.length >= _parseCacheCapacity) {
+    _parseCache.remove(_parseCache.keys.first);
+  }
+  _parseCache[html] = result;
+  return result;
 }
 
 /// 纯文本：链接只留文字，表情留 alt。
@@ -214,8 +236,8 @@ String stripHtml(String? html) {
         },
       )
       .join()
-      .replaceAll(RegExp(r'[ \t]+\n'), '\n')
-      .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+      .replaceAll(_trailingLineSpaces, '\n')
+      .replaceAll(_excessNewlines, '\n\n')
       .trim();
 }
 

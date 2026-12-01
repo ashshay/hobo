@@ -168,21 +168,77 @@ class HoboBlurBar extends StatelessWidget {
     if (!context.select<Settings, bool>((settings) => settings.blurEffects)) {
       return ColoredBox(color: tint, child: child);
     }
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
-        child: ColoredBox(
-          color: tint.withValues(
-            alpha: scheme.brightness == Brightness.dark ? 0.65 : 0.68,
+    // sigma 12 在高分屏上仍有柔和毛玻璃感，同时显著降低逐帧回读模糊开销；
+    // 外层隔离 RepaintBoundary，减少顶栏与滚动列表之间的重绘扩散。
+    return RepaintBoundary(
+      child: ClipRect(
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+          child: ColoredBox(
+            color: tint.withValues(
+              alpha: scheme.brightness == Brightness.dark ? 0.72 : 0.76,
+            ),
+            child: child,
           ),
-          child: child,
         ),
       ),
     );
   }
 }
 
-/// prism 的页内顶栏。`PrismScaffold.bar` 要的是 [PreferredSizeWidget]，
+/// 可滑出隐藏的顶栏壳：完全移出视口后自动 [Offstage]，把内部 [BackdropFilter]
+/// 从合成树中撤掉，避免隐藏期间仍参与每帧光栅合成。
+class HoboSlideHidden extends StatefulWidget {
+  const HoboSlideHidden({
+    super.key,
+    required this.hidden,
+    required this.child,
+    this.offset = const Offset(0, -1),
+    this.duration = const Duration(milliseconds: 220),
+    this.curve = Curves.easeOutCubic,
+  });
+
+  final bool hidden;
+  final Widget child;
+  final Offset offset;
+  final Duration duration;
+  final Curve curve;
+
+  @override
+  State<HoboSlideHidden> createState() => _HoboSlideHiddenState();
+}
+
+class _HoboSlideHiddenState extends State<HoboSlideHidden> {
+  late bool _offstage = widget.hidden;
+
+  @override
+  void didUpdateWidget(covariant HoboSlideHidden oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.hidden && _offstage) {
+      _offstage = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Offstage(
+      offstage: _offstage,
+      child: AnimatedSlide(
+        offset: widget.hidden ? widget.offset : Offset.zero,
+        duration: widget.duration,
+        curve: widget.curve,
+        onEnd: () {
+          if (widget.hidden && !_offstage && mounted) {
+            setState(() => _offstage = true);
+          }
+        },
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+/// prism 的��内顶栏。`PrismScaffold.bar` 要的是 [PreferredSizeWidget]，
 /// 而 prism 的 [AppBar] 只是普通组件，这里补上首选高度。
 class HoboAppBar extends StatelessWidget implements PreferredSizeWidget {
   const HoboAppBar({
@@ -220,10 +276,8 @@ class HoboAppBar extends StatelessWidget implements PreferredSizeWidget {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedSlide(
-      offset: hidden ? const Offset(0, -1) : Offset.zero,
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOutCubic,
+    return HoboSlideHidden(
+      hidden: hidden,
       // 毛玻璃：列表滚到顶栏下面时只透出模糊的一层，和底栏是同一套观感。
       child: HoboBlurBar(
         child: AppBar(

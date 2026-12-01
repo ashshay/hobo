@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
+import '../../data/image_disk_cache.dart';
 import '../../data/repo.dart';
 
 /// 微博的图片。附件域名（`attachment.api.weibo.com`）不带 cookie 直接 403，
@@ -17,6 +18,7 @@ class RemoteImage extends StatelessWidget {
     this.radius = 0,
     this.placeholderColor,
     this.filterQuality = FilterQuality.low,
+    this.maxCacheWidth = 1080,
   });
 
   final String url;
@@ -26,6 +28,9 @@ class RemoteImage extends StatelessWidget {
   final double radius;
   final Color? placeholderColor;
   final FilterQuality filterQuality;
+
+  /// 解码宽度上限（物理像素）；超长图可传更小的值防止单张纹理打爆内存缓存。
+  final int maxCacheWidth;
 
   Map<String, String>? _headers(BuildContext context) {
     final uri = Uri.tryParse(url);
@@ -46,20 +51,23 @@ class RemoteImage extends StatelessWidget {
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final cacheWidth = width == null || !width!.isFinite
         ? null
-        : (width! * dpr).round().clamp(64, 1440);
+        : (width! * dpr).round().clamp(64, maxCacheWidth);
     Widget image;
     if (url.isEmpty) {
       image = _placeholder(placeholder);
     } else {
-      image = Image.network(
-        url,
+      final provider = ResizeImage.resizeIfNeeded(
+        cacheWidth,
+        null,
+        HoboNetworkImage(url, headers: _headers(context)),
+      );
+      image = Image(
+        image: provider,
         width: width,
         height: height,
         fit: fit,
-        headers: _headers(context),
         filterQuality: filterQuality,
         gaplessPlayback: true,
-        cacheWidth: cacheWidth,
         frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
           if (wasSynchronouslyLoaded || frame != null) return child;
           return _placeholder(placeholder);
@@ -78,7 +86,13 @@ class RemoteImage extends StatelessWidget {
       );
     }
     if (radius <= 0) return image;
-    return ClipRSuperellipse(
+    if (width != null &&
+        height != null &&
+        width == height &&
+        radius >= width! / 2) {
+      return ClipOval(child: image);
+    }
+    return ClipRRect(
       borderRadius: BorderRadius.circular(radius),
       child: image,
     );

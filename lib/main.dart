@@ -9,19 +9,26 @@ import 'data/api.dart';
 import 'data/app_icon.dart';
 import 'data/cache_store.dart';
 import 'data/follow_tags.dart';
+import 'data/image_disk_cache.dart';
 import 'data/repo.dart';
 import 'data/settings.dart';
 import 'data/store.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 适度调高内存图片缓存上限，减少多图微博信息流反复滑动时的纹理驱逐与重复解码。
+  PaintingBinding.instance.imageCache
+    ..maximumSize = 1500
+    ..maximumSizeBytes = 150 << 20;
   final prefs = await SharedPreferences.getInstance();
   final settings = Settings(prefs);
   final dir = await appDataDir();
   final store = await Store.open(dir);
   final followTags = FollowTags(store);
   final repo = Repo(store: store, settings: settings, followTags: followTags);
-  Api.cache = await CacheStore.instance();
+  final cache = await CacheStore.instance();
+  Api.cache = cache;
+  await ImageDiskCache.init(cache.directory);
   runApp(
     HoboApp(
       settings: settings,

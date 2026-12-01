@@ -47,12 +47,9 @@ class _PressScaleState extends State<PressScale>
   /// 比 kTouchSlop（18）更早：手指一动就回弹，不等手势竞技场判负。
   static const _cancelSlop = 10.0;
 
-  late final _press = AnimationController(
-    vsync: this,
-    duration: _down,
-    reverseDuration: _up,
-  );
-  late final _curve = CurvedAnimation(parent: _press, curve: Curves.easeOutCubic);
+  /// 懒创建：列表里几十张未按住的卡片/图片不需要提前分配 Ticker 与 AnimationController。
+  AnimationController? _press;
+  CurvedAnimation? _curve;
 
   int? _pointer;
   Offset? _origin;
@@ -61,30 +58,46 @@ class _PressScaleState extends State<PressScale>
   double _pixels = 0;
   double _downPixels = 0;
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final scroll = Scrollable.maybeOf(context)?.position;
-    if (identical(scroll, _scroll)) return;
+  AnimationController _ensureController() {
+    final existing = _press;
+    if (existing != null) return existing;
+    final controller = AnimationController(
+      vsync: this,
+      duration: _down,
+      reverseDuration: _up,
+    );
+    _press = controller;
+    _curve = CurvedAnimation(parent: controller, curve: Curves.easeOutCubic);
+    if (mounted) setState(() {});
+    return controller;
+  }
+
+  void _attachScroll(ScrollPosition? scroll) {
+    if (identical(_scroll, scroll)) return;
     _scroll?.removeListener(_onScroll);
     _scroll = scroll;
     _pixels = scroll?.pixels ?? 0;
     scroll?.addListener(_onScroll);
   }
 
+  void _detachScroll() {
+    _scroll?.removeListener(_onScroll);
+    _scroll = null;
+  }
+
   @override
   void dispose() {
     _hold?.cancel();
-    _scroll?.removeListener(_onScroll);
-    _curve.dispose();
-    _press.dispose();
+    _detachScroll();
+    _curve?.dispose();
+    _press?.dispose();
     super.dispose();
   }
 
   bool get _active => widget.enabled && !context.disableAnimations;
 
-  Duration get _delay =>
-      widget.holdDelay ?? (_scroll == null ? Duration.zero : PressScale.inScrollHold);
+  Duration _delayFor(ScrollPosition? scroll) =>
+      widget.holdDelay ?? (scroll == null ? Duration.zero : PressScale.inScrollHold);
 
   /// 位置真的动了才叫滚动：`isScrollingNotifier` 在按下当帧就会被 hold 活动点亮，
   /// 拿它判断等于所有列表按压一律作废，所以看偏移量。
@@ -103,18 +116,20 @@ class _PressScaleState extends State<PressScale>
 
   void _onDown(PointerDownEvent event) {
     if (!_active || _pointer != null) return;
+    final scroll = Scrollable.maybeOf(context)?.position;
     _pointer = event.pointer;
     _origin = event.position;
-    _downPixels = _scroll?.pixels ?? 0;
-    final delay = _delay;
+    _downPixels = scroll?.pixels ?? 0;
+    _attachScroll(scroll);
+    final delay = _delayFor(scroll);
     if (delay <= Duration.zero) {
-      _press.forward();
+      _ensureController().forward();
       return;
     }
     _hold = Timer(delay, () {
       _hold = null;
       if (!mounted || _pointer == null || _scrolledSinceDown) return;
-      _press.forward();
+      _ensureController().forward();
     });
   }
 
@@ -128,25 +143,30 @@ class _PressScaleState extends State<PressScale>
   void _release() {
     _hold?.cancel();
     _hold = null;
+    _detachScroll();
     final pressed = _pointer != null;
     _pointer = null;
     _origin = null;
-    if (pressed) _press.reverse();
+    if (pressed) _press?.reverse();
   }
 
   @override
   Widget build(BuildContext context) {
+    final curve = _curve;
     return Listener(
       onPointerDown: _onDown,
       onPointerMove: _onMove,
       onPointerUp: (_) => _release(),
       onPointerCancel: (_) => _release(),
       child: AnimatedBuilder(
-        animation: _curve,
-        builder: (context, child) => Transform.scale(
-          scale: 1 - (1 - widget.scale) * _curve.value,
-          child: child,
-        ),
+        animation: curve ?? kAlwaysDismissedAnimation,
+        builder: (context, child) {
+          final value = curve?.value ?? 0.0;
+          return Transform.scale(
+            scale: 1 - (1 - widget.scale) * value,
+            child: child,
+          );
+        },
         child: widget.child,
       ),
     );

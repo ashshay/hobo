@@ -27,9 +27,15 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // 真机 release/profile 默认开启 Impeller 以获得原生模糊、液态玻璃与超椭圆硬件加速；
+        // debug 包在下方单独关掉，规避部分模拟器 Vulkan 驱动卡死问题。
+        manifestPlaceholders["enableImpeller"] = "true"
     }
 
     buildTypes {
+        debug {
+            manifestPlaceholders["enableImpeller"] = "false"
+        }
         release {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.

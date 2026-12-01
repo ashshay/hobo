@@ -1,3 +1,4 @@
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
@@ -415,6 +416,7 @@ class _StatusListState extends State<StatusList> {
       onNotification: _onScroll,
       child: CustomScrollView(
         controller: _scroll,
+        scrollCacheExtent: const ScrollCacheExtent.pixels(600),
         physics: const AlwaysScrollableScrollPhysics(
           parent: ClampingScrollPhysics(),
         ),
@@ -467,6 +469,7 @@ class _StatusListState extends State<StatusList> {
       onNotification: _onScroll,
       child: ListView.builder(
         controller: _scroll,
+        scrollCacheExtent: const ScrollCacheExtent.pixels(600),
         padding: padding,
         // 内容不满一屏时也要能下拉，否则空列表刷不了。
         physics: const AlwaysScrollableScrollPhysics(

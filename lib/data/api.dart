@@ -7,12 +7,25 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 
 import 'cache_store.dart';
 import 'cookie_vault.dart';
+
+/// 超过 32 KB 的 JSON 交给后台 Isolate 解析，避免滚动翻页时掉帧。
+const _isolateDecodeThreshold = 32 * 1024;
+
+Map<String, dynamic>? _decodeJsonObject(String text) {
+  final decoded = jsonDecode(text);
+  if (decoded is Map<String, dynamic>) return decoded;
+  if (decoded is Map) {
+    return {for (final e in decoded.entries) e.key.toString(): e.value};
+  }
+  return null;
+}
 
 class ApiException implements Exception {
   ApiException(this.message, [this.errno]);
@@ -113,16 +126,16 @@ class Api {
     bool force = false,
   }) async {
     final store = cache;
-    if (!force) {
-      final cached = store?.read(target, cookie);
+    if (!force && store != null) {
+      final cached = await store.readAsync(target, cookie);
       if (cached != null) return cached;
     }
-    final json = await _request(
+    final (:raw, :json) = await _requestRaw(
       target,
       cookie: cookie,
       headers: _weiboHeaders(cookie),
     );
-    store?.write(target, cookie, json);
+    store?.writeRaw(target, cookie, raw);
     return json;
   }
 
@@ -421,6 +434,27 @@ class Api {
     FormData? formData,
     String? body,
   }) async {
+    final result = await _requestRaw(
+      target,
+      method: method,
+      cookie: cookie,
+      headers: headers,
+      form: form,
+      formData: formData,
+      body: body,
+    );
+    return result.json;
+  }
+
+  static Future<({String raw, Map<String, dynamic> json})> _requestRaw(
+    String target, {
+    String method = 'GET',
+    String? cookie,
+    Map<String, String> headers = const {},
+    Map<String, String>? form,
+    FormData? formData,
+    String? body,
+  }) async {
     final response = await _send(
       target,
       method: method,
@@ -436,11 +470,10 @@ class Api {
     }
     if (text.trim().isEmpty) throw ApiException('空响应');
     try {
-      final decoded = jsonDecode(text);
-      if (decoded is Map<String, dynamic>) return decoded;
-      if (decoded is Map) {
-        return {for (final e in decoded.entries) e.key.toString(): e.value};
-      }
+      final decoded = text.length > _isolateDecodeThreshold
+          ? await Isolate.run(() => _decodeJsonObject(text))
+          : _decodeJsonObject(text);
+      if (decoded != null) return (raw: text, json: decoded);
       throw ApiException('响应不是 JSON');
     } on FormatException {
       throw ApiException('响应不是 JSON');

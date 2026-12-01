@@ -85,7 +85,7 @@ class _MessagesPageState extends State<MessagesPage>
 
   @override
   Widget build(BuildContext context) {
-    final repo = context.watch<Repo>();
+    final hasSession = context.select<Repo, bool>((r) => r.hasSession());
     return PrismScaffold(
       bar: HoboAppBar(
         // 四格胶囊要落在整条顶栏的正中：默认布局的「中间」被右侧刷新键挤掉一块，
@@ -108,7 +108,7 @@ class _MessagesPageState extends State<MessagesPage>
           ),
         ],
       ),
-      body: !repo.hasSession()
+      body: !hasSession
           ? HoboEmpty(
               title: '登录后可以收发私信和通知',
               action: TextButton(

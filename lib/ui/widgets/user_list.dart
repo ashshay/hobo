@@ -185,6 +185,8 @@ class UserListView extends StatefulWidget {
 }
 
 class _UserListViewState extends State<UserListView> {
+  bool _loadMoreQueued = false;
+
   @override
   void initState() {
     super.initState();
@@ -199,6 +201,15 @@ class _UserListViewState extends State<UserListView> {
 
   void _onChanged() {
     if (mounted) setState(() {});
+  }
+
+  void _scheduleLoadMore(UserListController controller) {
+    if (_loadMoreQueued || controller.loadingMore || controller.atEnd) return;
+    _loadMoreQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _loadMoreQueued = false;
+      if (mounted) controller.loadMore();
+    });
   }
 
   @override
@@ -220,7 +231,7 @@ class _UserListViewState extends State<UserListView> {
             notification.metrics.extentAfter < 500 &&
             !controller.loadingMore &&
             !controller.atEnd) {
-          controller.loadMore();
+          _scheduleLoadMore(controller);
         }
         return false;
       },

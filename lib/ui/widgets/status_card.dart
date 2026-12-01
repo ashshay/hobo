@@ -507,7 +507,7 @@ class PicGrid extends StatelessWidget {
   }
 }
 
-/// 单图预览：按原图比例完整显示，竖图不裁切；用原图地址、按宽度解码保画质。
+/// 单图预览：按原图比例完整显示，竖图不裁切；列表内用 mw690 尺寸解码，看图页再拉原图。
 class _SinglePic extends StatelessWidget {
   const _SinglePic({
     required this.pic,
@@ -527,10 +527,14 @@ class _SinglePic extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final url = pic.large.isNotEmpty ? pic.large : pic.thumb;
+    final raw = pic.large.isNotEmpty ? pic.large : pic.thumb;
+    final url = sizedImageUrl(raw, 690);
+    // 超长截屏在列表里只露出一小段比例框，限制解码宽度避免单张就打爆内存图片缓存。
+    final isTallLong = pic.width > 0 && pic.height > pic.width * 3;
     Widget image = RemoteImage(
       url: url,
       width: width,
+      maxCacheWidth: isTallLong ? 480 : 1080,
       fit: BoxFit.cover,
       filterQuality: FilterQuality.medium,
       placeholderColor: context.colorScheme.surfaceContainerHighest,
@@ -547,7 +551,7 @@ class _SinglePic extends StatelessWidget {
       onLongPress: onLongPress,
       child: PressScale(
         scale: hoboMediaPressScale,
-        child: ClipRSuperellipse(
+        child: ClipRRect(
           borderRadius: BorderRadius.circular(AppCorner.md),
           child: AspectRatio(
             aspectRatio: aspectRatio,
@@ -556,7 +560,7 @@ class _SinglePic extends StatelessWidget {
               children: [
                 image,
                 if (pic.isLive)
-                  Positioned(
+                  const Positioned(
                     right: 8,
                     top: 8,
                     child: _LiveBadge(),
@@ -611,10 +615,12 @@ class _PicTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final url = pic.thumb.isNotEmpty ? pic.thumb : pic.large;
+    final isTallLong = pic.width > 0 && pic.height > pic.width * 3;
     Widget image = RemoteImage(
       url: url,
       width: width,
       height: null,
+      maxCacheWidth: isTallLong ? 360 : 720,
       fit: BoxFit.cover,
       placeholderColor: context.colorScheme.surfaceContainerHighest,
     );
@@ -630,7 +636,7 @@ class _PicTile extends StatelessWidget {
       onLongPress: onLongPress,
       child: PressScale(
         scale: hoboMediaPressScale,
-        child: ClipRSuperellipse(
+        child: ClipRRect(
           borderRadius: BorderRadius.circular(AppCorner.md),
           child: AspectRatio(
             aspectRatio: 1,
@@ -778,36 +784,45 @@ class _VideoGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final columns = _columns;
-    final rows = <Widget>[];
-    for (var row = 0; row * columns < videos.length; row++) {
-      final slice = videos.skip(row * columns).take(columns).toList();
-      rows.add(
-        Padding(
-          padding: EdgeInsets.only(top: row == 0 ? 0 : 4),
-          child: Row(
-            children: [
-              for (var col = 0; col < columns; col++) ...[
-                if (col > 0) const SizedBox(width: 4),
-                Expanded(
-                  child: col < slice.length
-                      ? _VideoTile(
-                          key: ValueKey(
-                            'video-tile-${startIndex + row * columns + col + 1}',
-                          ),
-                          video: slice[col],
-                          position: startIndex + row * columns + col + 1,
-                          total: total,
-                          onTap: () => onTap(row * columns + col),
-                        )
-                      : const SizedBox.shrink(),
-                ),
-              ],
-            ],
-          ),
-        ),
-      );
-    }
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: rows);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final full = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width - 64;
+        final cellWidth = (full - 4.0 * (columns - 1)) / columns;
+        final rows = <Widget>[];
+        for (var row = 0; row * columns < videos.length; row++) {
+          final slice = videos.skip(row * columns).take(columns).toList();
+          rows.add(
+            Padding(
+              padding: EdgeInsets.only(top: row == 0 ? 0 : 4),
+              child: Row(
+                children: [
+                  for (var col = 0; col < columns; col++) ...[
+                    if (col > 0) const SizedBox(width: 4),
+                    Expanded(
+                      child: col < slice.length
+                          ? _VideoTile(
+                              key: ValueKey(
+                                'video-tile-${startIndex + row * columns + col + 1}',
+                              ),
+                              video: slice[col],
+                              width: cellWidth > 0 ? cellWidth : null,
+                              position: startIndex + row * columns + col + 1,
+                              total: total,
+                              onTap: () => onTap(row * columns + col),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        }
+        return Column(crossAxisAlignment: CrossAxisAlignment.start, children: rows);
+      },
+    );
   }
 }
 
@@ -815,12 +830,14 @@ class _VideoTile extends StatelessWidget {
   const _VideoTile({
     super.key,
     required this.video,
+    this.width,
     required this.position,
     required this.total,
     required this.onTap,
   });
 
   final VideoInfo video;
+  final double? width;
   final int position;
   final int total;
   final VoidCallback onTap;
@@ -835,7 +852,7 @@ class _VideoTile extends StatelessWidget {
         onTap: onTap,
         child: PressScale(
           scale: hoboMediaPressScale,
-          child: ClipRSuperellipse(
+          child: ClipRRect(
             borderRadius: BorderRadius.circular(AppCorner.md),
             child: AspectRatio(
               aspectRatio: 16 / 9,
@@ -844,6 +861,7 @@ class _VideoTile extends StatelessWidget {
                 children: [
                   RemoteImage(
                     url: video.cover,
+                    width: width,
                     fit: BoxFit.cover,
                     placeholderColor: const Color(0xFF1A1A1A),
                   ),
@@ -904,46 +922,54 @@ class _VideoBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: PressScale(
-        scale: hoboMediaPressScale,
-        child: ClipRSuperellipse(
-          borderRadius: BorderRadius.circular(AppCorner.md),
-          child: AspectRatio(
-            aspectRatio: 16 / 9,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                RemoteImage(
-                  url: video.cover,
-                  fit: BoxFit.cover,
-                  placeholderColor: const Color(0xFF1A1A1A),
-                ),
-                const Center(child: _PlayBadge()),
-                if (video.title.isNotEmpty)
-                  Positioned(
-                    left: 10,
-                    right: 10,
-                    bottom: 8,
-                    child: Text(
-                      video.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTextStyle.caption1.of(context).copyWith(
-                        fontSize: 12,
-                        color: const Color(0xFFFFFFFF),
-                        shadows: const [
-                          Shadow(color: Color(0x99000000), blurRadius: 4),
-                        ],
-                      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width - 64;
+        return GestureDetector(
+          onTap: onTap,
+          child: PressScale(
+            scale: hoboMediaPressScale,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(AppCorner.md),
+              child: AspectRatio(
+                aspectRatio: 16 / 9,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    RemoteImage(
+                      url: video.cover,
+                      width: width,
+                      fit: BoxFit.cover,
+                      placeholderColor: const Color(0xFF1A1A1A),
                     ),
-                  ),
-              ],
+                    const Center(child: _PlayBadge()),
+                    if (video.title.isNotEmpty)
+                      Positioned(
+                        left: 10,
+                        right: 10,
+                        bottom: 8,
+                        child: Text(
+                          video.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTextStyle.caption1.of(context).copyWith(
+                            fontSize: 12,
+                            color: const Color(0xFFFFFFFF),
+                            shadows: const [
+                              Shadow(color: Color(0x99000000), blurRadius: 4),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
@@ -983,18 +1009,29 @@ class _BigPicBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: PressScale(
-        scale: hoboMediaPressScale,
-        child: ClipRSuperellipse(
-          borderRadius: BorderRadius.circular(AppCorner.md),
-          child: AspectRatio(
-            aspectRatio: 16 / 9,
-            child: RemoteImage(url: bigPic.url, fit: BoxFit.cover),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width - 64;
+        return GestureDetector(
+          onTap: onTap,
+          child: PressScale(
+            scale: hoboMediaPressScale,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(AppCorner.md),
+              child: AspectRatio(
+                aspectRatio: 16 / 9,
+                child: RemoteImage(
+                  url: sizedImageUrl(bigPic.url, 690),
+                  width: width,
+                  fit: BoxFit.cover,
+                ),
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
@@ -1191,6 +1228,7 @@ class ActionRow extends StatelessWidget {
                   ? '取消赞 ${status.attitudes}'
                   : '赞 ${status.attitudes}',
               filled: status.liked,
+              animateFill: true,
               color: status.liked ? context.colorScheme.error : null,
               onPressed: onLike,
             ),
@@ -1204,6 +1242,7 @@ class ActionRow extends StatelessWidget {
               label: status.favorited ? '已收藏' : '收藏',
               semanticLabel: status.favorited ? '取消收藏' : '收藏',
               filled: status.favorited,
+              animateFill: true,
               color: status.favorited ? context.colorScheme.primary : null,
               onPressed: onFavorite,
             ),
@@ -1234,6 +1273,7 @@ class _ActionButton extends StatelessWidget {
     this.onPressed,
     this.color,
     this.filled = false,
+    this.animateFill = false,
   });
 
   final Glyph glyph;
@@ -1244,6 +1284,9 @@ class _ActionButton extends StatelessWidget {
 
   /// 描边图标在点亮时由外向内填满，而不是换一枚图标硬切。
   final bool filled;
+
+  /// 仅点赞 / 收藏等可切换状态的按钮才挂载 [AnimatedGlyph]（双 AnimationController）。
+  final bool animateFill;
 
   @override
   Widget build(BuildContext context) {
@@ -1261,7 +1304,12 @@ class _ActionButton extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              _ActionGlyph(glyph: glyph, filled: filled, color: tint),
+              _ActionGlyph(
+                glyph: glyph,
+                filled: filled,
+                animateFill: animateFill,
+                color: tint,
+              ),
               const SizedBox(width: 4),
               Text(
                 label,
@@ -1278,23 +1326,25 @@ class _ActionButton extends StatelessWidget {
   }
 }
 
-/// 图标本体：点亮时用 prism 的 [AnimatedGlyph] 做填充过渡，熄灭时直接画描边。
+/// 图标本体：可切换态用 prism 的 [AnimatedGlyph] 做填充过渡，普通按钮直接画静态描边。
 class _ActionGlyph extends StatelessWidget {
   const _ActionGlyph({
     required this.glyph,
     required this.filled,
+    required this.animateFill,
     required this.color,
   });
 
   final Glyph glyph;
   final bool filled;
+  final bool animateFill;
   final Color color;
 
   @override
   Widget build(BuildContext context) {
     final icon = IconTheme.merge(
       data: IconThemeData(color: color, size: 17),
-      child: context.disableAnimations
+      child: !animateFill || context.disableAnimations
           ? GlyphIcon(glyph, fill: filled ? 1 : 0)
           : AnimatedGlyph(glyph: glyph, filled: filled),
     );

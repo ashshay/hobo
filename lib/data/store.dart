@@ -4,6 +4,7 @@
 /// 免得进程被杀时留下半截 JSON。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -25,28 +26,60 @@ class Store {
 
   final Directory _dir;
 
+  /// 内存缓存：避免列表滚动或构建期高频读取 chat-seen / accounts / favorites 时反复同步读盘。
+  final Map<String, Object?> _cache = {};
+
+  /// 按文件名串行化的异步落盘队列：写入立即更新内存，实际磁盘 I/O 不阻塞 UI 线程。
+  final Map<String, Future<void>> _writeQueues = {};
+
   File _file(String name) => File(p.join(_dir.path, name));
 
   Object? _readJson(String name) {
+    if (_cache.containsKey(name)) return _cache[name];
     final file = _file(name);
-    if (!file.existsSync()) return null;
+    if (!file.existsSync()) {
+      _cache[name] = null;
+      return null;
+    }
     try {
-      return jsonDecode(file.readAsStringSync());
+      final decoded = jsonDecode(file.readAsStringSync());
+      _cache[name] = decoded;
+      return decoded;
     } on Object {
+      _cache[name] = null;
       return null;
     }
   }
 
+  void _enqueueDiskOp(String name, Future<void> Function() op) {
+    final previous = _writeQueues[name] ?? Future<void>.value();
+    final next = previous.then((_) async {
+      try {
+        await op();
+      } on Object {
+        // 落盘失败只影响下次启动，不阻塞当前操作。
+      }
+    });
+    _writeQueues[name] = next;
+    unawaited(next);
+  }
+
   void _write(String name, Object value) {
+    _cache[name] = value;
+    final String encoded;
     try {
-      final file = _file(name);
-      final tmp = File('${file.path}.tmp');
-      tmp.writeAsStringSync(jsonEncode(value));
-      if (file.existsSync()) file.deleteSync();
-      tmp.renameSync(file.path);
+      encoded = jsonEncode(value);
     } on Object {
-      // 落盘失败只影响下次启动，不阻塞当前操作。
+      return;
     }
+    final file = _file(name);
+    final tmp = File('${file.path}.tmp');
+    _enqueueDiskOp(name, () async {
+      if (!await _dir.exists()) return;
+      await tmp.writeAsString(encoded, flush: false);
+      if (await file.exists()) await file.delete();
+      await tmp.rename(file.path);
+    });
   }
 
   List<Map<String, dynamic>> _readArray(String name) {
@@ -164,8 +197,11 @@ class Store {
   }
 
   void clearSession() {
+    _cache['session.json'] = null;
     final file = _file('session.json');
-    if (file.existsSync()) file.deleteSync();
+    _enqueueDiskOp('session.json', () async {
+      if (await file.exists()) await file.delete();
+    });
   }
 
   /// 容器接口的 `i` 参数：15 位设备号，第一次生成后一直复用。

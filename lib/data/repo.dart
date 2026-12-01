@@ -319,7 +319,7 @@ class Repo extends ChangeNotifier {
       cookie: header.isEmpty ? active.cookie : header,
     );
     _clearAccountScopedCaches();
-    _notify();
+    // 滚动下发 Cookie 属于静默续期，账号身份未变，不必触发全局 UI 重建。
   }
 
   Future<void> injectCookies([Map<String, String>? cookies]) async {

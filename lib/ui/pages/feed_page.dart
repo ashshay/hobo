@@ -47,6 +47,7 @@ class _FeedPageState extends State<FeedPage>
   int _seenHomeRequests = 0;
   bool _restoring = false;
   String _displayedTabKey = '';
+  double _scrollAccum = 0;
 
   /// 顶栏胶囊与信息流共用的一条弹簧。
   late final HoboPagerController _pager = HoboPagerController(vsync: this);
@@ -150,7 +151,7 @@ class _FeedPageState extends State<FeedPage>
   }
 
   /// 下滑藏起顶栏与底栏，上滑或到顶重新露出。
-  /// 只有真的往下翻过一屏的一部分才藏，轻轻抖一下不会把顶栏弄没。
+  /// 连续同向滑动累计超过阈值再切换，避免手指微抖反复触发显隐动画。
   void _handleScroll(double delta, bool atTop) {
     _scheduleSave();
     final chrome = _chrome;
@@ -158,16 +159,27 @@ class _FeedPageState extends State<FeedPage>
     // 一进 App 就藏起来。
     if (chrome == null || _restoring) return;
     if (atTop) {
+      _scrollAccum = 0;
       chrome.setHidden(false);
       return;
     }
+    if (delta == 0) {
+      _scrollAccum = 0;
+      return;
+    }
+    if ((delta > 0 && _scrollAccum < 0) || (delta < 0 && _scrollAccum > 0)) {
+      _scrollAccum = 0;
+    }
+    _scrollAccum += delta;
     final scroll = _scrolls[_activeTabKey];
     final pixels = scroll != null && scroll.hasClients
         ? scroll.position.pixels
         : 0;
-    if (delta > 0.5 && pixels > 240) {
+    if (_scrollAccum > 24 && pixels > 240) {
+      _scrollAccum = 0;
       chrome.setHidden(true);
-    } else if (delta < -0.5) {
+    } else if (_scrollAccum < -16) {
+      _scrollAccum = 0;
       chrome.setHidden(false);
     }
   }
@@ -367,17 +379,25 @@ class _FeedPageState extends State<FeedPage>
 
   @override
   Widget build(BuildContext context) {
-    final settings = context.watch<Settings>();
-    final repo = context.watch<Repo>();
+    // visibleFeedTabs 每次返回新的 Set.unmodifiable 视图，转成值相等的字符串签名，
+    // 避免无关设置项通知时误判变化而重建整棵信息流。
+    final (:feedTabKey, :visibleSignature) = context
+        .select<Settings, ({String feedTabKey, String visibleSignature})>(
+          (s) => (
+            feedTabKey: s.feedTab.key,
+            visibleSignature: s.visibleFeedTabs?.join('\x00') ?? '*',
+          ),
+        );
+    final hasSession = context.select<Repo, bool>((r) => r.hasSession());
     final tabs = _tabsFor();
     var selected = tabs.firstWhere(
-      (tab) => tab.key == settings.feedTab.key,
+      (tab) => tab.key == feedTabKey,
       orElse: () => tabs.first,
     );
     if (!tabs.any((tab) => tab.key == selected.key)) {
       selected = tabs.first;
     }
-    final guest = !repo.hasSession();
+    final guest = !hasSession;
     // 纯本地模式没有关注关系，落在「关注」只会看到空态，直接给推荐流。
     if (guest && _requiresLogin(selected.item)) {
       selected = tabs.firstWhere(
@@ -385,6 +405,7 @@ class _FeedPageState extends State<FeedPage>
         orElse: () => tabs.first,
       );
     }
+    assert(visibleSignature.isNotEmpty);
     _displayedTabKey = selected.key;
     _mounted.add(selected.key);
     _pager.setCount(tabs.length);
@@ -400,11 +421,117 @@ class _FeedPageState extends State<FeedPage>
       _maybeRestore(controller, tab.key);
     }
 
-    final chrome = context.watch<ChromeController>();
     final topPadding = MediaQuery.paddingOf(context).top;
     // 顶栏与栏目胶囊合成一整块：隐藏时一起滑走，不留遮罩盖在信息流上。
     final headerHeight = topPadding + _toolbarHeight + _tabsHeight;
     _headerHeight = headerHeight;
+    final headerBar = HoboBlurBar(
+      child: Padding(
+        padding: EdgeInsets.only(top: topPadding),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              height: _toolbarHeight,
+              child: Row(
+                children: [
+                  const SizedBox(width: 16),
+                  PressScale(
+                    scale: 0.88,
+                    child: IconButton.filled(
+                      onPressed: _compose,
+                      tooltip: '发微博',
+                      icon: const GlyphIcon(
+                        HoboGlyphs.add,
+                        size: 22,
+                        fill: 1,
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                  PressScale(
+                    scale: 0.88,
+                    child: IconButton(
+                      onPressed: () => openSuperTopicHub(context),
+                      tooltip: '超话',
+                      icon: const GlyphIcon(
+                        HoboGlyphs.superTopic,
+                        size: 22,
+                      ),
+                    ),
+                  ),
+                  PressScale(
+                    scale: 0.88,
+                    child: IconButton(
+                      onPressed: () => openHistory(context),
+                      tooltip: '浏览历史',
+                      icon: const GlyphIcon(
+                        HoboGlyphs.clock,
+                        size: 22,
+                      ),
+                    ),
+                  ),
+                  PressScale(
+                    scale: 0.88,
+                    child: IconButton(
+                      onPressed: () => openFavorites(context),
+                      tooltip: '收藏',
+                      icon: const GlyphIcon(
+                        HoboGlyphs.star,
+                        size: 22,
+                      ),
+                    ),
+                  ),
+                  PressScale(
+                    scale: 0.88,
+                    child: IconButton(
+                      onPressed: () => openSearch(context),
+                      tooltip: '搜索',
+                      icon: const GlyphIcon(Glyphs.search, size: 22),
+                    ),
+                  ),
+                  PressScale(
+                    scale: 0.88,
+                    child: IconButton(
+                      onPressed: () => openSettings(context),
+                      tooltip: '设置',
+                      icon: const GlyphIcon(
+                        HoboGlyphs.wrench,
+                        size: 22,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+              ),
+            ),
+            SizedBox(
+              height: _tabsHeight,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                child: Center(
+                  child: HoboCapsule<String>(
+                    segments: [
+                      for (final tab in tabs) (tab.key, tab.label),
+                    ],
+                    value: selected.key,
+                    onChanged: (key) => _select(
+                      tabs.firstWhere(
+                        (tab) => tab.key == key,
+                        orElse: () => selected,
+                      ),
+                    ),
+                    pageController: _pager,
+                    height: 38,
+                    scrollable: true,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
     return Surface(
       color: SurfaceLevel.page.colorOf(context.colorScheme),
       child: Stack(
@@ -429,117 +556,11 @@ class _FeedPageState extends State<FeedPage>
             left: 0,
             right: 0,
             top: 0,
-            child: AnimatedSlide(
-              offset: chrome.hidden ? const Offset(0, -1) : Offset.zero,
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOutCubic,
-              child: HoboBlurBar(
-                child: Padding(
-                  padding: EdgeInsets.only(top: topPadding),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SizedBox(
-                        height: _toolbarHeight,
-                        child: Row(
-                          children: [
-                            const SizedBox(width: 16),
-                            PressScale(
-                              scale: 0.88,
-                              child: IconButton.filled(
-                                onPressed: _compose,
-                                tooltip: '发微博',
-                                icon: const GlyphIcon(
-                                  HoboGlyphs.add,
-                                  size: 22,
-                                  fill: 1,
-                                ),
-                              ),
-                            ),
-                            const Spacer(),
-                            PressScale(
-                              scale: 0.88,
-                              child: IconButton(
-                                onPressed: () => openSuperTopicHub(context),
-                                tooltip: '超话',
-                                icon: const GlyphIcon(
-                                  HoboGlyphs.superTopic,
-                                  size: 22,
-                                ),
-                              ),
-                            ),
-                            PressScale(
-                              scale: 0.88,
-                              child: IconButton(
-                                onPressed: () => openHistory(context),
-                                tooltip: '浏览历史',
-                                icon: const GlyphIcon(
-                                  HoboGlyphs.clock,
-                                  size: 22,
-                                ),
-                              ),
-                            ),
-                            PressScale(
-                              scale: 0.88,
-                              child: IconButton(
-                                onPressed: () => openFavorites(context),
-                                tooltip: '收藏',
-                                icon: const GlyphIcon(
-                                  HoboGlyphs.star,
-                                  size: 22,
-                                ),
-                              ),
-                            ),
-                            PressScale(
-                              scale: 0.88,
-                              child: IconButton(
-                                onPressed: () => openSearch(context),
-                                tooltip: '搜索',
-                                icon: const GlyphIcon(Glyphs.search, size: 22),
-                              ),
-                            ),
-                            PressScale(
-                              scale: 0.88,
-                              child: IconButton(
-                                onPressed: () => openSettings(context),
-                                tooltip: '设置',
-                                icon: const GlyphIcon(
-                                  HoboGlyphs.wrench,
-                                  size: 22,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                          ],
-                        ),
-                      ),
-                      SizedBox(
-                        height: _tabsHeight,
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-                          child: Center(
-                            child: HoboCapsule<String>(
-                              segments: [
-                                for (final tab in tabs) (tab.key, tab.label),
-                              ],
-                              value: selected.key,
-                              onChanged: (key) => _select(
-                                tabs.firstWhere(
-                                  (tab) => tab.key == key,
-                                  orElse: () => selected,
-                                ),
-                              ),
-                              pageController: _pager,
-                              height: 38,
-                              scrollable: true,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+            child: Selector<ChromeController, bool>(
+              selector: (_, chrome) => chrome.hidden,
+              child: headerBar,
+              builder: (_, hidden, child) =>
+                  HoboSlideHidden(hidden: hidden, child: child!),
             ),
           ),
         ],

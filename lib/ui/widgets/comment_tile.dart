@@ -361,6 +361,7 @@ class CommentTile extends StatelessWidget {
           label: comment.likes > 0 ? '${comment.likes}' : '赞',
           active: comment.liked,
           activeColor: scheme.error,
+          animateFill: true,
           onTap: onLike,
         ),
         const SizedBox(width: 10),
@@ -400,6 +401,7 @@ class _CommentAction extends StatelessWidget {
     required this.glyph,
     required this.label,
     this.active = false,
+    this.animateFill = false,
     this.activeColor,
     this.onTap,
   });
@@ -407,6 +409,7 @@ class _CommentAction extends StatelessWidget {
   final Glyph glyph;
   final String label;
   final bool active;
+  final bool animateFill;
   final Color? activeColor;
   final VoidCallback? onTap;
 
@@ -430,7 +433,7 @@ class _CommentAction extends StatelessWidget {
               children: [
                 IconTheme.merge(
                   data: IconThemeData(size: 16, color: color),
-                  child: context.disableAnimations
+                  child: !animateFill || context.disableAnimations
                       ? GlyphIcon(glyph, fill: active ? 1 : 0)
                       : AnimatedGlyph(glyph: glyph, filled: active),
                 ),

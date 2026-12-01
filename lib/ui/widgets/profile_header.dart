@@ -205,7 +205,21 @@ class ProfileHeaderDelegate extends SliverPersistentHeaderDelegate {
       old.nameLine != nameLine ||
       old.user != user ||
       old.showBack != showBack ||
-      old.actions != actions;
+      !_sameActions(old.actions, actions);
+
+  static bool _sameActions(
+    List<ProfileHeaderAction> a,
+    List<ProfileHeaderAction> b,
+  ) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].glyph != b[i].glyph || a[i].tooltip != b[i].tooltip) {
+        return false;
+      }
+    }
+    return true;
+  }
 }
 
 class _ProfileHeaderView extends StatelessWidget {
@@ -337,19 +351,24 @@ class _ProfileHeaderView extends StatelessWidget {
             top: m.nameTop,
             height: m.nameHeight,
             child: IgnorePointer(
-              child: Text(
-                user.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppTextStyle.body.of(context).copyWith(
-                  fontSize: m.nameSize,
-                  height: 1.3,
-                  fontWeight: FontWeight.lerp(
-                    FontWeight.w700,
-                    FontWeight.w600,
-                    Curves.easeInOutCubic.transform(progress),
+              // 折叠期间用 Transform.scale 替代逐帧改动 fontSize / FontWeight，
+              // 避免文字引擎每帧重新排版并往字形纹理图集光栅化中间字号。
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Transform.scale(
+                  scale: m.nameSize / ProfileHeaderDelegate.nameExpandedSize,
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Text(
+                    user.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTextStyle.body.of(context).copyWith(
+                      fontSize: ProfileHeaderDelegate.nameExpandedSize,
+                      height: 1.3,
+                      fontWeight: FontWeight.w700,
+                      color: scheme.onSurface,
+                    ),
                   ),
-                  color: scheme.onSurface,
                 ),
               ),
             ),

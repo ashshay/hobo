@@ -60,11 +60,10 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
-        <!-- 部分模拟器/旧 GPU 的 Vulkan 驱动会让 Impeller 卡死（界面冻结、CPU 0%），
-             先用 Skia 渲染保证可用；真机验证通过后可删掉这行恢复 Impeller。 -->
+        <!-- 真机 release/profile 开启 Impeller，debug（模拟器调试）回退 Skia，由 build.gradle.kts 注入。 -->
         <meta-data
             android:name="io.flutter.embedding.android.EnableImpeller"
-            android:value="false" />
+            android:value="${enableImpeller}" />
     </application>
     <queries>
         <intent>

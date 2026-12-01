@@ -70,6 +70,7 @@ class _ProfilePageState extends State<ProfilePage>
   AlbumController? _album;
 
   double _lastPixels = 0;
+  double _scrollAccum = 0;
   bool _loadQueued = false;
   bool _fillQueued = false;
   bool _restoringScroll = false;
@@ -114,17 +115,28 @@ class _ProfilePageState extends State<ProfilePage>
     }
   }
 
-  /// 和首页一样：往下翻一屏才藏底栏，往上滑或到顶就露出来。
+  /// 和首页一样：连续同向滑动累计超过阈值再藏/露底栏，避免手指微抖反复切态。
   void _handleScroll(double delta, bool atTop) {
     if (_restoringScroll) return;
     if (atTop) {
+      _scrollAccum = 0;
       _setHidden(false);
       return;
     }
+    if (delta == 0) {
+      _scrollAccum = 0;
+      return;
+    }
+    if ((delta > 0 && _scrollAccum < 0) || (delta < 0 && _scrollAccum > 0)) {
+      _scrollAccum = 0;
+    }
+    _scrollAccum += delta;
     final pixels = _scroll.hasClients ? _scroll.position.pixels : 0;
-    if (delta > 0.5 && pixels > 240) {
+    if (_scrollAccum > 24 && pixels > 240) {
+      _scrollAccum = 0;
       _setHidden(true);
-    } else if (delta < -0.5) {
+    } else if (_scrollAccum < -16) {
+      _scrollAccum = 0;
       _setHidden(false);
     }
   }
@@ -487,12 +499,14 @@ class _ProfilePageState extends State<ProfilePage>
   @override
   Widget build(BuildContext context) {
     final user = _user;
-    final chrome = context.watch<ChromeController>();
     if (_loading || user == null) {
+      final hidden = _isTab
+          ? context.select<ChromeController, bool>((c) => c.hidden)
+          : _localHidden;
       return HoboPage(
         title: user?.name ?? '主页',
         leading: widget.showBack ? const HoboBackButton() : null,
-        hidden: _isTab ? chrome.hidden : _localHidden,
+        hidden: hidden,
         body: _loading
             ? const HoboLoading(label: '正在加载主页…')
             : HoboEmpty(

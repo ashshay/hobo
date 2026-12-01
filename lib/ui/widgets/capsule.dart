@@ -507,6 +507,8 @@ class _HoboCapsuleState<T> extends State<HoboCapsule<T>>
 
   /// 滚动模式的累计边界（内容坐标），供 [_revealSelected] 定位。
   List<double>? _scrollBounds;
+  (String, TextStyle, TextScaler, TextDirection, double, double)? _measureKey;
+  List<double>? _measuredWidths;
 
   List<double> _bounds(double trackWidth) {
     final count = widget.segments.length;
@@ -515,12 +517,22 @@ class _HoboCapsuleState<T> extends State<HoboCapsule<T>>
     return [for (var i = 0; i <= count; i++) i * slot];
   }
 
-  /// 滚动模式按文字实际宽度排布（不挤成等分），返回每段宽度。
+  /// 滚动模式按文字实际宽度排布（不挤成等分），返回每段宽度并按标签与样式缓存。
   List<double> _measureWidths(BuildContext context, TextStyle style) {
     final scaler = MediaQuery.textScalerOf(context);
     final direction = Directionality.of(context);
+    final key = (
+      widget.segments.map((s) => s.$2).join('\x00'),
+      style,
+      scaler,
+      direction,
+      widget.minSegmentWidth,
+      widget.segmentHorizontalPadding,
+    );
+    final cached = _measuredWidths;
+    if (cached != null && _measureKey == key) return cached;
     final boldStyle = style.copyWith(fontWeight: FontWeight.w600);
-    return [
+    final widths = [
       for (final (_, label) in widget.segments)
         () {
           final painter = TextPainter(
@@ -537,6 +549,9 @@ class _HoboCapsuleState<T> extends State<HoboCapsule<T>>
           );
         }(),
     ];
+    _measureKey = key;
+    _measuredWidths = widths;
+    return widths;
   }
 
   @override
