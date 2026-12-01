@@ -590,7 +590,9 @@ Status? _videoStatus(Map<String, dynamic>? item) {
     createdAt: durationLabel,
     source: '超话视频',
     user: User(id: '', name: author, avatar: ''),
-    pics: pic.isEmpty ? const [] : [Pic(thumb: pic, large: pic)],
+    media: pic.isEmpty
+        ? const []
+        : [StatusMedia.pic(Pic(thumb: pic, large: pic))],
   );
 }
 

@@ -97,8 +97,10 @@ Status status(
     textHtml: '第 $id 条',
     createdAt: '',
     source: '',
-    pics: pics,
-    video: video,
+    media: [
+      for (final pic in pics) StatusMedia.pic(pic),
+      if (video != null) StatusMedia.video(video),
+    ],
     retweeted: retweeted,
   );
 }

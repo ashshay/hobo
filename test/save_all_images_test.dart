@@ -238,7 +238,10 @@ void main() {
         textHtml: '带图且编辑过的微博',
         createdAt: '',
         source: '',
-        pics: pics,
+        media: [
+          StatusMedia.pic(Pic(thumb: 'https://wx1.sinaimg.cn/orj360/a.jpg', large: 'https://wx1.sinaimg.cn/large/a.jpg')),
+          StatusMedia.pic(Pic(thumb: 'https://wx1.sinaimg.cn/orj360/b.jpg', large: 'https://wx1.sinaimg.cn/large/b.jpg')),
+        ],
         editCount: 2,
       );
 

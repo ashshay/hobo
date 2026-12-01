@@ -588,7 +588,7 @@ class _FeedPageState extends State<FeedPage>
       onOpenUser: (user) => openUser(context, user),
       onOpenImage: (pics, index) =>
           openImages(context, pics: pics, index: index),
-      onOpenVideo: (video) => openVideo(context, video),
+      onOpenVideo: (videos, index) => openVideos(context, videos, index: index),
       onLink: (url) => handleLink(context, url),
       onEditHistory: (status) => openStatusEditHistory(context, status),
       onLongPressStatus: (status) => showStatusActions(context, status),

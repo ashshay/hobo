@@ -244,7 +244,8 @@ class StatusList extends StatefulWidget {
   final ValueChanged<Status>? onOpenStatus;
   final ValueChanged<User>? onOpenUser;
   final void Function(List<Pic> pics, int index)? onOpenImage;
-  final ValueChanged<VideoInfo>? onOpenVideo;
+  /// 点视频封面：`(这条微博的全部视频, 当前第几个)`，多视频微博靠它从任意一段进播放页。
+  final void Function(List<VideoInfo> videos, int index)? onOpenVideo;
   final ValueChanged<Status>? onLongPressStatus;
   final ValueChanged<Status>? onEditHistory;
 

@@ -433,6 +433,8 @@ class VideoInfo {
     required this.url,
     this.qualities = const [],
     this.statusId = '',
+    this.duration = Duration.zero,
+    this.index = 0,
   });
 
   final String title;
@@ -445,6 +447,25 @@ class VideoInfo {
   /// 所属微博 id：直链签名过期或播放失败时，播放页可据此回源重拉新鲜地址。
   final String statusId;
 
+  /// 视频时长。接口直接给了秒数，拿不到时是 [Duration.zero]。
+  final Duration duration;
+
+  /// 在本条微博的视频序列里的位置（0 起）。
+  ///
+  /// 一条微博可能有多个视频（`mix_media_info` / 多视频微博），回源重拉时用它
+  /// 对齐「刚才看的还是同一个视频」，而不是永远回到第一个。
+  final int index;
+
+  VideoInfo withIndex(int value) => VideoInfo(
+    title: title,
+    cover: cover,
+    url: url,
+    qualities: qualities,
+    statusId: statusId,
+    duration: duration,
+    index: value,
+  );
+
   /// [url] 对应的那一档；对不上时退回第一档。
   VideoQuality? get current {
     for (final quality in qualities) {
@@ -452,6 +473,31 @@ class VideoInfo {
     }
     return qualities.isEmpty ? null : qualities.first;
   }
+
+  /// `00:23` 形式的时长文案；没有时长信息时为空串（卡片上就不画角标）。
+  String get durationLabel {
+    final seconds = duration.inSeconds;
+    if (seconds <= 0) return '';
+    final m = (seconds ~/ 60).toString().padLeft(2, '0');
+    final s = (seconds % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+}
+
+/// 一条微博里按接口顺序排列的单个媒体（图片或视频）。
+///
+/// 微博的「多视频 / 图文混排」微博不再走 `pics` + `page_info` 那套老字段，而是给一个
+/// 有序的媒体序列：`mix_media_info.items[]`，落魄的访客态接口则把它们塞进 `pics[]`
+/// 并用 `type=video` + `videoSrc` 标记。两个形态解析后都归一成这个类型，
+/// 卡片的排版顺序与缓存的往返都以它为准。
+class StatusMedia {
+  const StatusMedia.pic(Pic this.pic) : video = null;
+  const StatusMedia.video(VideoInfo this.video) : pic = null;
+
+  final Pic? pic;
+  final VideoInfo? video;
+
+  bool get isVideo => video != null;
 }
 
 class BigPicInfo {
@@ -695,8 +741,7 @@ class Status {
     required this.createdAt,
     required this.source,
     this.user,
-    this.pics = const [],
-    this.video,
+    this.media = const [],
     this.bigPic,
     this.retweeted,
     this.reposts = 0,
@@ -718,8 +763,9 @@ class Status {
   final String createdAt;
   final String source;
   final User? user;
-  final List<Pic> pics;
-  final VideoInfo? video;
+
+  /// 按接口顺序排列的媒体序列：图片与视频混在一起，多视频微博就是多条视频。
+  final List<StatusMedia> media;
   final BigPicInfo? bigPic;
   final Status? retweeted;
   final int reposts;
@@ -733,6 +779,33 @@ class Status {
   final bool isVote;
   final String? voteId;
   final StatusVisibility? visibility;
+
+  /// 本条微博的全部配图（不含视频封面），顺序与接口一致。
+  List<Pic> get pics => [
+    for (final item in media)
+      if (item.pic != null) item.pic!,
+  ];
+
+  /// 本条微博的全部视频，顺序与接口一致。多视频微博里就是全部那几个。
+  List<VideoInfo> get videos => [
+    for (final item in media)
+      if (item.video != null) item.video!,
+  ];
+
+  /// 第一个视频；老的调用点（封面、筛选、分享）都只关心「有没有视频」。
+  VideoInfo? get video => videos.isEmpty ? null : videos.first;
+
+  bool get hasVideo => media.any((item) => item.isVideo);
+
+  /// 取第 [index] 个视频：按 [VideoInfo.index] 对齐，对不上时按位置退让。
+  VideoInfo? videoAt(int index) {
+    final all = videos;
+    if (all.isEmpty) return null;
+    for (final item in all) {
+      if (item.index == index) return item;
+    }
+    return index >= 0 && index < all.length ? all[index] : all.first;
+  }
 
   /// 是否被编辑过：接口有时只给 `edit_at` / `edited` / `is_edit` 而不带 `edit_count`。
   bool get isEdited => editCount > 0 || edited;
@@ -754,8 +827,7 @@ class Status {
       createdAt: createdAt,
       source: source,
       user: user ?? this.user,
-      pics: pics,
-      video: video,
+      media: media,
       bigPic: bigPic,
       retweeted: retweeted,
       reposts: reposts ?? this.reposts,
@@ -803,6 +875,7 @@ class Status {
           },
       ],
       if (pageInfo.isNotEmpty) 'page_info': pageInfo,
+      if (media.isNotEmpty) 'hobo_media': [for (final item in media) _mediaToJson(item)],
       if (retweeted != null) 'retweeted_status': retweeted!.toJson(),
       'reposts_count': reposts,
       'comments_count': comments,
@@ -825,52 +898,20 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
   final id = o.str('id');
   if (id.isEmpty) return null;
   final pics = picsOf(o);
-
-  VideoInfo? video;
   final page = o.obj('page_info');
-  if (page != null &&
-      (page.str('type') == 'video' || page.str('object_type') == 'video')) {
-    final media = page.obj('media_info');
-    final urls = page.obj('urls');
-    final playbackEntries = _parsePlaybackEntries(media?.arr('playback_list'));
-    final directUrl = _pickDirectVideoUrl(media, urls, playbackEntries);
-    final fallbackPageUrl = firstNonEmpty([
-      media?.str('h5_url') ?? '',
-      page.str('page_url'),
-      page.obj('page_pic')?.str('scheme') ?? '',
-      page.str('object_id').isNotEmpty
-          ? 'https://video.weibo.com/show?fid=${page.str('object_id')}'
-          : '',
-    ]);
-    final resolvedUrl = directUrl.isNotEmpty
-        ? directUrl
-        : normalizeMediaUrl(unwrapSinaUrl(fallbackPageUrl) ?? fallbackPageUrl);
-    final cover = _pagePicUrl(page);
-    video = VideoInfo(
-      title: firstNonEmpty([page.str('page_title'), page.str('content1')]),
-      cover: firstNonEmpty([cover, pics.isNotEmpty ? pics.first.thumb : '']),
-      url: resolvedUrl,
-      qualities: _videoQualities(media, urls, playbackEntries),
-      statusId: id,
-    );
-  } else if (page != null && pics.isEmpty) {
-    final pageUrlRaw = firstNonEmpty([
-      page.str('page_url'),
-      page.obj('page_pic')?.str('scheme') ?? '',
-    ]);
-    final pageUrl = unwrapSinaUrl(pageUrlRaw) ?? pageUrlRaw;
-    final resolvedTarget = normalizeMediaUrl(
-      resolveWeiboLink(pageUrl) ?? pageUrl,
-    );
-    if (isVideoLink(resolvedTarget)) {
-      video = VideoInfo(
-        title: firstNonEmpty([page.str('page_title'), page.str('content1')]),
-        cover: _pagePicUrl(page),
-        url: resolvedTarget,
-        statusId: id,
-      );
-    }
-  }
+
+  final pageVideo = _pageVideo(
+    page,
+    id,
+    coverFallback: pics.isNotEmpty ? pics.first.thumb : '',
+    allowLinkPage: pics.isEmpty,
+  );
+
+  // 缓存优先：`hobo_media` 是我们自己写的有序媒体，带了清晰度与视频序号，
+  // 比从微博原始字段重新推断更准（也就不会把多视频微博还原成一个）。
+  final media =
+      _mediaFromCache(o) ??
+      _buildMedia(o: o, id: id, pics: pics, pageVideo: pageVideo);
 
   BigPicInfo? bigPic;
   if (page != null &&
@@ -925,8 +966,7 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
     createdAt: normalizeWeiboTime(o.str('created_at')),
     source: stripHtml(o.str('source')),
     user: User.from(o.obj('user')),
-    pics: pics,
-    video: video,
+    media: media,
     bigPic: bigPic,
     retweeted: retweeted,
     reposts: o.intOf('reposts_count'),
@@ -941,6 +981,352 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
     voteId: voteId,
     visibility: parseStatusVisibility(o),
   );
+}
+
+/// 把 `page_info`（单视频卡片）解析成视频。
+///
+/// 两条分支：`type/object_type=video` 的视频卡片直接读 `media_info`；
+/// 没有视频流字段但 `page_url` 指向视频页（秒拍 / 外链视频）时退回那个网页地址，
+/// 由播放页引导到内置网页打开。[allowLinkPage] 为 false（本条有配图）时不走第二条。
+VideoInfo? _pageVideo(
+  Map<String, dynamic>? page,
+  String id, {
+  String coverFallback = '',
+  bool allowLinkPage = true,
+}) {
+  if (page == null) return null;
+  final type = page.str('type');
+  final objectType = page.str('object_type');
+  if (type == 'video' || objectType == 'video') {
+    return _videoFromPayload(page, id, coverFallback: coverFallback);
+  }
+  if (!allowLinkPage) return null;
+  final pageUrlRaw = firstNonEmpty([
+    page.str('page_url'),
+    page.obj('page_pic')?.str('scheme') ?? '',
+  ]);
+  final pageUrl = unwrapSinaUrl(pageUrlRaw) ?? pageUrlRaw;
+  final resolvedTarget = normalizeMediaUrl(resolveWeiboLink(pageUrl) ?? pageUrl);
+  if (!isVideoLink(resolvedTarget)) return null;
+  return VideoInfo(
+    title: firstNonEmpty([page.str('page_title'), page.str('content1')]),
+    cover: _pagePicUrl(page),
+    url: resolvedTarget,
+    statusId: id,
+  );
+}
+
+/// 从「带 `media_info` / `urls` / `page_pic` 的视频块」解析一个视频。
+///
+/// `page_info` 与 `mix_media_info.items[].data` 用的是同一套字段，两条路径共用这里，
+/// 免得清晰度挑选、签名过期判定在两边写得不一样。
+VideoInfo? _videoFromPayload(
+  Map<String, dynamic> payload,
+  String id, {
+  String coverFallback = '',
+}) {
+  final mediaInfo = payload.obj('media_info');
+  final urls = payload.obj('urls');
+  final playbackEntries = _parsePlaybackEntries(mediaInfo?.arr('playback_list'));
+  final directUrl = _pickDirectVideoUrl(mediaInfo, urls, playbackEntries);
+  final fallbackPageUrl = firstNonEmpty([
+    mediaInfo?.str('h5_url') ?? '',
+    payload.str('page_url'),
+    payload.obj('page_pic')?.str('scheme') ?? '',
+    payload.str('object_id').isNotEmpty
+        ? 'https://video.weibo.com/show?fid=${payload.str('object_id')}'
+        : '',
+  ]);
+  final resolvedUrl = directUrl.isNotEmpty
+      ? directUrl
+      : normalizeMediaUrl(unwrapSinaUrl(fallbackPageUrl) ?? fallbackPageUrl);
+  final cover = firstNonEmpty([_pagePicUrl(payload), coverFallback]);
+  if (resolvedUrl.isEmpty && cover.isEmpty) return null;
+  final mediaSeconds = mediaInfo?.intOf('duration') ?? 0;
+  final seconds = mediaSeconds > 0 ? mediaSeconds : payload.intOf('duration');
+  return VideoInfo(
+    title: firstNonEmpty([
+      payload.str('page_title'),
+      payload.str('title'),
+      payload.str('content1'),
+    ]),
+    cover: cover,
+    url: resolvedUrl,
+    qualities: _videoQualities(mediaInfo, urls, playbackEntries),
+    statusId: id,
+    duration: Duration(seconds: seconds > 0 ? seconds : 0),
+  );
+}
+
+/// 访客态的 m.weibo.cn 会把多视频微博摊平成 `pics[]`：每一项还是图片结构，
+/// 只是 `type=video` 且 `videoSrc` 指向 mp4。这里把它升级成真正的视频条目，
+/// 封面与宽高直接复用同一份 [_picOf] 结果。
+VideoInfo? _inlineVideo(Map<String, dynamic> item, String id) {
+  final type = item.str('type').toLowerCase();
+  if (type != 'video' && item.str('object_type').toLowerCase() != 'video') {
+    return null;
+  }
+  final url = normalizeMediaUrl(
+    firstNonEmpty([
+      item.str('videoSrc'),
+      item.str('video'),
+      item.str('video_hd'),
+    ]),
+  );
+  if (url.isEmpty) return null;
+  final pic = _picOf(item);
+  final width = pic?.width ?? 0;
+  final height = pic?.height ?? 0;
+  final cover = pic == null ? '' : firstNonEmpty([pic.large, pic.thumb]);
+  return VideoInfo(
+    title: '',
+    cover: cover,
+    url: url,
+    statusId: id,
+    duration: Duration(seconds: item.intOf('duration')),
+    qualities: [
+      VideoQuality(
+        label: _qualityLabelOf(height),
+        url: url,
+        width: width,
+        height: height,
+      ),
+    ],
+  );
+}
+
+/// `mix_media_info.items[]`：登录态 / 桌面端下发的有序混排媒体。
+///
+/// 每项是 `{type: pic|video, data: <图片或视频字段>}`，个别形态把字段直接摊在 item 上，
+/// 所以 `data` 缺省时退回 item 自己。
+List<StatusMedia>? _mixMediaItems(Map<String, dynamic> o, String id) {
+  final items = o.obj('mix_media_info')?.arr('items');
+  if (items == null || items.isEmpty) return null;
+  final out = <StatusMedia>[];
+  for (final raw in items) {
+    final item = jObj(raw);
+    if (item == null) continue;
+    final data = item.obj('data') ?? item;
+    final type = firstNonEmpty([
+      item.str('type'),
+      data.str('type'),
+      data.str('object_type'),
+    ]).toLowerCase();
+    final looksVideo =
+        type == 'video' || (type != 'pic' && data.obj('media_info') != null);
+    if (looksVideo) {
+      final video = _videoFromPayload(data, id);
+      if (video != null) {
+        out.add(StatusMedia.video(video));
+        continue;
+      }
+    }
+    final pic = _picOf(data);
+    if (pic != null) out.add(StatusMedia.pic(pic));
+  }
+  return out.isEmpty ? null : out;
+}
+
+/// 把一条微博的媒体整理成有序列表。
+///
+/// 三种输入形态：
+/// 1. `mix_media_info.items[]` —— 真·混排（登录态 / 桌面端）；
+/// 2. `pics[]` 里 `type=video` 的条目 —— 访客态把多视频摊平成图片数组；
+/// 3. 老的 `pics[]` + `page_info` —— 单视频 / 多图，行为必须与以前一致。
+///
+/// 去重按封面文件名（[_picKey]）：同一条视频会在 `pics[]`、`page_info`、
+/// `mix_media_info` 里各出现一次，按完整 URL 比（尺寸目录 / 签名不同）会当成几条。
+List<StatusMedia> _buildMedia({
+  required Map<String, dynamic> o,
+  required String id,
+  required List<Pic> pics,
+  required VideoInfo? pageVideo,
+}) {
+  final out = <StatusMedia>[];
+  final seenCovers = <String>{};
+  final videoAtCover = <String, int>{};
+  final videoAtPath = <String, int>{};
+
+  void addPic(Pic pic) {
+    final key = _picKey(pic.large.isNotEmpty ? pic.large : pic.thumb);
+    if (key.isEmpty || !seenCovers.add(key)) return;
+    out.add(StatusMedia.pic(pic));
+  }
+
+  void addVideo(VideoInfo video) {
+    final coverKey = _picKey(video.cover);
+    final pathKey = video.url.isEmpty ? '' : _mediaPathKey(video.url);
+    // 同一条视频会在 `pics[]`、`page_info`、`mix_media_info` 里各出现一次：
+    // 合成一条，而不是丢掉后面那次 —— 后面那版往往带着标题与多清晰度。
+    final existingAt = (coverKey.isNotEmpty ? videoAtCover[coverKey] : null) ??
+        (pathKey.isNotEmpty ? videoAtPath[pathKey] : null);
+    if (existingAt != null && existingAt < out.length) {
+      out[existingAt] = StatusMedia.video(
+        _mergeVideo(out[existingAt].video!, video),
+      );
+      return;
+    }
+    if (coverKey.isNotEmpty && seenCovers.contains(coverKey)) return;
+    final at = out.length;
+    out.add(StatusMedia.video(video));
+    if (coverKey.isNotEmpty) {
+      seenCovers.add(coverKey);
+      videoAtCover[coverKey] = at;
+    }
+    if (pathKey.isNotEmpty) videoAtPath[pathKey] = at;
+  }
+
+  final mixed = _mixMediaItems(o, id);
+  if (mixed != null) {
+    for (final item in mixed) {
+      if (item.video != null) {
+        addVideo(item.video!);
+      } else if (item.pic != null) {
+        addPic(item.pic!);
+      }
+    }
+  } else {
+    for (final raw in o.arr('pics') ?? const <dynamic>[]) {
+      final item = jObj(raw);
+      if (item == null || _isPlaceholderPic(item)) continue;
+      final inline = _inlineVideo(item, id);
+      if (inline != null) {
+        addVideo(inline);
+        continue;
+      }
+      final pic = _picOf(item);
+      if (pic != null) addPic(pic);
+    }
+  }
+
+  // 兜底：`pics[]` 覆盖不到的图（桌面端 `pic_ids` + `pic_infos` 形态、去重后的遗漏）。
+  for (final pic in pics) {
+    addPic(pic);
+  }
+  if (pageVideo != null) addVideo(pageVideo);
+
+  var index = 0;
+  return [
+    for (final item in out)
+      item.video != null
+          ? StatusMedia.video(item.video!.withIndex(index++))
+          : item,
+  ];
+}
+
+/// 同一条视频被不同字段各描述一次时，合成更完整的那一版：
+/// 标题、清晰度列表取有的那一侧，地址与清晰度对不上时以清晰度为准。
+VideoInfo _mergeVideo(VideoInfo base, VideoInfo extra) {
+  final qualities = extra.qualities.length > base.qualities.length
+      ? extra.qualities
+      : base.qualities;
+  var url = firstNonEmpty([base.url, extra.url]);
+  if (url.isNotEmpty &&
+      qualities.isNotEmpty &&
+      !qualities.any((quality) => quality.url == url)) {
+    url = qualities.first.url;
+  }
+  return VideoInfo(
+    title: firstNonEmpty([base.title, extra.title]),
+    cover: firstNonEmpty([base.cover, extra.cover]),
+    url: url,
+    qualities: qualities,
+    statusId: firstNonEmpty([base.statusId, extra.statusId]),
+    duration: base.duration > Duration.zero ? base.duration : extra.duration,
+    index: base.index,
+  );
+}
+
+/// 缓存里的有序媒体：`hobo_media` 由 [Status.toJson] 写入，带清晰度与视频序号。
+List<StatusMedia>? _mediaFromCache(Map<String, dynamic> o) {
+  final arr = o.arr('hobo_media');
+  if (arr == null) return null;
+  final out = <StatusMedia>[];
+  for (final raw in arr) {
+    final item = jObj(raw);
+    if (item == null) continue;
+    if (item.str('type') == 'video') {
+      final url = normalizeMediaUrl(item.str('url'));
+      final cover = normalizeMediaUrl(item.str('cover'));
+      if (url.isEmpty && cover.isEmpty) continue;
+      out.add(
+        StatusMedia.video(
+          VideoInfo(
+            title: item.str('title'),
+            cover: cover,
+            url: url,
+            statusId: firstNonEmpty([item.str('status_id'), o.str('id')]),
+            duration: Duration(seconds: item.intOf('duration')),
+            index: item.intOf('index'),
+            qualities: [
+              for (final rawQuality in item.arr('qualities') ?? const <dynamic>[])
+                if (jObj(rawQuality) != null)
+                  VideoQuality(
+                    label: jObj(rawQuality)!.str('label'),
+                    url: normalizeMediaUrl(jObj(rawQuality)!.str('url')),
+                    width: jObj(rawQuality)!.intOf('width'),
+                    height: jObj(rawQuality)!.intOf('height'),
+                    size: jObj(rawQuality)!.intOf('size'),
+                  ),
+            ],
+          ),
+        ),
+      );
+      continue;
+    }
+    final thumb = normalizeMediaUrl(item.str('thumb'));
+    final large = normalizeMediaUrl(item.str('large'));
+    if (thumb.isEmpty && large.isEmpty) continue;
+    out.add(
+      StatusMedia.pic(
+        Pic(
+          thumb: firstNonEmpty([thumb, large]),
+          large: firstNonEmpty([large, thumb]),
+          width: item.intOf('width'),
+          height: item.intOf('height'),
+          live: item.str('live'),
+          heroTag: item.str('hero'),
+        ),
+      ),
+    );
+  }
+  return out.isEmpty ? null : out;
+}
+
+Map<String, dynamic> _mediaToJson(StatusMedia item) {
+  final video = item.video;
+  if (video != null) {
+    return {
+      'type': 'video',
+      'title': video.title,
+      'cover': video.cover,
+      'url': video.url,
+      'status_id': video.statusId,
+      'duration': video.duration.inSeconds,
+      'index': video.index,
+      'qualities': [
+        for (final quality in video.qualities)
+          {
+            'label': quality.label,
+            'url': quality.url,
+            'width': quality.width,
+            'height': quality.height,
+            'size': quality.size,
+          },
+      ],
+    };
+  }
+  final pic = item.pic;
+  if (pic == null) return const {'type': 'pic'};
+  return {
+    'type': 'pic',
+    'thumb': pic.thumb,
+    'large': pic.large,
+    'width': pic.width,
+    'height': pic.height,
+    if (pic.live.isNotEmpty) 'live': pic.live,
+    if (pic.heroTag.isNotEmpty) 'hero': pic.heroTag,
+  };
 }
 
 /// `page_info.page_pic` 在 m.weibo.cn 是对象（`{"url": "..."}`），

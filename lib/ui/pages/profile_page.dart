@@ -645,7 +645,7 @@ class _ProfilePageState extends State<ProfilePage>
         onImage: (pics, index) => openImages(context, pics: pics, index: index),
         onLongPressImage: (pics, index) =>
             showImageActions(context, pics: pics, index: index),
-        onVideo: (video) => openVideo(context, video),
+        onVideo: (videos, index) => openVideos(context, videos, index: index),
         onLink: (url) => handleLink(context, url),
         onLike: () => toggleStatusLike(context, controller, status),
         onRepost: () => repostStatus(context, controller, status),

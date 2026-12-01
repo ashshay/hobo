@@ -139,6 +139,9 @@ List<VideoPlaybackAttempt> buildVideoPlaybackAttempts(
 /// 视频播放。微博 CDN 只认带 Referer 的请求，所以给播放器带上请求头；
 /// 如果拿到的不是直链（视频页 / 第三方站点），退回内置浏览器。
 ///
+/// [videos] 是整条微博的视频序列：多视频微博（`mix_media_info` / 多视频）点任意一格
+/// 进来都在这里，可以按序号切、播完自动接下一段。
+///
 /// 两条硬规矩（都是实测踩出来的）：
 ///
 /// 1. 横屏视频要能全屏：进全屏时把系统方向锁到横屏、隐藏状态栏与导航条，
@@ -149,9 +152,10 @@ List<VideoPlaybackAttempt> buildVideoPlaybackAttempts(
 ///    于是「拖进度条」变成「把整页往右拖」。声明了横向拖动之后，
 ///    进度条在命中测试里更深、先进竞技场，拖动归它、页面不动。
 class VideoPage extends StatefulWidget {
-  const VideoPage({super.key, required this.video});
+  const VideoPage({super.key, required this.videos, this.initialIndex = 0});
 
-  final VideoInfo video;
+  final List<VideoInfo> videos;
+  final int initialIndex;
 
   @override
   State<VideoPage> createState() => _VideoPageState();
@@ -161,7 +165,16 @@ class _VideoPageState extends State<VideoPage> {
   VideoPlayerController? _controller;
   bool _loading = true;
   String? _error;
-  late VideoInfo _video = widget.video;
+
+  /// 整条微博的视频序列与当前第几个。空列表兜一条空视频，后面的错误分支照旧提示。
+  late final List<VideoInfo> _videos = widget.videos.isEmpty
+      ? const [VideoInfo(title: '', cover: '', url: '')]
+      : List<VideoInfo>.from(widget.videos);
+  late int _index = widget.initialIndex.clamp(0, _videos.length - 1);
+  VideoInfo get _video => _videos[_index];
+
+  /// 播完自动接下一段时防止重入。
+  bool _advancing = false;
   late VideoQuality? _quality = _video.current;
   late VideoSpeed _speed = VideoSpeed.normal;
 
@@ -224,12 +237,49 @@ class _VideoPageState extends State<VideoPage> {
     if (statusId.isEmpty) return null;
     try {
       final status = await context.read<Repo>().detail(statusId, force: true);
-      final fresh = status?.video ?? status?.retweeted?.video;
+      final fresh =
+          status?.videoAt(_video.index) ??
+          status?.retweeted?.videoAt(_video.index) ??
+          status?.video ??
+          status?.retweeted?.video;
       if (fresh == null || fresh.url.isEmpty) return null;
       return fresh;
     } on Object {
       return null;
     }
+  }
+
+  /// 切到本条的另一个视频：先停旧控制器，再按新地址走一次 [_init]。
+  ///
+  /// 全屏中切条不退出全屏，方向锁与系统栏保持不动，看起来像播放列表翻页。
+  Future<void> _switchTo(int index) async {
+    if (index < 0 || index >= _videos.length || index == _index) {
+      _advancing = false;
+      return;
+    }
+    final previous = _controller;
+    _hideTimer?.cancel();
+    setState(() {
+      _controller = null;
+      _index = index;
+      _quality = _video.current;
+      _error = null;
+      _loading = true;
+      _boostRate = null;
+    });
+    await previous?.dispose();
+    if (!mounted) return;
+    await _init();
+    if (mounted) setState(() => _advancing = false);
+  }
+
+  /// 当前这段播完了：还有下一段就自动接上（整条微博连着看完）。
+  void _onControllerTick() {
+    final controller = _controller;
+    if (controller == null || !controller.value.isCompleted) return;
+    if (_advancing || _index + 1 >= _videos.length) return;
+    _advancing = true;
+    unawaited(_switchTo(_index + 1));
   }
 
   Future<bool> _init({
@@ -249,7 +299,7 @@ class _VideoPageState extends State<VideoPage> {
         if (!mounted) return false;
         if (fresh != null) {
           setState(() {
-            _video = fresh;
+            _videos[_index] = fresh;
             _quality = fresh.current;
           });
           return _init(startAt: startAt, play: play, allowRefresh: false);
@@ -292,6 +342,8 @@ class _VideoPageState extends State<VideoPage> {
         await previous?.dispose();
         // 换清晰度会新建控制器，倍速得重新设一遍。
         await controller.setPlaybackSpeed(_speed.rate);
+        // 播完自动接下一段：多视频微博从第一段一路看完，不必回卡片点第二次。
+        controller.addListener(_onControllerTick);
         if (startAt != null && startAt > Duration.zero) {
           await controller.seekTo(startAt);
         }
@@ -311,7 +363,7 @@ class _VideoPageState extends State<VideoPage> {
       if (!mounted) return false;
       if (fresh != null && fresh.url.isNotEmpty) {
         setState(() {
-          _video = fresh;
+          _videos[_index] = fresh;
           _quality = fresh.current;
         });
         return _init(startAt: startAt, play: play, allowRefresh: false);
@@ -452,6 +504,35 @@ class _VideoPageState extends State<VideoPage> {
     if (!ok && mounted) setState(() => _quality = previous);
   }
 
+  /// 播放列表：把这条微博的几段视频按序号列出来，直接跳到某一段。
+  Future<void> _pickVideo() async {
+    if (_videos.length < 2) return;
+    final picked = await showHoboChoices<int>(
+      context,
+      title: '这条微博共 ${_videos.length} 个视频',
+      choices: [
+        for (var i = 0; i < _videos.length; i++)
+          HoboChoice(
+            value: i,
+            label: _videos[i].title.isEmpty ? '视频 ${i + 1}' : _videos[i].title,
+            subtitle: [
+              '第 ${i + 1} 个',
+              if (_videos[i].durationLabel.isNotEmpty) _videos[i].durationLabel,
+            ].join(' · '),
+            selected: i == _index,
+          ),
+      ],
+    );
+    if (picked == null || !mounted) return;
+    await _switchTo(picked);
+  }
+
+  bool get _hasPrevious => _index > 0;
+
+  bool get _hasNext => _index + 1 < _videos.length;
+
+  void _step(int delta) => unawaited(_switchTo(_index + delta));
+
   Future<void> _pickSpeed() async {
     final picked = await showHoboChoices<VideoSpeed>(
       context,
@@ -566,6 +647,9 @@ class _VideoPageState extends State<VideoPage> {
                         onToggleFullscreen: () =>
                             unawaited(_setFullscreen(!_fullscreen)),
                         onScrubChanged: _onScrubChanged,
+                        playlist: _videos.length > 1,
+                        onPrevious: _hasPrevious ? () => _step(-1) : null,
+                        onNext: _hasNext ? () => _step(1) : null,
                       ),
                     ),
                   ),
@@ -622,18 +706,60 @@ class _VideoPageState extends State<VideoPage> {
             ),
           ),
           Expanded(
-            child: Text(
-              _saving
-                  ? '正在下载 ${(_saveProgress * 100).round()}%'
-                  : (_video.title.isEmpty ? '视频' : _video.title),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: AppTextStyle.footnote.of(context).copyWith(
-                fontSize: 14,
-                color: const Color(0xFFFFFFFF),
-              ),
+            child: Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    _saving
+                        ? '正在下载 ${(_saveProgress * 100).round()}%'
+                        : (_video.title.isEmpty ? '视频' : _video.title),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTextStyle.footnote.of(context).copyWith(
+                      fontSize: 14,
+                      color: const Color(0xFFFFFFFF),
+                    ),
+                  ),
+                ),
+                // 多视频微博：标题后面挂一个「第几个 / 共几个」，点了就是播放列表。
+                if (_videos.length > 1) ...[
+                  const SizedBox(width: 6),
+                  GestureDetector(
+                    onTap: _pickVideo,
+                    behavior: HitTestBehavior.opaque,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: const ShapeDecoration(
+                        color: Color(0x33FFFFFF),
+                        shape: AppShape.full,
+                      ),
+                      child: Text(
+                        '${_index + 1}/${_videos.length}',
+                        style: AppTextStyle.caption1.of(context).copyWith(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFFFFFFFF),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
+          if (_videos.length > 1)
+            IconButton(
+              onPressed: _pickVideo,
+              tooltip: '本微博的视频列表',
+              icon: const GlyphIcon(
+                HoboGlyphs.list,
+                size: 20,
+                color: Color(0xFFFFFFFF),
+              ),
+            ),
           if (_video.qualities.length > 1)
             TextButton(
               onPressed: _pickQuality,
@@ -816,6 +942,9 @@ class _Controls extends StatefulWidget {
     required this.onToggleFullscreen,
     required this.fullscreen,
     required this.onScrubChanged,
+    this.playlist = false,
+    this.onPrevious,
+    this.onNext,
   });
 
   final VideoPlayerController controller;
@@ -826,6 +955,11 @@ class _Controls extends StatefulWidget {
   final VoidCallback onToggleFullscreen;
   final bool fullscreen;
   final ValueChanged<bool> onScrubChanged;
+
+  /// 这条微博有多个视频：显示上一个 / 下一个，到头的那一侧置灰。
+  final bool playlist;
+  final VoidCallback? onPrevious;
+  final VoidCallback? onNext;
 
   @override
   State<_Controls> createState() => _ControlsState();
@@ -920,6 +1054,19 @@ class _ControlsState extends State<_Controls> {
                     ),
                   ),
                   const Spacer(),
+                  if (widget.playlist) ...[
+                    _playlistButton(
+                      Glyphs.chevronBack,
+                      '上一个视频',
+                      widget.onPrevious,
+                    ),
+                    _playlistButton(
+                      Glyphs.chevronForward,
+                      '下一个视频',
+                      widget.onNext,
+                    ),
+                    const SizedBox(width: 4),
+                  ],
                   _buildSpeedPill(),
                   const SizedBox(width: 6),
                   _iconButton(
@@ -979,6 +1126,33 @@ class _ControlsState extends State<_Controls> {
           height: 40,
           child: Center(
             child: GlyphIcon(glyph, size: 22, color: const Color(0xFFFFFFFF)),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 上一个 / 下一个：到头的那一侧置灰但仍然占位，避免按钮位置左右跳。
+  Widget _playlistButton(Glyph glyph, String label, VoidCallback? onTap) {
+    return Semantics(
+      button: true,
+      enabled: onTap != null,
+      label: label,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: SizedBox(
+          width: 32,
+          height: 40,
+          child: Center(
+            child: Opacity(
+              opacity: onTap == null ? 0.3 : 1,
+              child: GlyphIcon(
+                glyph,
+                size: 20,
+                color: const Color(0xFFFFFFFF),
+              ),
+            ),
           ),
         ),
       ),

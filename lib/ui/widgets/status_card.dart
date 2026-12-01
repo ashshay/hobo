@@ -77,7 +77,8 @@ class StatusCard extends StatelessWidget {
 
   /// 长按缩略图：看原图 / 存到相册 / 复制链接。
   final void Function(List<Pic> pics, int index)? onLongPressImage;
-  final ValueChanged<VideoInfo>? onVideo;
+  /// 点缩略图打开播放器：第一个参数是这条微博的全部视频，第二个是当前序号。
+  final void Function(List<VideoInfo> videos, int index)? onVideo;
   final VoidCallback? onLongPress;
   final ValueChanged<String>? onLink;
   final VoidCallback? onLike;
@@ -141,20 +142,14 @@ class StatusCard extends StatelessWidget {
             const SizedBox(height: 8),
             _VisibilityTag(label: status.visibility!.label),
           ],
-          if (status.pics.isNotEmpty) ...[
+          if (status.media.isNotEmpty) ...[
             const SizedBox(height: 10),
-            PicGrid(
-              pics: status.pics,
+            StatusMediaView(
+              media: status.media,
               heroScope: status.id.isNotEmpty ? 's:${status.id}' : null,
-              onOpen: onImage,
-              onLongPress: onLongPressImage,
-            ),
-          ],
-          if (status.video != null) ...[
-            const SizedBox(height: 10),
-            _VideoBlock(
-              video: status.video!,
-              onTap: () => onVideo?.call(status.video!),
+              onImage: onImage,
+              onLongPressImage: onLongPressImage,
+              onVideo: onVideo,
             ),
           ],
           if (status.bigPic != null) ...[
@@ -182,6 +177,7 @@ class StatusCard extends StatelessWidget {
               onUser: onUser,
               onImage: onImage,
               onLongPressImage: onLongPressImage,
+              onVideo: onVideo,
               onLink: onLink,
               onEditHistory: onQuotedEditHistory == null
                   ? null
@@ -657,6 +653,249 @@ class _PicTile extends StatelessWidget {
   }
 }
 
+/// 卡片上的媒体区：按接口顺序铺图片与视频。
+///
+/// 一条微博可能是纯图、纯视频，也可能是「图 + 视频 + 图」的混排 ——
+/// 相邻的同类媒体合成一块（多张图走九宫格，多个视频走视频墙），
+/// 顺序与微博客户端一致。多视频微博在这里就能看到一共几个。
+class StatusMediaView extends StatelessWidget {
+  const StatusMediaView({
+    super.key,
+    required this.media,
+    this.heroScope,
+    this.onImage,
+    this.onLongPressImage,
+    this.onVideo,
+  });
+
+  final List<StatusMedia> media;
+
+  /// Hero 作用域前缀；为空时本块不参与展开动画（避免同屏重图撞 tag）。
+  final String? heroScope;
+  final void Function(List<Pic> pics, int index)? onImage;
+  final void Function(List<Pic> pics, int index)? onLongPressImage;
+
+  /// 打开播放器：带上这条微博的全部视频与当前是第几个。
+  final void Function(List<VideoInfo> videos, int index)? onVideo;
+
+  @override
+  Widget build(BuildContext context) {
+    if (media.isEmpty) return const SizedBox.shrink();
+    final videos = [
+      for (final item in media)
+        if (item.video != null) item.video!,
+    ];
+    final hero = heroScope != null && heroScope!.isNotEmpty;
+
+    // 相邻同类合成一段：九宫格不能把视频插在中间，视频墙也不该被单张图劈开。
+    final runs = <_MediaRun>[];
+    for (final item in media) {
+      if (runs.isNotEmpty && runs.last.isVideo == item.isVideo) {
+        runs.last.add(item);
+      } else {
+        runs.add(_MediaRun(isVideo: item.isVideo, first: item));
+      }
+    }
+
+    final blocks = <Widget>[];
+    var videoCursor = 0;
+    for (var run = 0; run < runs.length; run++) {
+      final current = runs[run];
+      if (current.isVideo) {
+        final runVideos = [for (final item in current.items) item.video!];
+        final start = videoCursor;
+        videoCursor += runVideos.length;
+        blocks.add(
+          runVideos.length == 1
+              ? _VideoBlock(
+                  video: runVideos.single,
+                  onTap: () => onVideo?.call(videos, start),
+                )
+              : _VideoGrid(
+                  videos: runVideos,
+                  startIndex: start,
+                  total: videos.length,
+                  onTap: (index) => onVideo?.call(videos, start + index),
+                ),
+        );
+      } else {
+        blocks.add(
+          PicGrid(
+            pics: [for (final item in current.items) item.pic!],
+            // 只有一段图时沿用卡片作用域（和以前的多图微博完全一致）；
+            // 混排时每段各加一个后缀，Hero tag 不会互相覆盖。
+            heroScope: runs.length == 1 ? heroScope : '${heroScope ?? 'm'}#r$run',
+            hero: hero,
+            onOpen: onImage,
+            onLongPress: onLongPressImage,
+          ),
+        );
+      }
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (var i = 0; i < blocks.length; i++) ...[
+          if (i > 0) const SizedBox(height: 4),
+          blocks[i],
+        ],
+      ],
+    );
+  }
+}
+
+class _MediaRun {
+  _MediaRun({required this.isVideo, required StatusMedia first}) {
+    items.add(first);
+  }
+
+  final bool isVideo;
+  final List<StatusMedia> items = [];
+
+  void add(StatusMedia item) => items.add(item);
+}
+
+/// 视频墙：2 个两列、3 个以上三列。每格封面 + 播放角标 + 「第几个/共几个」，
+/// 右下角补上时长 —— 多视频微博一眼能看出这条里有几段，点哪段都能进播放页。
+class _VideoGrid extends StatelessWidget {
+  const _VideoGrid({
+    required this.videos,
+    required this.startIndex,
+    required this.total,
+    required this.onTap,
+  });
+
+  final List<VideoInfo> videos;
+
+  /// 本段第一个视频在整条微博视频序列里的位置。
+  final int startIndex;
+  final int total;
+  final void Function(int index) onTap;
+
+  int get _columns => videos.length == 2 ? 2 : 3;
+
+  @override
+  Widget build(BuildContext context) {
+    final columns = _columns;
+    final rows = <Widget>[];
+    for (var row = 0; row * columns < videos.length; row++) {
+      final slice = videos.skip(row * columns).take(columns).toList();
+      rows.add(
+        Padding(
+          padding: EdgeInsets.only(top: row == 0 ? 0 : 4),
+          child: Row(
+            children: [
+              for (var col = 0; col < columns; col++) ...[
+                if (col > 0) const SizedBox(width: 4),
+                Expanded(
+                  child: col < slice.length
+                      ? _VideoTile(
+                          key: ValueKey(
+                            'video-tile-${startIndex + row * columns + col + 1}',
+                          ),
+                          video: slice[col],
+                          position: startIndex + row * columns + col + 1,
+                          total: total,
+                          onTap: () => onTap(row * columns + col),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: rows);
+  }
+}
+
+class _VideoTile extends StatelessWidget {
+  const _VideoTile({
+    super.key,
+    required this.video,
+    required this.position,
+    required this.total,
+    required this.onTap,
+  });
+
+  final VideoInfo video;
+  final int position;
+  final int total;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final duration = video.durationLabel;
+    return Semantics(
+      button: true,
+      label: total > 1 ? '第 $position 个视频，共 $total 个' : '播放视频',
+      child: GestureDetector(
+        onTap: onTap,
+        child: PressScale(
+          scale: hoboMediaPressScale,
+          child: ClipRSuperellipse(
+            borderRadius: BorderRadius.circular(AppCorner.md),
+            child: AspectRatio(
+              aspectRatio: 16 / 9,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  RemoteImage(
+                    url: video.cover,
+                    fit: BoxFit.cover,
+                    placeholderColor: const Color(0xFF1A1A1A),
+                  ),
+                  const Center(child: _PlayBadge(size: 34)),
+                  if (total > 1)
+                    Positioned(
+                      left: 6,
+                      top: 6,
+                      child: _MediaCounter(label: '$position/$total'),
+                    ),
+                  if (duration.isNotEmpty)
+                    Positioned(
+                      right: 6,
+                      bottom: 6,
+                      child: _MediaCounter(label: duration),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 视频封面上的小角标（序号 / 时长）：黑底白字，压在封面四个角上。
+class _MediaCounter extends StatelessWidget {
+  const _MediaCounter({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+      decoration: const ShapeDecoration(
+        color: Color(0x99000000),
+        shape: AppShape.full,
+      ),
+      child: Text(
+        label,
+        style: AppTextStyle.caption2.of(context).copyWith(
+          fontSize: 9.5,
+          fontWeight: FontWeight.w600,
+          color: const Color(0xFFFFFFFF),
+        ),
+      ),
+    );
+  }
+}
+
 class _VideoBlock extends StatelessWidget {
   const _VideoBlock({required this.video, required this.onTap});
 
@@ -710,21 +949,27 @@ class _VideoBlock extends StatelessWidget {
 }
 
 class _PlayBadge extends StatelessWidget {
-  const _PlayBadge();
+  const _PlayBadge({this.size = 46});
+
+  final double size;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 46,
-      height: 46,
+      width: size,
+      height: size,
       alignment: Alignment.center,
       decoration: const ShapeDecoration(
         color: Color(0x73000000),
         shape: AppShape.full,
       ),
-      child: const Padding(
-        padding: EdgeInsets.only(left: 3),
-        child: GlyphIcon(HoboGlyphs.play, size: 22, color: Color(0xFFFFFFFF)),
+      child: Padding(
+        padding: const EdgeInsets.only(left: 3),
+        child: GlyphIcon(
+          HoboGlyphs.play,
+          size: size * 0.48,
+          color: const Color(0xFFFFFFFF),
+        ),
       ),
     );
   }
@@ -790,6 +1035,7 @@ class RetweetBlock extends StatelessWidget {
     this.onUser,
     this.onImage,
     this.onLongPressImage,
+    this.onVideo,
     this.onLink,
     this.onEditHistory,
   });
@@ -802,6 +1048,7 @@ class RetweetBlock extends StatelessWidget {
   final ValueChanged<User>? onUser;
   final void Function(List<Pic> pics, int index)? onImage;
   final void Function(List<Pic> pics, int index)? onLongPressImage;
+  final void Function(List<VideoInfo> videos, int index)? onVideo;
   final ValueChanged<String>? onLink;
   final VoidCallback? onEditHistory;
 
@@ -872,14 +1119,14 @@ class RetweetBlock extends StatelessWidget {
                       onLink?.call(url);
                     },
             ),
-            if (status.pics.isNotEmpty) ...[
+            if (status.media.isNotEmpty) ...[
               const SizedBox(height: 6),
-              PicGrid(
-                pics: status.pics,
+              StatusMediaView(
+                media: status.media,
                 heroScope: heroScope ?? (status.id.isNotEmpty ? 'rt:${status.id}' : null),
-                onOpen: onImage,
-                onLongPress: onLongPressImage,
-                hero: heroScope != null || status.id.isNotEmpty,
+                onImage: onImage,
+                onLongPressImage: onLongPressImage,
+                onVideo: onVideo,
               ),
             ],
           ],

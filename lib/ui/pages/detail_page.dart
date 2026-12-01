@@ -306,7 +306,7 @@ class _DetailPageState extends State<DetailPage> {
           onImage: (pics, index) => openImages(context, pics: pics, index: index),
           onLongPressImage: (pics, index) =>
               showImageActions(context, pics: pics, index: index),
-          onVideo: (video) => openVideo(context, video),
+          onVideo: (videos, index) => openVideos(context, videos, index: index),
           // 长按正文直接进复制面板；卡片「更多」里也是同一个入口。
           onLongPress: () =>
               showHoboCopyDialog(context, statusCopyText(status)),

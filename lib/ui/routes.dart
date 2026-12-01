@@ -38,6 +38,7 @@ import 'pages/web_page.dart';
 import 'widgets/common.dart';
 import 'widgets/copy_dialog.dart';
 import 'widgets/image_actions.dart';
+import 'widgets/video_actions.dart';
 
 void openStatus(BuildContext context, Status status) {
   openStatusById(context, status.id, status.mid, status: status);
@@ -82,8 +83,28 @@ void openImages(
 }
 
 void openVideo(BuildContext context, VideoInfo video) {
-  if (video.url.isEmpty) return;
-  pushPage(context, VideoPage(video: video));
+  openVideos(context, [video]);
+}
+
+/// 打开播放页并带上整条微博的视频序列：多视频微博从这里左右切、
+/// 播完自动接下一段，而不是只能看第一个。
+void openVideos(
+  BuildContext context,
+  List<VideoInfo> videos, {
+  int index = 0,
+}) {
+  if (videos.isEmpty) return;
+  final picked = videos[index.clamp(0, videos.length - 1)];
+  final playable = [
+    for (final video in videos)
+      if (video.url.isNotEmpty) video,
+  ];
+  if (playable.isEmpty) return;
+  final start = playable.indexOf(picked);
+  pushPage(
+    context,
+    VideoPage(videos: playable, initialIndex: start < 0 ? 0 : start),
+  );
 }
 
 void openSearch(BuildContext context, {String query = ''}) {
@@ -400,6 +421,30 @@ Future<void> showStatusActions(BuildContext context, Status status) async {
         '保存原博图片',
         () => unawaited(
           saveAllImagesToGallery(context, status.retweeted!.pics),
+        ),
+      ),
+    if (status.videos.length > 1)
+      (
+        '一键保存全部视频（${status.videos.length} 个）',
+        () => unawaited(saveAllVideosToGallery(context, status.videos)),
+      )
+    else if (status.videos.length == 1)
+      (
+        '保存视频',
+        () => unawaited(saveAllVideosToGallery(context, status.videos)),
+      )
+    else if ((status.retweeted?.videos.length ?? 0) > 1)
+      (
+        '一键保存原博全部视频（${status.retweeted!.videos.length} 个）',
+        () => unawaited(
+          saveAllVideosToGallery(context, status.retweeted!.videos),
+        ),
+      )
+    else if (status.retweeted?.videos.length == 1)
+      (
+        '保存原博视频',
+        () => unawaited(
+          saveAllVideosToGallery(context, status.retweeted!.videos),
         ),
       ),
     if (status.isEdited)
