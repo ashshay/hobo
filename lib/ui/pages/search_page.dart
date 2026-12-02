@@ -173,6 +173,14 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
   void _submit(String text) {
     final query = text.trim();
     if (query.isEmpty) return;
+    // 发现页是底栏的一级页面，自己没有路由可退：点热搜就另起一页搜索，
+    // 返回时才回得到发现页，而不是把整个 App 退掉。
+    if (!widget.showBack) {
+      _focus.unfocus();
+      context.read<Settings>().pushSearchHistory(query);
+      openSearch(context, query: query);
+      return;
+    }
     _debounce?.cancel();
     _suggestSeq++;
     _updatingInput = true;

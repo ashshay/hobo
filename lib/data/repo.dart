@@ -14,6 +14,7 @@ import 'api.dart';
 import 'composer_models.dart';
 import 'cookie_vault.dart';
 import 'emotions.dart';
+import 'favorites_paging.dart';
 import 'follow_tags.dart';
 import 'followed_search.dart';
 import 'json.dart';
@@ -59,9 +60,6 @@ const _favoriteReferer = 'https://weibo.com/fav';
 /// m.weibo.cn「我的收藏」容器：网页版 / 官方客户端里真正收藏过的微博。
 /// 收藏列表：`containerid=230267` 实测只回「这里还没有内容」，现在走 weibo.com 的 ajax。
 const _favoriteListUrl = 'https://weibo.com/ajax/favorites/all_fav';
-
-/// 收藏夹一页固定 20 条，拿满就说明后面还有。
-const _favoritePageSize = 20;
 
 /// 超话签到接口：实测在网页登录态（无需 gsid）下可稳定完成签到并实时更新服务端状态。
 const _superTopicCheckInUrl = 'https://weibo.com/p/aj/general/button';
@@ -2088,33 +2086,59 @@ class Repo extends ChangeNotifier {
   bool _shouldSyncFavorites() =>
       (session?.loggedIn ?? false) && settings.favoriteSync;
 
+  /// 上一页收藏的 id。收藏夹按时间倒序，服务端深页翻不动时会把同一页原样再回
+  /// 一遍；调用方不一定有办法把「已经上过屏的 id」传进来（信息流栏目里就没有），
+  /// 所以在 Repo 里也留一份，至少能认出「这一页和上一页一模一样」。
+  Set<String> _prevFavoriteIds = const {};
+
   /// 微博收藏夹（在线收藏）。和 [favorites] 那份本机星标不是一回事：这里拿的是
   /// 网页版 / 官方客户端里真正收藏过的微博。
   ///
   /// 走 `weibo.com/ajax/favorites/all_fav`：m.weibo.cn 的 `containerid=230267` 实测只回
   /// 「这里还没有内容」，它已经不是收藏夹了。分页按 `page` 走，一页 20 条。
   ///
+  /// 「还有没有下一页」交给 [parseFavoritePage]：按服务端**原始条目数**判断，
+  /// 不再用解析成功的条数——一页里混进一条被删 / 仅粉丝可见的收藏就会让游标提前
+  /// 判死，比它更旧的收藏一律拉不到。
+  ///
   /// 拉回来的条目顺手镜像进本机表，这样卡片上的星标和「取消收藏」对得上；
   /// 这里**不要**动 [favoritesVersion]，否则收藏页会因为自己的刷新而无限重拉。
-  Future<FeedPage> onlineFavorites({String? cursor, bool force = false}) async {
+  ///
+  /// [force] 只是给调用方留的统一签名（收藏夹不进 `CacheStore`，每次都现拉）；
+  /// [known] 是调用方已经上过屏的 id，用来识别服务端把同一页又回了一遍。
+  Future<FavoritePage> onlineFavorites({
+    String? cursor,
+    bool force = false,
+    Set<String> known = const {},
+  }) async {
     if (session?.loggedIn != true) throw ApiException(_loginRequired);
     final page = int.tryParse(cursor ?? '') ?? 1;
+    if (page <= 1) _prevFavoriteIds = const {};
     final uid = await ownUid();
     final root = await Api.getDesktop(
       Api.url(_favoriteListUrl, {'uid': uid, 'page': '$page'}),
       _desktopCookie(),
       referer: _favoriteReferer,
     );
-    final arr = root.arr('data');
-    if (arr == null) throw ApiException(_favoriteError(root, '收藏没拉到'));
-    final items = <Status>[];
-    for (final entry in arr) {
-      final o = jObj(entry);
-      if (o == null) continue;
-      final status = Status.from(o.obj('mblog') ?? o);
-      if (status == null) continue;
-      items.add(status.copyWith(favorited: true));
+    // 一条都认不出来时不要装成「收藏夹是空的」：`ok:1` + 陌生键位也是有可能的，
+    // 那种情况必须报错，否则界面会写「已到收藏夹最早一条，共 0 条」。
+    final data = root.obj('data');
+    final hasEntries =
+        root.arr('data') != null ||
+        data?.arr('statuses') != null ||
+        data?.arr('list') != null ||
+        data?.arr('favorites') != null ||
+        root.arr('statuses') != null;
+    if (!hasEntries) {
+      throw ApiException(_favoriteError(root, '收藏没拉到'));
     }
+    final result = parseFavoritePage(
+      root,
+      page: page,
+      known: {...known, ..._prevFavoriteIds},
+    );
+    final items = result.items;
+    _prevFavoriteIds = {for (final status in items) status.id};
     if (items.isNotEmpty) {
       store.addFavorites(items);
       // 星标读的是这张内存表，镜像完顺手填上，卡片才不至于显示成「未收藏」。
@@ -2122,10 +2146,20 @@ class Repo extends ChangeNotifier {
         localFavoriteIds[status.id] = true;
       }
     }
-    return FeedPage(
-      items,
-      items.length >= _favoritePageSize ? '${page + 1}' : null,
-    );
+    return result;
+  }
+
+  /// 信息流「收藏」栏目：登录态直接读微博收藏夹，和顶栏收藏页读的是同一份。
+  ///
+  /// 早先这里是 `favorites()`——只有本机那份星标，于是两个都叫「收藏」的地方给出
+  /// 两套内容：顶栏是微博收藏夹（几百条、能翻到很早），栏目里只有用本 App 点过
+  /// 的那些。用户看起来就是「旧收藏同步不过来」。纯本地模式照旧只有本机。
+  Future<FeedPage> favoriteFeed({String? cursor, bool force = false}) async {
+    if (session?.loggedIn != true) {
+      return FeedPage(store.favorites(), null, hasMore: false);
+    }
+    final page = await onlineFavorites(cursor: cursor, force: force);
+    return FeedPage(page.items, page.nextCursor, hasMore: page.hasMore);
   }
 
   Future<bool> follow(

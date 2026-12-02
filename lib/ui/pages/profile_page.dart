@@ -454,14 +454,22 @@ class _ProfilePageState extends State<ProfilePage>
       return;
     }
     final pics = <Pic>[];
+    final mids = <String>[];
     var start = 0;
     for (var i = 0; i < photos.length; i++) {
       if (photos[i].isVideo) continue;
       if (i == index) start = pics.length;
       pics.add(photos[i].toPic().withHeroTag('album:${photos[i].pid}'));
+      mids.add(photos[i].mid);
     }
     if (pics.isEmpty) return;
-    openImages(context, pics: pics, index: start, sourceCornerRadius: 3);
+    openImages(
+      context,
+      pics: pics,
+      index: start,
+      sourceCornerRadius: 3,
+      statusIds: mids,
+    );
   }
 
   void _longPressPhoto(int index) {
@@ -656,7 +664,12 @@ class _ProfilePageState extends State<ProfilePage>
         onOpen: () => _openStatus(status),
         onOpenQuoted: _openStatus,
         onUser: _openUser,
-        onImage: (pics, index) => openImages(context, pics: pics, index: index),
+        onImage: (pics, index) => openImages(
+          context,
+          pics: pics,
+          index: index,
+          status: status,
+        ),
         onLongPressImage: (pics, index) =>
             showImageActions(context, pics: pics, index: index),
         onVideo: (videos, index) => openVideos(context, videos, index: index),

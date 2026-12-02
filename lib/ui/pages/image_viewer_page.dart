@@ -31,11 +31,23 @@ class ImageViewerRoute extends PageRoute<void> {
     required this.pics,
     this.initialIndex = 0,
     this.sourceCornerRadius = AppCorner.md,
+    this.status,
+    this.statusIds = const [],
+    this.onOpenStatus,
   });
 
   final List<Pic> pics;
   final int initialIndex;
   final double sourceCornerRadius;
+
+  /// 整组图同属一条微博时直接给正文，看图页底部会浮一个正文简略框。
+  final Status? status;
+
+  /// 每张图各自的微博 id（个人页相册：一屏图来自很多条微博），和 [pics] 等长。
+  final List<String> statusIds;
+
+  /// 点简略框：参数是当前第几张图，由调用方决定跳去哪条正文。
+  final void Function(int index)? onOpenStatus;
 
   @override
   bool get opaque => false;
@@ -69,6 +81,9 @@ class ImageViewerRoute extends PageRoute<void> {
       initialIndex: initialIndex,
       routeAnimation: animation,
       sourceCornerRadius: sourceCornerRadius,
+      status: status,
+      statusIds: statusIds,
+      onOpenStatus: onOpenStatus,
     );
   }
 
@@ -178,12 +193,24 @@ class ImageViewerPage extends StatefulWidget {
     this.routeAnimation,
     this.sourceCornerRadius = AppCorner.md,
     this.batchSaver,
+    this.status,
+    this.statusIds = const [],
+    this.onOpenStatus,
   });
 
   final List<Pic> pics;
   final int initialIndex;
   final Animation<double>? routeAnimation;
   final double sourceCornerRadius;
+
+  /// 整组图同属一条微博时直接给正文，底部浮正文简略框。
+  final Status? status;
+
+  /// 每张图各自的微博 id（个人页相册），和 [pics] 等长。
+  final List<String> statusIds;
+
+  /// 点简略框：参数是当前第几张图。
+  final void Function(int index)? onOpenStatus;
 
   /// 可选注入的批量保存器（测试用）；不传则走 [MediaSaver.saveAllPics]。
   final Future<BatchSaveResult> Function(
@@ -287,6 +314,10 @@ class _ImageViewerPageState extends State<ImageViewerPage>
 
   Pic get _currentPic => widget.pics[_index.clamp(0, widget.pics.length - 1)];
 
+  /// 正文简略框的文字，按微博 id 缓存：`plainText` 要过一遍 HTML，不能每帧算。
+  final Map<String, String> _captionTexts = {};
+  final Set<String> _captionLoading = {};
+
   double get _dragProgress =>
       (_dragOffset.dy.abs() / _maxDragExtent).clamp(0.0, 1.0);
 
@@ -301,6 +332,12 @@ class _ImageViewerPageState extends State<ImageViewerPage>
     _zoomController.addListener(_applyZoom);
     _dragResetController.addListener(_applyDragReset);
     _panFling.addListener(_applyPanFling);
+    final known = widget.status;
+    if (known != null) {
+      final text = _captionSummary(known);
+      if (text.isNotEmpty) _captionTexts[known.id] = text;
+    }
+    _ensureCaption(_index);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_prepareLiveFor(_index));
     });
@@ -320,6 +357,52 @@ class _ImageViewerPageState extends State<ImageViewerPage>
   void _onRouteStatus(AnimationStatus status) {
     if (status == AnimationStatus.completed) _maybeAutoReadable(_index);
   }
+
+  /// 当前这张图对应的微博 id：整组图同属一条时用 [ImageViewerPage.status]，
+  /// 个人页相册按位置取各自的。
+  String _statusIdAt(int index) {
+    if (index >= 0 && index < widget.statusIds.length) {
+      final id = widget.statusIds[index];
+      if (id.isNotEmpty) return id;
+    }
+    return widget.status?.id ?? '';
+  }
+
+  /// 相册里每张图来自不同微博，正文按当前这张现拉；拉不到就不显示简略框。
+  void _ensureCaption(int index) {
+    if (widget.status != null) return;
+    final id = _statusIdAt(index);
+    if (id.isEmpty ||
+        _captionTexts.containsKey(id) ||
+        _captionLoading.contains(id)) {
+      return;
+    }
+    _captionLoading.add(id);
+    unawaited(_loadCaption(id));
+  }
+
+  Future<void> _loadCaption(String id) async {
+    try {
+      final status = await context.read<Repo>().detail(id);
+      if (!mounted || status == null) return;
+      final text = _captionSummary(status);
+      if (text.isEmpty) return;
+      setState(() => _captionTexts[id] = text);
+    } on Object {
+      // 正文没拉到就只看图，不弹错。
+    } finally {
+      _captionLoading.remove(id);
+    }
+  }
+
+  static String _captionSummary(Status status) {
+    final text = status.plainText.trim();
+    return text.isEmpty ? '' : text.replaceAll(RegExp(r'\s+'), ' ');
+  }
+
+  String get _currentCaption => _captionTexts[_statusIdAt(_index)] ?? '';
+
+  void _openCaptionStatus() => widget.onOpenStatus?.call(_index);
 
   @override
   void dispose() {
@@ -1024,89 +1107,96 @@ class _ImageViewerPageState extends State<ImageViewerPage>
                   ),
                 ),
               ),
-              if (current.isLive)
-                Positioned(
-                  left: 14,
-                  bottom:
-                      MediaQuery.paddingOf(context).bottom +
-                      (widget.pics.length > 1 ? 34 : 16),
-                  child: IgnorePointer(
-                    ignoring: !showChrome || chromeRouteOpacity < 0.2,
-                    child: Opacity(
-                      opacity: chromeRouteOpacity,
-                      child: AnimatedOpacity(
-                        opacity: showChrome ? 1.0 : 0.0,
-                        duration: const Duration(milliseconds: 180),
-                        curve: Curves.easeOutCubic,
-                        child: _LiveControls(
-                          state: _liveState,
-                          playing: _livePlaying,
-                          muted: _liveMuted,
-                          onTogglePlay: _onLivePillTap,
-                          onToggleMute: _toggleLiveMute,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              if (widget.pics.length > 1)
-                Positioned(
-                  right: 14,
-                  bottom: MediaQuery.paddingOf(context).bottom + 34,
-                  child: IgnorePointer(
-                    ignoring: !showChrome || chromeRouteOpacity < 0.2,
-                    child: Opacity(
-                      opacity: chromeRouteOpacity,
-                      child: AnimatedOpacity(
-                        opacity: showChrome ? 1.0 : 0.0,
-                        duration: const Duration(milliseconds: 180),
-                        curve: Curves.easeOutCubic,
-                        child: _SaveAllPill(
-                          total: widget.pics.length,
-                          saving: _savingAll,
-                          current: _saveAllCurrent,
-                          savingTotal: _saveAllTotal,
-                          onTap: _saveAll,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              if (widget.pics.length > 1)
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: MediaQuery.paddingOf(context).bottom + 16,
-                  child: IgnorePointer(
-                    child: Opacity(
-                      opacity: chromeRouteOpacity,
-                      child: AnimatedOpacity(
-                        opacity: showChrome ? 1.0 : 0.0,
-                        duration: const Duration(milliseconds: 180),
-                        curve: Curves.easeOutCubic,
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            for (var i = 0; i < widget.pics.length; i++)
-                              AnimatedContainer(
-                                duration: const Duration(milliseconds: 220),
-                                curve: Curves.easeOutCubic,
-                                width: i == _index ? 16 : 6,
-                                height: 6,
-                                margin: const EdgeInsets.symmetric(horizontal: 3),
-                                decoration: ShapeDecoration(
-                                  color: i == _index
-                                      ? const Color(0xFFFFFFFF)
-                                      : const Color(0x66FFFFFF),
-                                  shape: AppShape.full,
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: MediaQuery.paddingOf(context).bottom + 12,
+                child: IgnorePointer(
+                  ignoring: !showChrome || chromeRouteOpacity < 0.2,
+                  child: Opacity(
+                    opacity: chromeRouteOpacity,
+                    child: AnimatedOpacity(
+                      opacity: showChrome ? 1.0 : 0.0,
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (current.isLive)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                              ),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: _LiveControls(
+                                  state: _liveState,
+                                  playing: _livePlaying,
+                                  muted: _liveMuted,
+                                  onTogglePlay: _onLivePillTap,
+                                  onToggleMute: _toggleLiveMute,
                                 ),
                               ),
-                          ],
-                        ),
+                            ),
+                          // 保存全部在简略框上方：框贴底、按钮浮在它头顶，
+                          // 手滑到框上想点正文时不会先点到按钮。
+                          if (widget.pics.length > 1)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+                              child: Align(
+                                alignment: Alignment.centerRight,
+                                child: _SaveAllPill(
+                                  total: widget.pics.length,
+                                  saving: _savingAll,
+                                  current: _saveAllCurrent,
+                                  savingTotal: _saveAllTotal,
+                                  onTap: _saveAll,
+                                ),
+                              ),
+                            ),
+                          if (_currentCaption.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                              child: _CaptionBox(
+                                text: _currentCaption,
+                                onTap: _openCaptionStatus,
+                              ),
+                            ),
+                          if (widget.pics.length > 1)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 12),
+                              child: IgnorePointer(
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    for (var i = 0; i < widget.pics.length; i++)
+                                      AnimatedContainer(
+                                        duration: const Duration(
+                                          milliseconds: 220,
+                                        ),
+                                        curve: Curves.easeOutCubic,
+                                        width: i == _index ? 16 : 6,
+                                        height: 6,
+                                        margin: const EdgeInsets.symmetric(
+                                          horizontal: 3,
+                                        ),
+                                        decoration: ShapeDecoration(
+                                          color: i == _index
+                                              ? const Color(0xFFFFFFFF)
+                                              : const Color(0x66FFFFFF),
+                                          shape: AppShape.full,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ),
                 ),
+              ),
             ],
           );
         },
@@ -1137,6 +1227,7 @@ class _ImageViewerPageState extends State<ImageViewerPage>
                     });
                     unawaited(_prepareLiveFor(index));
                     _maybeAutoReadable(index);
+                    _ensureCaption(index);
                   },
                   itemBuilder: (context, index) => _buildPage(context, index),
                 );
@@ -1619,6 +1710,60 @@ class _LiveControls extends StatelessWidget {
           ),
         ],
       ],
+    );
+  }
+}
+
+/// 看图页底部的正文简略框：最多三行，点一下跳到这条微博的正文。
+class _CaptionBox extends StatelessWidget {
+  const _CaptionBox({required this.text, required this.onTap});
+
+  final String text;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: '查看微博正文',
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
+          decoration: const ShapeDecoration(
+            color: Color(0x8F0B0B0B),
+            shape: AppShape.md,
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Text(
+                  text,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTextStyle.subheadline
+                      .of(context)
+                      .copyWith(
+                        color: const Color(0xF2FFFFFF),
+                        height: 1.35,
+                      ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              const Padding(
+                padding: EdgeInsets.only(top: 2),
+                child: GlyphIcon(
+                  HoboGlyphs.openExternal,
+                  size: 14,
+                  color: Color(0x8FFFFFFF),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

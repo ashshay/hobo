@@ -403,6 +403,21 @@ class _SettingsPageState extends State<SettingsPage> {
             ],
           ),
           HoboSection(
+            title: '退出',
+            footer: '开启后，在首页按返回键会先弹一次确认；关掉就直接退出。',
+            children: [
+              HoboRow(
+                title: '退出前二次确认',
+                subtitle: '避免误按返回键把正在看的东西关掉',
+                leading: const GlyphIcon(HoboGlyphs.logout, size: 20),
+                trailing: Switch(
+                  value: settings.confirmExit,
+                  onChanged: settings.applyConfirmExit,
+                ),
+              ),
+            ],
+          ),
+          HoboSection(
             title: '关于',
             children: [
               const HoboRow(
@@ -799,6 +814,7 @@ class _DonationDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: '赞赏码',
+      showRim: false,
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
@@ -852,6 +868,7 @@ class _HotBoardDialogState extends State<_HotBoardDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: '热搜榜',
+      showRim: false,
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
@@ -919,6 +936,7 @@ class _FeedTabsDialogState extends State<_FeedTabsDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: '微博页栏目',
+      showRim: false,
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
@@ -1009,6 +1027,7 @@ class _AccentDialogState extends State<_AccentDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: '强调色',
+      showRim: false,
       hasFields: true,
       actions: [
         TextButton(

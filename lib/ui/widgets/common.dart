@@ -32,6 +32,7 @@ Future<bool?> showHoboConfirm(
     context: context,
     child: AlertDialog(
       title: title,
+      showRim: false,
       destructive: destructive,
       actions: [
         TextButton(
@@ -64,6 +65,7 @@ Future<void> showHoboAlert(
     context: context,
     child: AlertDialog(
       title: title,
+      showRim: false,
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
@@ -134,6 +136,7 @@ class _InputDialogState extends State<_InputDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: widget.title,
+      showRim: false,
       hasFields: true,
       actions: [
         TextButton(

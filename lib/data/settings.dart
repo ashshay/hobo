@@ -300,6 +300,9 @@ class Settings extends ChangeNotifier {
 
   /// 收藏同步到微博：点收藏时顺手写进微博收藏夹（网页版也看得到）；关掉退回纯本机星标。
   bool _favoriteSync = true;
+
+  /// 按返回键退出 App 前先弹一次确认，防止误触把正在看的东西关掉。
+  bool _confirmExit = true;
   bool _quickSwitchAccount = true;
   bool _profileTabAvatar = true;
 
@@ -373,6 +376,7 @@ class Settings extends ChangeNotifier {
     _confirmLike = _prefs.getBool('confirm_like') ?? false;
     _commentStyle = CommentStyle.fromKey(_prefs.getString('comment_style'));
     _favoriteSync = _prefs.getBool('favorite_sync') ?? true;
+    _confirmExit = _prefs.getBool('confirm_exit') ?? true;
     _quickSwitchAccount = _prefs.getBool('quick_switch_account') ?? true;
     _profileTabAvatar = _prefs.getBool('profile_tab_avatar') ?? true;
     _notifyComments = _prefs.getBool('notify_comments') ?? true;
@@ -434,6 +438,7 @@ class Settings extends ChangeNotifier {
   bool get confirmLike => _confirmLike;
   CommentStyle get commentStyle => _commentStyle;
   bool get favoriteSync => _favoriteSync;
+  bool get confirmExit => _confirmExit;
   bool get quickSwitchAccount => _quickSwitchAccount;
   bool get profileTabAvatar => _profileTabAvatar;
   bool get notifyComments => _notifyComments;
@@ -627,6 +632,12 @@ class Settings extends ChangeNotifier {
   void applyFavoriteSync(bool value) {
     _favoriteSync = value;
     _prefs.setBool('favorite_sync', value);
+    notifyListeners();
+  }
+
+  void applyConfirmExit(bool value) {
+    _confirmExit = value;
+    _prefs.setBool('confirm_exit', value);
     notifyListeners();
   }
 

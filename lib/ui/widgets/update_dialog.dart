@@ -87,6 +87,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
 
     return AlertDialog(
       title: '发现新版本 v${widget.info.version}',
+      showRim: false,
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(

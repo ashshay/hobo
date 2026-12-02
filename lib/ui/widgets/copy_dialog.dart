@@ -18,6 +18,7 @@ Future<void> showHoboCopyDialog(BuildContext context, String text) async {
     context: context,
     child: AlertDialog(
       title: '复制',
+      showRim: false,
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(false),

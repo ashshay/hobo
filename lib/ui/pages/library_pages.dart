@@ -38,6 +38,18 @@ class _FavoritesPageState extends State<FavoritesPage> {
   String? _cursor;
   String? _error;
 
+  /// 翻页停下来的原因：true = 服务端把同一页又回了一遍（深页被截断），
+  /// false = 真的没有更旧的收藏了。两者的提示不能混着说。
+  bool _repeated = false;
+
+  /// 一路下来解析不出来的条目数：收藏的原微博被删、被设成仅粉丝可见时，
+  /// 服务端还是算它一条，但拿不到 id 也就上不了屏。
+  int _skipped = 0;
+
+  /// [ _error ] 是刷新第一页失败（此时底下那份是本机镜像）还是翻某一页失败
+  /// （此时底下那份是已经拉到的在线收藏）。两种说法不能混。
+  bool _refreshFailed = false;
+
   @override
   void initState() {
     super.initState();
@@ -72,7 +84,10 @@ class _FavoritesPageState extends State<FavoritesPage> {
       if (!mounted) return;
       setState(() {
         _items = page.items;
-        _cursor = page.sinceId;
+        _cursor = page.nextCursor;
+        _repeated = page.repeated;
+        _skipped = page.skipped;
+        _refreshFailed = false;
         _loading = false;
       });
     } on Object catch (e) {
@@ -80,6 +95,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
       setState(() {
         _loading = false;
         _error = e.toString();
+        _refreshFailed = true;
       });
     }
   }
@@ -89,7 +105,10 @@ class _FavoritesPageState extends State<FavoritesPage> {
     if (cursor == null || cursor.isEmpty || _loading) return;
     setState(() => _loading = true);
     try {
-      final page = await context.read<Repo>().onlineFavorites(cursor: cursor);
+      final page = await context.read<Repo>().onlineFavorites(
+        cursor: cursor,
+        known: {for (final status in _items) status.id},
+      );
       if (!mounted) return;
       final seen = {for (final status in _items) status.id};
       setState(() {
@@ -97,7 +116,11 @@ class _FavoritesPageState extends State<FavoritesPage> {
           ..._items,
           ...page.items.where((status) => seen.add(status.id)),
         ];
-        _cursor = page.sinceId;
+        _cursor = page.nextCursor;
+        _repeated = page.repeated;
+        _skipped += page.skipped;
+        _error = null;
+        _refreshFailed = false;
         _loading = false;
       });
     } on Object catch (e) {
@@ -105,6 +128,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
       setState(() {
         _loading = false;
         _error = e.toString();
+        _refreshFailed = false;
       });
     }
   }
@@ -139,44 +163,116 @@ class _FavoritesPageState extends State<FavoritesPage> {
     return HoboRefresh(
       onRefresh: _refresh,
       topInset: context.appBarInset,
-      child: ListView.separated(
-        padding: EdgeInsets.fromLTRB(
-          16,
-          pageTopInset(context),
-          16,
-          pageBottomInset(context),
-        ),
-        itemCount: _items.length + (_cursor == null ? 0 : 1),
-        separatorBuilder: (_, _) => const SizedBox(height: 10),
-        itemBuilder: (context, index) {
-          if (index >= _items.length) {
-            return Center(
-              child: HoboBarAction(
-                label: _loading ? '加载中…' : '加载更多',
-                onPressed: _loading ? null : () => unawaited(_loadMore()),
+      child: Column(
+        children: [
+          if (_error != null) _noticeStrip(context),
+          Expanded(
+            child: ListView.separated(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                _error == null ? pageTopInset(context) : 8,
+                16,
+                pageBottomInset(context),
               ),
-            );
-          }
-          final status = _items[index];
-          return StatusCard(
-            status: status,
-            onOpen: () => openStatus(context, status),
-            onOpenQuoted: (quoted) => openStatus(context, quoted),
-            onUser: (user) => openUser(context, user),
-            onLink: (url) => handleLink(context, url),
-            onImage: (pics, i) => openImages(context, pics: pics, index: i),
-            onLongPressImage: (pics, i) =>
-                showImageActions(context, pics: pics, index: i),
-            onVideo: (videos, index) => openVideos(context, videos, index: index),
-            onEditHistory: () => openStatusEditHistory(context, status),
-            onQuotedEditHistory: (quoted) =>
-                openStatusEditHistory(context, quoted),
-            onLongPress: () => _remove(status),
-            onFavorite: () => _remove(status),
-          );
-        },
+              itemCount: _items.length + 1,
+              separatorBuilder: (_, _) => const SizedBox(height: 10),
+              itemBuilder: (context, index) {
+                if (index >= _items.length) return _footer(context);
+                final status = _items[index];
+                return StatusCard(
+                  status: status,
+                  onOpen: () => openStatus(context, status),
+                  onOpenQuoted: (quoted) => openStatus(context, quoted),
+                  onUser: (user) => openUser(context, user),
+                  onLink: (url) => handleLink(context, url),
+                  onImage: (pics, i) => openImages(context, pics: pics, index: i),
+                  onLongPressImage: (pics, i) =>
+                      showImageActions(context, pics: pics, index: i),
+                  onVideo: (videos, index) =>
+                      openVideos(context, videos, index: index),
+                  onEditHistory: () => openStatusEditHistory(context, status),
+                  onQuotedEditHistory: (quoted) =>
+                      openStatusEditHistory(context, quoted),
+                  onLongPress: () => _remove(status),
+                  onFavorite: () => _remove(status),
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
+  }
+
+  /// 顶部提示条：刷新失败时不能再悄悄退回本机列表——之前正是这样，
+  /// 用户看到的是「同步成功但只有最近这些」，实际是这一页根本没拉回来。
+  Widget _noticeStrip(BuildContext context) {
+    final scheme = context.colorScheme;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, pageTopInset(context), 16, 0),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: ShapeDecoration(
+          color: scheme.errorContainer.withValues(alpha: 0.55),
+          shape: AppShape.md,
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            GlyphIcon(HoboGlyphs.info, size: 15, color: scheme.onErrorContainer),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _refreshFailed
+                    ? '底下列表是本机已存的那份，微博收藏夹没拉到：$_error'
+                    : '这一页没拉回来：$_error（已拉到的还在下面，点「加载更多」重试）',
+                style: AppTextStyle.caption1
+                    .of(context)
+                    .copyWith(color: scheme.onErrorContainer),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 列表末尾：还有下一页就给「加载更多」，到底了就说清是哪种到底。
+  Widget _footer(BuildContext context) {
+    if (_cursor != null) {
+      return Center(
+        child: HoboBarAction(
+          label: _loading ? '加载中…' : '加载更多',
+          onPressed: _loading ? null : () => unawaited(_loadMore()),
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 18),
+      child: Text(
+        _endText(),
+        textAlign: TextAlign.center,
+        style: AppTextStyle.caption1
+            .of(context)
+            .copyWith(color: context.colorScheme.onSurfaceVariant),
+      ),
+    );
+  }
+
+  String _endText() {
+    final total = _items.length;
+    if (!_online) {
+      return total == 0 ? '本机没有收藏' : '本机收藏就到这儿，共 $total 条';
+    }
+    if (_repeated) {
+      return '微博把同一批收藏又回了一遍，后面拉不动了——不是全部读完，'
+          '是服务端深页只给到这里';
+    }
+    if (total == 0) return '没有更多了';
+    final skipped = _skipped == 0
+        ? ''
+        : '；另有 $_skipped 条原微博已不可见（被删 / 仅粉丝可见），没算进来';
+    return '已到收藏夹最早一条，共 $total 条$skipped';
   }
 
   Future<void> _remove(Status status) async {

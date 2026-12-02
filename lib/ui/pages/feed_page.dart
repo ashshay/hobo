@@ -273,7 +273,7 @@ class _FeedPageState extends State<FeedPage>
         case FeedTabItem.favorites:
           return FeedController(
             (cursor, {required force}) =>
-                repo.favorites(cursor: cursor, force: force),
+                repo.favoriteFeed(cursor: cursor, force: force),
           );
         case FeedTabItem.nearby:
           return FeedController(

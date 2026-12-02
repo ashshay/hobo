@@ -71,13 +71,34 @@ void openImages(
   required List<Pic> pics,
   int index = 0,
   double sourceCornerRadius = AppCorner.md,
+  Status? status,
+  List<String> statusIds = const [],
 }) {
   if (pics.isEmpty) return;
+  // 有正文就给看图页底部的简略框：整组图同属一条微博时用 [status]，
+  // 个人页相册那种一屏图来自很多条微博的，按张给 [statusIds]。
+  final ids = statusIds.isNotEmpty
+      ? statusIds
+      : status == null
+      ? const <String>[]
+      : List<String>.filled(pics.length, status.id);
   Navigator.of(context).push<void>(
     ImageViewerRoute(
       pics: pics,
       initialIndex: index.clamp(0, pics.length - 1),
       sourceCornerRadius: sourceCornerRadius,
+      status: status,
+      statusIds: ids,
+      onOpenStatus: ids.isEmpty
+          ? null
+          : (at) {
+              if (status != null) {
+                openStatusById(context, status.id, status.mid, status: status);
+                return;
+              }
+              final id = at >= 0 && at < ids.length ? ids[at] : '';
+              if (id.isNotEmpty) openStatusById(context, id, id);
+            },
     ),
   );
 }

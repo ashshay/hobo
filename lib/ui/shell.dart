@@ -37,6 +37,9 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
   Timer? _longPressTimer;
   Offset? _pressStart;
   bool _autoUpdateTriggered = false;
+
+  /// 退出确认对话框开着的时候，连续按返回不再叠第二个。
+  bool _exitPrompting = false;
   NoticeCenter? _notices;
 
   @override
@@ -235,6 +238,28 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
     return (x / itemWidth).floor().clamp(0, count - 1);
   }
 
+  /// 返回键在壳层没有可退的页面了：问一句再退，还是直接退，看设置。
+  Future<void> _requestExit() async {
+    if (_exitPrompting) return;
+    if (!context.read<Settings>().confirmExit) {
+      await SystemNavigator.pop();
+      return;
+    }
+    _exitPrompting = true;
+    try {
+      final ok = await showHoboConfirm(
+        context,
+        title: '退出 Hobo?',
+        confirmText: '是',
+        cancelText: '否',
+        destructive: true,
+      );
+      if (ok == true && mounted) await SystemNavigator.pop();
+    } finally {
+      _exitPrompting = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     // 只订阅壳层真正关心的字段：避免滚动显隐底栏或无关设置/Cookie 更新重建整棵四栏页面树。
@@ -304,9 +329,17 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
         glassStyle: glassStyle,
       ),
     );
-    return Surface(
-      color: SurfaceLevel.page.colorOf(context.colorScheme),
-      child: Stack(
+    return PopScope(
+      // 壳层是栈底：返回键落到这里就是要退出 App，先问一句再走。
+      // 设置里关掉「退出前二次确认」时直接交给系统。
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        unawaited(_requestExit());
+      },
+      child: Surface(
+        color: SurfaceLevel.page.colorOf(context.colorScheme),
+        child: Stack(
         children: [
           Positioned.fill(
             child: BottomInsetScope(
@@ -334,6 +367,7 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
             ),
           ),
         ],
+        ),
       ),
     );
   }
