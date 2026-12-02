@@ -9,8 +9,8 @@ Hobo 本身以 **GNU General Public License v3.0** 发布（见 [`LICENSE`](LICE
 
 | 组件 | 版本 | 许可 | 说明 |
 | --- | --- | --- | --- |
-| [`prism_ui`](https://github.com/chen08209/prism_ui) | path: `FlClash/plugins/prism_ui` 0.1.2 | **GPL-3.0** | 底栏 / 卡片 / 弹层 / 转场 / 按钮，来自 FlClash |
-| [`dynamic_color`](https://pub.dev/packages/dynamic_color) | path: `FlClash/plugins/dynamic_color` | **Apache-2.0** | Android 12+ 壁纸取色（Monet），来自 FlClash |
+| [`prism_ui`](https://github.com/chen08209/prism_ui) | 内联快照 `packages/prism_ui` 0.1.2（源自 FlClash 检出） | **GPL-3.0** | 底栏 / 卡片 / 弹层 / 转场 / 按钮，来自 FlClash |
+| [`dynamic_color`](https://pub.dev/packages/dynamic_color) | 内联快照 `packages/dynamic_color` 2.1.0（源自 FlClash 检出） | **Apache-2.0** | Android 12+ 壁纸取色（Monet），来自 FlClash |
 | [dio](https://pub.dev/packages/dio) | ^5.11.1 | MIT | HTTP 客户端 |
 | [provider](https://pub.dev/packages/provider) | ^6.1.5 | MIT | 状态注入 |
 | [webview_flutter](https://pub.dev/packages/webview_flutter) | ^4.14.1 | BSD-3-Clause | 登录与内置网页 |
@@ -33,6 +33,6 @@ Hobo 本身以 **GNU General Public License v3.0** 发布（见 [`LICENSE`](LICE
 
 ## 与 FlClash 的关系
 
-Hobo 只**读取**（path 依赖）FlClash 仓库里的两个 Flutter 插件，不修改 FlClash 本体，
+Hobo 只把 FlClash 仓库里的两个 Flutter 插件源码内联到 `packages/`（未修改 FlClash 本体），
 也不包含 Clash / mihomo 的任何内核代码。给 FlClash 提改动请走
 <https://github.com/chen08209/FlClash>。

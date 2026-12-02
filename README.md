@@ -7,7 +7,7 @@ Hobo 是 Cobo 的 **Flutter / Dart 重写版**：同一个微博客户端，界�
 - 应用名：**Hobo**
 - 包名：`com.hobo.app`
 - 版本：`1.18.0+20`（界面显示 `1.18`）
-- 依赖：Flutter 3.47.6（Dart 3.13），`prism_ui` 以本地 path 依赖引入
+- 依赖：Flutter 3.47.6（Dart 3.13），`prism_ui` / `dynamic_color` 已内联在仓库 `packages/` 下
 - 仓库：<https://github.com/ashshay/hobo> · 站点：<https://ashshay.github.io/hobo/>
 
 ## 安装包
@@ -44,28 +44,30 @@ flutter install -d <device-id>
 
 `android/local.properties` 里的 `sdk.dir` / `flutter.sdk` 按本机路径填写。
 
-### 先处理 path 依赖
+### UI 依赖已内联，无需外部检出
 
-`pubspec.yaml` 里 `prism_ui` 与 `dynamic_color` 是**本地 path 依赖**，指向同机的
-FlClash 检出目录（作者本机是 `D:/coding/repos/FlClash/plugins/...`）。刚 clone 下来时
-这两个路径不存在，`flutter pub get` 会报 `Could not find a file named "pubspec.yaml"`。
+`prism_ui` 与 `dynamic_color` 的**源码已直接内联在仓库里**：
 
-两种办法任选：
-
-```powershell
-# 1) 把 FlClash 拉到同一个相对位置
-git clone https://github.com/chen08209/FlClash.git D:\coding\repos\FlClash
 ```
+packages/
+├── prism_ui/        # GPL-3.0，FlClash 同款液态玻璃组件 / 着色器
+└── dynamic_color/   # Apache-2.0，Android 12+ Monet 壁纸取色插件
+```
+
+`pubspec.yaml` 用的是仓库内相对路径，所以 `git clone` 之后直接 `flutter pub get` 即可，
+不再需要把 FlClash 拉到本机某个固定目录：
 
 ```yaml
-# 2) 或者用 pubspec_overrides.yaml 覆盖成本机路径（推荐，不改主 pubspec）
-# pubspec_overrides.yaml
-dependency_overrides:
+dependencies:
   prism_ui:
-    path: /path/to/FlClash/plugins/prism_ui
+    path: packages/prism_ui
   dynamic_color:
-    path: /path/to/FlClash/plugins/dynamic_color
+    path: packages/dynamic_color
 ```
+
+升级这两个包时，把新源码覆盖进 `packages/<包名>`（保留其 `pubspec.yaml` 与 `lib/`、
+`shaders/`、`android/` 等目录，排除 `.git`、`.dart_tool`、`build`、`pubspec.lock`），
+再跑一次 `flutter pub get`。
 
 `prism_ui` 是 GPL-3.0、`dynamic_color` 是 Apache-2.0，所以 Hobo 整体按 GPL-3.0 发布，
 详见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。
@@ -294,9 +296,10 @@ dart run tool/smoke.dart           # 真接口冒烟（可选：HOBO_COOKIE=…�
 
 ### 为跑通做的三处适配
 
-1. **引擎 jar 下载**：Gradle 直连 `storage.googleapis.com` 下载 `*_debug` ABI jar 会卡在 0 字节。
-   本项目把这三个 jar 预下载到 `tool/engine-mirror`，用
-   `FLUTTER_STORAGE_BASE_URL=http://127.0.0.1:8787`（本地静态服务）构建即可。
+1. **引擎 jar 下载**（仅离网环境需要）：Gradle 直连 `storage.googleapis.com` 下载
+   `*_debug` ABI jar 会卡在 0 字节时，可把这三个 jar 预下载到本地 `tool/engine-mirror`，
+   用 `FLUTTER_STORAGE_BASE_URL=http://127.0.0.1:8787`（本地静态服务）构建。
+   正常联网环境无需这一步，也无需这些 jar 就能 `flutter build apk --debug`。
 2. **Impeller**：模拟器的 goldfish Vulkan 驱动会让 Impeller 偶发整机卡死（进程 0% CPU、不响应）。
    `AndroidManifest.xml` 里已关闭 Impeller（走 Skia）；真机验证后可删掉那条 meta-data。
 3. **逐帧滤镜**：Android 的拉伸回弹（`StretchingOverscrollIndicator`）每帧做 `ImageFiltered`，
@@ -312,4 +315,6 @@ dart run tool/smoke.dart           # 真接口冒烟（可选：HOBO_COOKIE=…�
 - 要出 `android-x64` 的包（模拟器debug之外）需要 `tool/engine-mirror` 里同时有
   `x86_64_release` 的 jar 与 pom，然后把 `FLUTTER_STORAGE_BASE_URL` 指向一个静态服务
   的镜像根目录（`tool/engine-mirror`）。默认只出 arm64 / debug。
-- `tool/engine/` 与 `tool/engine-mirror/` 是本地构建辅助（各约 400MB），已在 `.gitignore` 里排除。
+- `tool/engine/` 与 `tool/engine-mirror/` 是**可选的本地离网构建辅助**（各约 400MB），
+  已在 `.gitignore` 里排除；联网环境直接 `flutter build apk` 即可，不需要它们。
+- `prism_ui` / `dynamic_color` 已内联在 `packages/` 下，仓库自身不含任何本机绝对路径依赖。
