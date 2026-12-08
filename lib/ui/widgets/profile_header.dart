@@ -419,13 +419,21 @@ class _Cover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 封面是整屏宽，按屏宽下采样，别把原图全尺寸解码进显存。
-    return RemoteImage(
-      url: url,
-      width: MediaQuery.sizeOf(context).width,
-      height: height,
-      fit: BoxFit.cover,
-      placeholderColor: context.colorScheme.primaryContainer,
+    // 封面跟着容器走（平板分栏时是右栏的宽度），按这个宽度下采样解码，
+    // 别拿整屏宽去解码一张只铺半屏的图。
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width;
+        return RemoteImage(
+          url: url,
+          width: width,
+          height: height,
+          fit: BoxFit.cover,
+          placeholderColor: context.colorScheme.primaryContainer,
+        );
+      },
     );
   }
 }

@@ -125,9 +125,10 @@ class _RepliesPageState extends State<RepliesPage> {
   @override
   Widget build(BuildContext context) {
     final total = _total > 0 ? _total : widget.comment.replyCount;
-    final commentStyle = context.select<Settings, CommentStyle>(
-      (s) => s.commentStyle,
-    );
+    final (:commentStyle, :commentSpacing) = context.select<
+      Settings,
+      ({CommentStyle commentStyle, double commentSpacing})
+    >((s) => (commentStyle: s.commentStyle, commentSpacing: s.commentSpacing));
     return HoboPage(
       title: '共 $total 条回复',
       leading: const HoboBackButton(),
@@ -142,6 +143,7 @@ class _RepliesPageState extends State<RepliesPage> {
                   comment: widget.comment,
                   authorId: widget.authorId,
                   style: commentStyle,
+                  spacing: commentSpacing,
                   onUser: (user) => openUser(context, user),
                   onLink: (url) => handleLink(context, url),
                   onOpenImage: (pics, index) =>
@@ -208,6 +210,8 @@ class _RepliesPageState extends State<RepliesPage> {
                     comment: reply,
                     authorId: widget.authorId,
                     nested: true,
+                    style: commentStyle,
+                    spacing: commentSpacing,
                     onUser: (user) => openUser(context, user),
                     onLink: (url) => handleLink(context, url),
                     onOpenImage: (pics, index) =>

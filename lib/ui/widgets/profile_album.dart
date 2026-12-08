@@ -185,57 +185,68 @@ class _PhotoTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tileWidth = (MediaQuery.sizeOf(context).width - 30) / 3;
-    return Semantics(
-      container: true,
-      button: true,
-      label: photo.isVideo ? '视频 ${index + 1}' : '照片 ${index + 1}',
-      excludeSemantics: true,
-      child: GestureDetector(
-        onTap: onTap,
-        onLongPress: onLongPress,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(3),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Hero(
-                tag: 'album:${photo.pid}',
-                createRectTween: (begin, end) =>
-                    RectTween(begin: begin, end: end),
-                child: RemoteImage(
-                  url: photo.thumb,
-                  width: tileWidth > 0 ? tileWidth : null,
-                  maxCacheWidth: 480,
-                  fit: BoxFit.cover,
-                  filterQuality: FilterQuality.low,
-                  placeholderColor: context.surfaceLevel.next.colorOf(
-                    context.colorScheme,
-                  ),
-                ),
-              ),
-              if (photo.isVideo)
-                Center(
-                  child: Container(
-                    width: 34,
-                    height: 34,
-                    decoration: const ShapeDecoration(
-                      color: Color(0x66000000),
-                      shape: AppShape.full,
-                    ),
-                    child: const Center(
-                      child: GlyphIcon(
-                        HoboGlyphs.play,
-                        size: 18,
-                        color: Color(0xFFFFFFFF),
+    // 三列等分是外面 [Expanded] 定的，这里只读自己的实际宽度：
+    // 平板分栏后格子会变宽，再按整屏宽算解码尺寸就会发糊或过度解码。
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final tileWidth = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : (MediaQuery.sizeOf(context).width - 30) / 3;
+        final decodeWidth = (tileWidth * MediaQuery.devicePixelRatioOf(context))
+            .round()
+            .clamp(120, 1080);
+        return Semantics(
+          container: true,
+          button: true,
+          label: photo.isVideo ? '视频 ${index + 1}' : '照片 ${index + 1}',
+          excludeSemantics: true,
+          child: GestureDetector(
+            onTap: onTap,
+            onLongPress: onLongPress,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(3),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Hero(
+                    tag: 'album:${photo.pid}',
+                    createRectTween: (begin, end) =>
+                        RectTween(begin: begin, end: end),
+                    child: RemoteImage(
+                      url: photo.thumb,
+                      width: tileWidth > 0 ? tileWidth : null,
+                      maxCacheWidth: decodeWidth,
+                      fit: BoxFit.cover,
+                      filterQuality: FilterQuality.low,
+                      placeholderColor: context.surfaceLevel.next.colorOf(
+                        context.colorScheme,
                       ),
                     ),
                   ),
-                ),
-            ],
+                  if (photo.isVideo)
+                    Center(
+                      child: Container(
+                        width: 34,
+                        height: 34,
+                        decoration: const ShapeDecoration(
+                          color: Color(0x66000000),
+                          shape: AppShape.full,
+                        ),
+                        child: const Center(
+                          child: GlyphIcon(
+                            HoboGlyphs.play,
+                            size: 18,
+                            color: Color(0xFFFFFFFF),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

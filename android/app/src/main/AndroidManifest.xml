@@ -5,12 +5,21 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28"/>
+    <!-- 平板 / 折叠屏 / 分屏：屏幕怎么变都别重建 Activity，交给 Flutter 按新 MediaQuery 重排。
+         大屏声明同时是 Google Play 的要求。 -->
+    <supports-screens
+        android:smallScreens="true"
+        android:normalScreens="true"
+        android:largeScreens="true"
+        android:xlargeScreens="true"
+        android:anyDensity="true"/>
     <application
         android:label="Hobo"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:usesCleartextTraffic="false">
+        android:usesCleartextTraffic="false"
+        android:resizeableActivity="true">
         <!-- 桌面入口不在这里：MAIN/LAUNCHER 挂在下面两个 activity-alias 上，
              这样设置里才能换图标形状。显式 `am start -n com.hobo.app/.MainActivity`
              仍然有效。 -->

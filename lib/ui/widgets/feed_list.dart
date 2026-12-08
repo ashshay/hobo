@@ -355,6 +355,8 @@ class _StatusListState extends State<StatusList> {
     if (controller.loading && controller.items.isEmpty && !hasHeader) {
       return const HoboLoading(label: '正在加载…');
     }
+    // 平板双栏：右栏正在显示哪一条。手机上没有 [DetailPaneScope]，恒为 null。
+    final selection = DetailPaneScope.maybeOf(context)?.selection;
     final padding =
         widget.padding ??
         EdgeInsets.fromLTRB(
@@ -372,13 +374,13 @@ class _StatusListState extends State<StatusList> {
               ? pageTopInset(context)
               : padding.top),
       child: hasHeader
-          ? _buildWithHeader(controller, padding)
+          ? _buildWithHeader(controller, padding, selection)
           : controller.items.isEmpty
           ? _EmptyScrollable(
               padding: padding,
               child: _empty(controller),
             )
-          : _buildList(controller, padding),
+          : _buildList(controller, padding, selection),
     );
   }
 
@@ -393,7 +395,11 @@ class _StatusListState extends State<StatusList> {
   }
 
   /// 折叠头是 pinned sliver，头部之外的内容全走 sliver，空态也要能下拉。
-  Widget _buildWithHeader(FeedController controller, EdgeInsets padding) {
+  Widget _buildWithHeader(
+    FeedController controller,
+    EdgeInsets padding,
+    Object? selection,
+  ) {
     final header = widget.headerSliver!;
     final sliver = controller.loading && controller.items.isEmpty
         ? const SliverFillRemaining(
@@ -409,7 +415,8 @@ class _StatusListState extends State<StatusList> {
             padding: padding,
             sliver: SliverList.builder(
               itemCount: widget.leading.length + controller.items.length + 1,
-              itemBuilder: (context, index) => _itemAt(controller, index),
+              itemBuilder: (context, index) =>
+                  _itemAt(controller, index, selection),
             ),
           );
     return NotificationListener<ScrollNotification>(
@@ -426,7 +433,7 @@ class _StatusListState extends State<StatusList> {
   }
 
   /// 下标 → 列表项：先是 [StatusList.leading]，再是微博，最后是底部状态。
-  Widget _itemAt(FeedController controller, int index) {
+  Widget _itemAt(FeedController controller, int index, Object? selection) {
     final leadingCount = widget.leading.length;
     if (index < leadingCount) return widget.leading[index];
     final itemIndex = index - leadingCount;
@@ -443,6 +450,7 @@ class _StatusListState extends State<StatusList> {
       key: ValueKey(status.id.isEmpty ? 'i$itemIndex' : status.id),
       child: StatusCard(
         status: status,
+        selected: selection != null && selection == status.id,
         onOpen: () => widget.onOpenStatus?.call(status),
         onOpenQuoted: widget.onOpenStatus,
         onUser: widget.onOpenUser,
@@ -464,7 +472,11 @@ class _StatusListState extends State<StatusList> {
     );
   }
 
-  Widget _buildList(FeedController controller, EdgeInsets padding) {
+  Widget _buildList(
+    FeedController controller,
+    EdgeInsets padding,
+    Object? selection,
+  ) {
     return NotificationListener<ScrollNotification>(
       onNotification: _onScroll,
       child: ListView.builder(
@@ -476,7 +488,7 @@ class _StatusListState extends State<StatusList> {
           parent: ClampingScrollPhysics(),
         ),
         itemCount: widget.leading.length + controller.items.length + 1,
-        itemBuilder: (context, index) => _itemAt(controller, index),
+        itemBuilder: (context, index) => _itemAt(controller, index, selection),
       ),
     );
   }

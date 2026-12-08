@@ -145,32 +145,66 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
-     * 交给系统浏览器。
+     * 交由系统打开外部链接。
      *
-     * 只填 action + data，不 setPackage：默认浏览器可以是任何一个第三方浏览器，
-     * 写死包名反而会在没装那个 App 的机器上失败。系统没有能处理 http/https 的应用时
-     * `startActivity` 会抛 `ActivityNotFoundException`，这里当成「打不开」返回 false，
-     * 由界面提示，而不是让 App 崩掉。
+     * 内置浏览器拦下来的地址都会走这里：`http(s)`（顶栏「用浏览器打开」）、
+     * `intent://`（解析成真实 Intent）以及安全的第三方 App 自定义协议
+     * （百度网盘 `bdnetdisk://`、`mailto:`、`tel:` 等）。
+     *
+     * 本地敏感协议（`file:` / `content:` / `chrome:` 等）直接拒绝，不让网页把用户
+     * 导去读本地文件。部分国内 App 的自定义协议只声明了 DEFAULT 没声明 BROWSABLE，
+     * 带 CATEGORY_BROWSABLE 找不到时降级再试一次。
      */
     private fun openInBrowser(url: String): Boolean {
-        if (url.isBlank()) return false
-        val uri = try {
-            Uri.parse(url)
+        val trimmed = url.trim()
+        if (trimmed.isBlank()) return false
+        val parsed = try {
+            Uri.parse(trimmed)
         } catch (e: Exception) {
             return false
         }
-        val scheme = uri.scheme?.lowercase()
-        if (scheme != "http" && scheme != "https") return false
-        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-            addCategory(Intent.CATEGORY_BROWSABLE)
-            // 从 Activity 起 Intent 本来不需要 NEW_TASK，但部分 ROM 的 chooser 会把
-            // 目标放进新任务；显式加上更稳，也不会把当前 WebView 任务带过去。
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val scheme = parsed.scheme?.lowercase() ?: return false
+        if (scheme in setOf("file", "content", "javascript", "data", "blob", "about", "chrome")) {
+            return false
         }
         return try {
-            startActivity(intent)
-            true
+            if (scheme == "intent") {
+                val intent = Intent.parseUri(trimmed, Intent.URI_INTENT_SCHEME).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    // 网页给的 component / selector 一律不认：只让它按 action+data 找应用。
+                    component = null
+                    selector = null
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                // 别把这条 scheme 又甩回自己。
+                if (intent.`package` == packageName) return false
+                startActivity(intent)
+                return true
+            }
+            val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                // 从 Activity 起 Intent 本来不需要 NEW_TASK，但部分 ROM 的 chooser 会把
+                // 目标放进新任务；显式加上更稳，也不会把当前 WebView 任务带过去。
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                startActivity(intent)
+                true
+            } catch (e: ActivityNotFoundException) {
+                if (scheme == "http" || scheme == "https") {
+                    false
+                } else {
+                    // 只声明了 DEFAULT 的应用：去掉 BROWSABLE 再来一次。
+                    val fallbackIntent = Intent(Intent.ACTION_VIEW, parsed).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(fallbackIntent)
+                    true
+                }
+            }
         } catch (e: ActivityNotFoundException) {
+            false
+        } catch (e: Throwable) {
             false
         }
     }
@@ -310,9 +344,13 @@ class MainActivity : FlutterActivity() {
         } else {
             "$name.jpg"
         }
+        val now = System.currentTimeMillis()
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, finalName)
             put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            // 拍摄时间与修改时间一起写：相册按它们分组排序，缺了会掉到最前面或归到"其它"。
+            put(MediaStore.Images.Media.DATE_TAKEN, now)
+            put(MediaStore.Images.Media.DATE_MODIFIED, now / 1000)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(
                     MediaStore.Images.Media.RELATIVE_PATH,

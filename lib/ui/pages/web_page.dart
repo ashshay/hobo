@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
@@ -6,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../data/cookie_vault.dart';
+import '../../data/links.dart';
 import '../../data/repo.dart';
 import '../../data/system_browser.dart';
 import '../widgets/common.dart';
@@ -15,6 +18,10 @@ import '../widgets/glyphs.dart';
 ///
 /// 顶栏右侧的「用浏览器打开」把当前地址交给系统浏览器，用来应付那些
 /// 只能在浏览器里跑完的流程（第三方登录、支付、要求装 App 的下载页）。
+///
+/// 页面里的非 http(s) 链接（网盘 `bdnetdisk://`、`intent://`、`mailto:` 等）
+/// 一律拦下交给系统拉起对应 App —— 不拦会把整页覆盖成
+/// `net::ERR_UNKNOWN_URL_SCHEME` 的白页（与 TiebaFrosted 1.4.2 同一套处理）。
 class WebPage extends StatefulWidget {
   const WebPage({super.key, required this.url, this.title = '网页'});
 
@@ -34,6 +41,15 @@ class _WebPageState extends State<WebPage> {
   /// 不能用 widget.url —— 那是入口，不是当前页。
   late String _currentUrl = widget.url;
   String? _error;
+
+  /// 用户是否主动点过页面：网页 JS 自动唤端（网盘常这么干）失败时静默留在网页，
+  /// 只有人主动点的才提示「未安装可打开此链接的应用」。
+  bool _userInteracted = false;
+
+  /// 同一条协议短时间内只处理一次：一页里几处都在唤端时不会连弹几个 Intent。
+  String? _lastSchemeUrl;
+  DateTime? _lastSchemeAt;
+  static const _schemeDebounce = Duration(milliseconds: 1200);
 
   @override
   void initState() {
@@ -60,15 +76,34 @@ class _WebPageState extends State<WebPage> {
           onUrlChange: (change) {
             final url = change.url;
             if (url == null || url.isEmpty || !mounted) return;
-            setState(() => _currentUrl = url);
+            // 只记网页地址：自定义协议的请求已经被拦下交给系统了，
+            // 让它顶掉当前页会让「复制链接 / 用浏览器打开」指向一个打不开的 scheme。
+            final scheme = urlSchemeOf(url);
+            if (scheme == 'http' || scheme == 'https') {
+              setState(() => _currentUrl = url);
+            }
           },
           onPageFinished: (url) async {
             final title = await controller.getTitle() ?? '';
             if (mounted) {
               setState(() {
                 _title = title;
-                if (url.isNotEmpty) _currentUrl = url;
+                final scheme = urlSchemeOf(url);
+                if (scheme == 'http' || scheme == 'https') _currentUrl = url;
               });
+            }
+          },
+          onNavigationRequest: (request) {
+            final action = decideWebNavigation(request.url);
+            switch (action) {
+              case WebNavAction.allow:
+                return NavigationDecision.navigate;
+              case WebNavAction.blockSilently:
+                return NavigationDecision.prevent;
+              case WebNavAction.openExternalScheme:
+                // 拦下来之后交给系统；否则这次点击会石沉大海。
+                unawaited(_handOffAppScheme(request.url));
+                return NavigationDecision.prevent;
             }
           },
           onWebResourceError: (error) {
@@ -89,6 +124,35 @@ class _WebPageState extends State<WebPage> {
     if (!mounted) return;
     if (!opened) {
       showHoboToast(context, '没有找到可用的浏览器', level: BannerLevel.error);
+    }
+  }
+
+  /// 把外部 App 协议交给系统。本机没装对应 App 时：
+  /// `intent://` 有 `browser_fallback_url` 就回落到那个网页；用户主动点的再提示一句。
+  Future<void> _handOffAppScheme(String url) async {
+    final now = DateTime.now();
+    if (_lastSchemeUrl == url &&
+        _lastSchemeAt != null &&
+        now.difference(_lastSchemeAt!) < _schemeDebounce) {
+      return;
+    }
+    _lastSchemeUrl = url;
+    _lastSchemeAt = now;
+    final userTriggered = _userInteracted;
+    final opened = await SystemBrowser.open(url);
+    if (opened || !mounted) return;
+    final fallback = extractIntentFallbackUrl(url);
+    final controller = _controller;
+    if (fallback != null && fallback != _currentUrl && controller != null) {
+      unawaited(controller.loadRequest(Uri.parse(fallback)));
+      return;
+    }
+    if (userTriggered) {
+      showHoboToast(
+        context,
+        '未安装可打开此链接的应用',
+        level: BannerLevel.warning,
+      );
     }
   }
 
@@ -123,7 +187,12 @@ class _WebPageState extends State<WebPage> {
       body: Stack(
         children: [
           if (controller != null)
-            Positioned.fill(child: WebViewWidget(controller: controller))
+            Positioned.fill(
+              child: Listener(
+                onPointerDown: (_) => _userInteracted = true,
+                child: WebViewWidget(controller: controller),
+              ),
+            )
           else if (_error != null)
             Positioned.fill(
               child: HoboEmpty(

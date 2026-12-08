@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -32,10 +31,9 @@ class HoboShell extends StatefulWidget {
 
 class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
   int _index = 0;
-  final GlobalKey _dockKey = GlobalKey();
-  DateTime? _lastHomeTapAt;
-  Timer? _longPressTimer;
-  Offset? _pressStart;
+
+  /// 平板双栏右侧那半边的状态：跨栏切换不丢，返回键也先落到它身上。
+  final DetailPaneController _detailPane = DetailPaneController();
   bool _autoUpdateTriggered = false;
 
   /// 退出确认对话框开着的时候，连续按返回不再叠第二个。
@@ -118,56 +116,23 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _longPressTimer?.cancel();
+    _detailPane.dispose();
     if (_notices?.onHeadsUp == _onHeadsUp) _notices?.onHeadsUp = null;
     super.dispose();
   }
 
-  /// 按住底栏「我」约半秒：弹出账号切换。移动超过 12px 就当滚动取消。
-  void _handleDockPointerDown(PointerDownEvent event) {
-    _cancelLongPress();
-    final box = _dockKey.currentContext?.findRenderObject();
-    if (box is! RenderBox) return;
-    _pressStart = event.position;
-    if (_dockIndexAt(box.globalToLocal(event.position), box.size) != 3) return;
+  /// 再点一次当前格：首页回顶并刷新。底栏与侧栏共用（探针按各自的几何判落点）。
+  void _onNavDoubleTap(int index) {
+    if (index != 0) return;
+    _refreshHome();
+  }
+
+  /// 按住「我」约半秒：弹出账号切换。
+  void _onNavLongPress(int index) {
+    if (index != 3) return;
     if (!context.read<Settings>().quickSwitchAccount) return;
     if (!context.read<Repo>().hasSession()) return;
-    _longPressTimer = Timer(const Duration(milliseconds: 480), () {
-      _longPressTimer = null;
-      _pressStart = null;
-      if (mounted) unawaited(_quickSwitchAccount());
-    });
-  }
-
-  void _handleDockPointerMove(PointerMoveEvent event) {
-    final start = _pressStart;
-    if (start == null) return;
-    if ((event.position - start).distance > 12) _cancelLongPress();
-  }
-
-  void _cancelLongPress() {
-    _longPressTimer?.cancel();
-    _longPressTimer = null;
-    _pressStart = null;
-  }
-
-  void _handleDockPointerUp(PointerUpEvent event) {
-    _cancelLongPress();
-    final box = _dockKey.currentContext?.findRenderObject();
-    if (box is! RenderBox) return;
-    if (_dockIndexAt(box.globalToLocal(event.position), box.size) != 0) {
-      _lastHomeTapAt = null;
-      return;
-    }
-    final now = DateTime.now();
-    final last = _lastHomeTapAt;
-    if (last != null &&
-        now.difference(last) <= const Duration(milliseconds: 320)) {
-      _lastHomeTapAt = null;
-      _refreshHome();
-    } else {
-      _lastHomeTapAt = now;
-    }
+    unawaited(_quickSwitchAccount());
   }
 
   void _refreshHome() {
@@ -210,32 +175,6 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
       context,
       '已切换到 ${account.name.isEmpty ? account.uid : account.name}',
     );
-  }
-
-  /// 落点属于底栏哪一格。四格等分，常量照抄 prism 的 `_dockLayout`。
-  int _dockIndexAt(Offset local, Size size) {
-    const count = 4;
-    const edge = 21.0;
-    const barPadding = 4.0;
-    const maxBar = 360.0;
-    const minLens = 84.0;
-    final barWidth = math.min(size.width - edge * 2, maxBar);
-    final barLeft = (size.width - barWidth) / 2;
-    final span = barWidth - barPadding * 2;
-    final pitch = (span - barPadding * 2) / count;
-    final double itemWidth;
-    final double inset;
-    if (pitch + barPadding * 2 >= minLens) {
-      itemWidth = pitch;
-      inset = barPadding;
-    } else {
-      final lens = math.min(minLens, span);
-      itemWidth = (span - lens) / (count - 1);
-      inset = (lens - itemWidth) / 2;
-    }
-    final x = local.dx - barLeft - barPadding - inset;
-    if (x < 0) return -1;
-    return (x / itemWidth).floor().clamp(0, count - 1);
   }
 
   /// 返回键在壳层没有可退的页面了：问一句再退，还是直接退，看设置。
@@ -297,76 +236,129 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
           ? ProfilePage(key: ValueKey('me-$uid'), showBack: false)
           : const _GuestMePage(),
     ];
-    final dock = Listener(
-      onPointerDown: _handleDockPointerDown,
-      onPointerMove: _handleDockPointerMove,
-      onPointerUp: _handleDockPointerUp,
-      onPointerCancel: (_) => _cancelLongPress(),
-      child: NavigationDock(
-        key: _dockKey,
-        destinations: [
-          const NavigationDockDestination(glyph: HoboGlyphs.home, label: '微博'),
-          const NavigationDockDestination(
-            glyph: HoboGlyphs.explore,
-            label: '发现',
-          ),
-          const NavigationDockDestination(
-            glyph: HoboGlyphs.messages,
-            label: '消息',
-          ),
-          NavigationDockDestination(
-            glyph: HoboGlyphs.person,
-            label: '我',
-            icon: dockAvatar.isEmpty
-                ? null
-                : Avatar(url: dockAvatar, size: 28),
-          ),
-        ],
-        selectedIndex: _index,
-        onSelected: _onDockSelected,
-        tintSelection:
-            blurEffects && dockGlassStyle == DockGlassPreset.crystal,
-        glassStyle: glassStyle,
-      ),
-    );
+    final tabs = IndexedStack(index: _index, children: pages);
+    // 10 寸以上的平板（短边 ≥ 600dp 且够宽）把详情放右栏：左列表点一条，
+    // 右栏就地展开，来回比较不用退页面。手机形态这个分支不存在。
+    final twoPane = context.canShowTwoPane;
     return PopScope(
       // 壳层是栈底：返回键落到这里就是要退出 App，先问一句再走。
       // 设置里关掉「退出前二次确认」时直接交给系统。
+      // 双栏时先让右栏退：右栏自己的页面栈 → 清空右栏 → 才轮到退出确认。
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
+        if (twoPane && _detailPane.hasContent) {
+          _detailPane.handleBack();
+          return;
+        }
         unawaited(_requestExit());
       },
       child: Surface(
         color: SurfaceLevel.page.colorOf(context.colorScheme),
-        child: Stack(
-        children: [
-          Positioned.fill(
-            child: BottomInsetScope(
-              inset: NavigationDock.insetOf(context),
-              child: IndexedStack(index: _index, children: pages),
-            ),
+        child: AdaptiveShellScaffold(
+          body: buildShellContent(
+            twoPane: twoPane,
+            pane: _detailPane,
+            master: tabs,
           ),
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: Selector<ChromeController, bool>(
-              selector: (_, chrome) => chrome.hidden,
-              child: dock,
-              builder: (_, hidden, child) => AnimatedSlide(
-                offset: hidden ? const Offset(0, 1) : Offset.zero,
-                duration: const Duration(milliseconds: 220),
-                curve: Curves.easeOutCubic,
-                child: AnimatedLiquidGlassFade(
-                  opacity: hidden ? 0 : 1,
-                  duration: const Duration(milliseconds: 160),
-                  child: child,
-                ),
+          destinations: [
+            const NavigationDockDestination(glyph: HoboGlyphs.home, label: '微博'),
+            const NavigationDockDestination(
+              glyph: HoboGlyphs.explore,
+              label: '发现',
+            ),
+            const NavigationDockDestination(
+              glyph: HoboGlyphs.messages,
+              label: '消息',
+            ),
+            NavigationDockDestination(
+              glyph: HoboGlyphs.person,
+              label: '我',
+              icon: dockAvatar.isEmpty
+                  ? null
+                  : Avatar(url: dockAvatar, size: 28),
+            ),
+          ],
+          selectedIndex: _index,
+          onSelected: _onDockSelected,
+          // 双击回顶刷新、长按切账号：底栏与侧栏共用同一套探针，命中按各自几何算。
+          onDoubleTap: _onNavDoubleTap,
+          onLongPress: _onNavLongPress,
+          // 双栏时两栏各自够窄，再把整对框进 840 的内容列只会浪费平板给的空间。
+          capped: !twoPane,
+          tintSelection:
+              blurEffects && dockGlassStyle == DockGlassPreset.crystal,
+          glassStyle: glassStyle,
+          // 滚动隐藏只对底栏有意义：侧栏收起来等于把导航收没了。
+          dockWrapper: (context, dock) => Selector<ChromeController, bool>(
+            selector: (_, chrome) => chrome.hidden,
+            child: dock,
+            builder: (_, hidden, child) => AnimatedSlide(
+              offset: hidden ? const Offset(0, 1) : Offset.zero,
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              child: AnimatedLiquidGlassFade(
+                opacity: hidden ? 0 : 1,
+                duration: const Duration(milliseconds: 160),
+                child: child,
               ),
             ),
           ),
-        ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 壳层内容的组合：手机只有主格；平板把主格与右栏拼成两栏。
+///
+/// 单独抽出来是为了平板回归测试能直接复用同一份装配 —— 测试里再抄一遍双栏
+/// 结构，抄出来的东西和真机跑的不是一回事，断言也就没意义了。
+Widget buildShellContent({
+  required bool twoPane,
+  required DetailPaneController pane,
+  required Widget master,
+}) {
+  if (!twoPane) return master;
+  return DetailPaneScope(
+    controller: pane,
+    child: TwoPaneScaffold(
+      master: master,
+      detail: DetailPane(
+        controller: pane,
+        placeholder: const _DetailPlaceholder(),
+      ),
+    ),
+  );
+}
+
+/// 双栏右栏还空着时的占位：告诉人点左边就行，不用找「返回」。
+class _DetailPlaceholder extends StatelessWidget {
+  const _DetailPlaceholder();
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    return Surface(
+      color: SurfaceLevel.page.colorOf(scheme),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            GlyphIcon(
+              HoboGlyphs.home,
+              size: 40,
+              color: scheme.onSurfaceVariant.withValues(alpha: 0.45),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '点左边任意一条看详情',
+              style: AppTextStyle.subheadline.of(context).copyWith(
+                fontSize: 14,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
         ),
       ),
     );

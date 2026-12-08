@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
@@ -18,10 +20,18 @@ import '../widgets/status_card.dart';
 
 /// 微博详情：正文 + 评论（热门 / 按时间两套排序）。
 class DetailPage extends StatefulWidget {
-  const DetailPage({super.key, required this.statusId, this.mid = ''});
+  const DetailPage({
+    super.key,
+    required this.statusId,
+    this.mid = '',
+    this.status,
+  });
 
   final String statusId;
   final String mid;
+
+  /// 列表里已经有的那一条：先铺出来再回源，平板分栏点开右栏不会是白的。
+  final Status? status;
 
   @override
   State<DetailPage> createState() => _DetailPageState();
@@ -47,6 +57,12 @@ class _DetailPageState extends State<DetailPage> {
   @override
   void initState() {
     super.initState();
+    // 有列表带过来的这条就立刻显示，加载态只留给真正什么都没有的时候。
+    final prefill = widget.status;
+    if (prefill != null) {
+      _status = prefill;
+      _loading = false;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadAll());
   }
 
@@ -122,6 +138,9 @@ class _DetailPageState extends State<DetailPage> {
           _end = page.nextPage == 0 || page.items.isEmpty || _dryMore >= 2;
         }
       });
+      // 这一页里「有回复数、但列表没带楼中楼预览」的评论，补一次预览：
+      // 热门榜通常只在部分评论里内联前几条，补上以后卡片 / 融合两种样式都能直接看到。
+      unawaited(_fillReplyPreviews(page.items));
     } on Object catch (e) {
       if (!mounted) return;
       if (!more) setState(() => _error = e.toString());
@@ -133,6 +152,41 @@ class _DetailPageState extends State<DetailPage> {
         });
       }
     }
+  }
+
+  /// 这一页里还没带楼中楼预览的评论（`回复数 > 0` 且 `replies` 为空），
+  /// 逐条补一次首屏回复；一次最多补 [maxPreviewFills] 条，别把评论列表打成爬虫。
+  static const maxPreviewFills = 4;
+  final Set<String> _previewFilled = {};
+
+  Future<void> _fillReplyPreviews(List<Comment> page) async {
+    final repo = context.read<Repo>();
+    final targets = <Comment>[];
+    for (final comment in page) {
+      if (targets.length >= maxPreviewFills) break;
+      if (comment.replyCount <= 0 || comment.replies.isNotEmpty) continue;
+      if (comment.id.isEmpty || _previewFilled.contains(comment.id)) continue;
+      _previewFilled.add(comment.id);
+      targets.add(comment);
+    }
+    if (targets.isEmpty) return;
+    var dirty = false;
+    for (final target in targets) {
+      if (!mounted) return;
+      try {
+        final replies = await repo.commentReplies(target.id);
+        if (!mounted) return;
+        final preview = replies.items.take(3).toList();
+        if (preview.isEmpty) continue;
+        final index = _comments.indexWhere((c) => c.id == target.id);
+        if (index < 0) continue;
+        _comments[index] = _comments[index].copyWith(replies: preview);
+        dirty = true;
+      } on Object {
+        // 单条预览失败不影响其它评论，也不弹提示：点进楼中楼还能看全。
+      }
+    }
+    if (dirty && mounted) setState(() {});
   }
 
   void _switchSort(CommentSort sort) {
@@ -288,9 +342,10 @@ class _DetailPageState extends State<DetailPage> {
       );
     }
     final padding = EdgeInsets.fromLTRB(16, pageTopInset(context), 16, 24);
-    final commentStyle = context.select<Settings, CommentStyle>(
-      (s) => s.commentStyle,
-    );
+    final (:commentStyle, :commentSpacing) = context.select<
+      Settings,
+      ({CommentStyle commentStyle, double commentSpacing})
+    >((s) => (commentStyle: s.commentStyle, commentSpacing: s.commentSpacing));
     final headerWidgets = <Widget>[
       StatusCard(
         status: status,
@@ -475,6 +530,7 @@ class _DetailPageState extends State<DetailPage> {
                     floor: i + 1,
                     authorId: status.user?.id ?? '',
                     style: commentStyle,
+                    spacing: commentSpacing,
                     onReply: () => _reply(comment),
                     onLike: () => _likeComment(comment),
                     onUser: (user) => openUser(context, user),

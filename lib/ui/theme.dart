@@ -133,11 +133,17 @@ String _trim(double value) {
 String joinMeta(List<String> parts) =>
     parts.where((part) => part.trim().isNotEmpty).join(' · ');
 
-/// 图片地址按屏幕宽度挑画质：列表里用 690 宽就够，原图只在看图页加载。
+/// 图片地址按显示宽度挑画质档位（[width] 是**像素**宽，调用方自己乘 DPR）。
+///
+/// 微博的 `/large/` 是原图，列表里不需要；档位只用确认可用的三档，
+/// 免得拼出不存在的尺寸让图直接 404。原图只在看图页加载。
 String sizedImageUrl(String url, int width) {
   if (url.isEmpty) return url;
-  if (url.contains('sinaimg.cn/large/')) {
-    return url.replaceFirst('/large/', '/mw690/');
-  }
-  return url;
+  if (!url.contains('sinaimg.cn/large/')) return url;
+  final tier = width <= 360
+      ? 'orj360'
+      : width <= 690
+      ? 'mw690'
+      : 'large';
+  return url.replaceFirst('/large/', '/$tier/');
 }

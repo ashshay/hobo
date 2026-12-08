@@ -262,45 +262,55 @@ class _ImageGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 3,
-        mainAxisSpacing: 4,
-        crossAxisSpacing: 4,
-      ),
-      itemCount: previews.length,
-      itemBuilder: (context, index) {
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            ClipRSuperellipse(
-              borderRadius: BorderRadius.circular(AppCorner.sm),
-              child: Image.memory(previews[index], fit: BoxFit.cover),
-            ),
-            Positioned(
-              right: 2,
-              top: 2,
-              child: GestureDetector(
-                onTap: () => onRemove(index),
-                child: Container(
-                  width: 20,
-                  height: 20,
-                  alignment: Alignment.center,
-                  decoration: const ShapeDecoration(
-                    color: Color(0xB3000000),
-                    shape: AppShape.full,
-                  ),
-                  child: const GlyphIcon(
-                    Glyphs.close,
-                    size: 12,
-                    color: Color(0xFFFFFFFF),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 手机上仍是三列；平板（单栏 840 / 双栏右半边）多摊几列，别把预览拉成大方块。
+        final columns = gridColumnsFor(
+          constraints.maxWidth,
+          minTile: 96,
+          max: 6,
+        ).clamp(3, 6);
+        return GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: columns,
+            mainAxisSpacing: 4,
+            crossAxisSpacing: 4,
+          ),
+          itemCount: previews.length,
+          itemBuilder: (context, index) {
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                ClipRSuperellipse(
+                  borderRadius: BorderRadius.circular(AppCorner.sm),
+                  child: Image.memory(previews[index], fit: BoxFit.cover),
+                ),
+                Positioned(
+                  right: 2,
+                  top: 2,
+                  child: GestureDetector(
+                    onTap: () => onRemove(index),
+                    child: Container(
+                      width: 20,
+                      height: 20,
+                      alignment: Alignment.center,
+                      decoration: const ShapeDecoration(
+                        color: Color(0xB3000000),
+                        shape: AppShape.full,
+                      ),
+                      child: const GlyphIcon(
+                        Glyphs.close,
+                        size: 12,
+                        color: Color(0xFFFFFFFF),
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ),
-          ],
+              ],
+            );
+          },
         );
       },
     );

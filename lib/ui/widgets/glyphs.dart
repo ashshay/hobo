@@ -242,6 +242,15 @@ abstract final class HoboGlyphs {
     ),
   ]);
 
+  /// 设置里的「平板模式」：一块横放的屏幕，左侧留出竖栏的位置。
+  static const tablet = Glyph([
+    GlyphPath(
+      'M21 4H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H3V6h18v12z',
+    ),
+    // 左栏的分隔线，一眼看出「侧栏 + 内容」而不是一台普通显示器。
+    GlyphPath('M8 6h1.6v12H8z'),
+  ]);
+
   /// 超话：微博官方双环螺旋钻石轮廓。
   static const superTopic = Glyph([
     GlyphPath(

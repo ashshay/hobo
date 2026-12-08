@@ -169,10 +169,19 @@ class _HoboAppState extends State<HoboApp> {
               // Android 的拉伸回弹会在每帧做 ImageFiltered 采样，模拟器的软件 GPU
               // 顶不住（画面冻结）。这里统一用夹边滚动，去掉这层逐帧滤镜。
               behavior: const _HoboScrollBehavior(),
-              child: ViewScope(
-                size: MediaQuery.sizeOf(context),
-                isMobile: true,
-                child: child ?? const SizedBox.shrink(),
+              // 「平板模式」决定这一棵树的形态：auto 交给屏幕尺寸，tablet / phone
+              // 直接钉死。触屏的弹窗口径不变，所以手机上强制平板也不会变桌面式弹窗。
+              child: AdaptiveLayoutScope(
+                layout: switch (settings.tabletLayout) {
+                  TabletLayout.auto => AdaptiveLayout.auto,
+                  TabletLayout.tablet => AdaptiveLayout.tablet,
+                  TabletLayout.phone => AdaptiveLayout.phone,
+                },
+                child: ViewScope(
+                  size: MediaQuery.sizeOf(context),
+                  isMobile: true,
+                  child: child ?? const SizedBox.shrink(),
+                ),
               ),
             ),
             home: const HoboShell(),

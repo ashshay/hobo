@@ -68,6 +68,7 @@ class StatusCard extends StatelessWidget {
     this.onQuotedEditHistory,
     this.showActions = true,
     this.detail = false,
+    this.selected = false,
   });
 
   final Status status;
@@ -98,6 +99,9 @@ class StatusCard extends StatelessWidget {
   final bool showActions;
   final bool detail;
 
+  /// 平板双栏里右栏正在显示这一条时描一圈主色边，列表和详情对得上。
+  final bool selected;
+
   @override
   Widget build(BuildContext context) {
     final user = status.user;
@@ -105,6 +109,7 @@ class StatusCard extends StatelessWidget {
       onPressed: onOpen,
       onLongPress: onLongPress,
       padding: const EdgeInsets.all(16),
+      selected: selected,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -421,7 +426,9 @@ class PicGrid extends StatelessWidget {
         final full = constraints.maxWidth.isFinite
             ? constraints.maxWidth
             : 320.0;
-        final available = full * maxWidthFactor;
+        // 宽栏（平板单栏 / 双栏右半边）里单图不跟着一路放大：上限走
+        // [mediaMaxWidthFor]，手机上的可用宽度远小于它，尺寸逐像素不变。
+        final available = mediaMaxWidthFor(full) * maxWidthFactor;
         if (items.length == 1) {
           final pic = items.first;
           final ratio = pic.width > 0 && pic.height > 0
@@ -789,7 +796,8 @@ class _VideoGrid extends StatelessWidget {
         final full = constraints.maxWidth.isFinite
             ? constraints.maxWidth
             : MediaQuery.sizeOf(context).width - 64;
-        final cellWidth = (full - 4.0 * (columns - 1)) / columns;
+        final cellWidth =
+            (mediaMaxWidthFor(full) - 4.0 * (columns - 1)) / columns;
         final rows = <Widget>[];
         for (var row = 0; row * columns < videos.length; row++) {
           final slice = videos.skip(row * columns).take(columns).toList();
@@ -1197,7 +1205,7 @@ class ActionRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     // 参考三组图标在卡片里均分宽度居中，右侧留给收藏与「更多」。
-    return Row(
+    final row = Row(
       children: [
         Expanded(
           child: Center(
@@ -1261,6 +1269,15 @@ class ActionRow extends StatelessWidget {
             ),
           ),
       ],
+    );
+    // 宽栏里三个按钮均分整行会被拉到彼此很远：限到 460 更像一条操作栏。
+    // 手机上可用宽度本来就小于它，布局逐像素不变。
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: SizedBox(width: double.infinity, child: row),
+      ),
     );
   }
 }

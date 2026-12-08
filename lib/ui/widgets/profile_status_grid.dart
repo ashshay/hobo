@@ -8,7 +8,10 @@ import 'common.dart';
 import 'glyphs.dart';
 import 'remote_image.dart';
 
-/// 「微博」栏目的网格视图：两列，有图先铺图，没图就是一块纯文字。
+/// 「微博」栏目的网格视图：有图先铺图，没图就是一块纯文字。
+///
+/// 列数按可用宽度算：手机上还是两列，平板单栏 / 双栏右半边摊成 3~5 列，
+/// 不会把一张卡片拉成手机的两倍宽。
 class ProfileStatusGrid extends StatelessWidget {
   const ProfileStatusGrid({
     super.key,
@@ -23,26 +26,36 @@ class ProfileStatusGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SliverPadding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-      sliver: SliverGrid.builder(
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 2,
-          mainAxisSpacing: 10,
-          crossAxisSpacing: 10,
-          mainAxisExtent: 198,
-        ),
-        itemCount: statuses.length,
-        itemBuilder: (context, index) {
-          final status = statuses[index];
-          return _StatusTile(
-            key: ValueKey(status.id),
-            status: status,
-            onTap: () => onOpen(status),
-            onLongPress: () => onLongPress(status),
-          );
-        },
-      ),
+    return SliverLayoutBuilder(
+      builder: (context, constraints) {
+        // 两侧 16 的留白先扣掉，剩下的按每格至少 170 宽算列数。
+        final available = constraints.crossAxisExtent - 32;
+        final columns = gridColumnsFor(available, minTile: 170, max: 5).clamp(
+          2,
+          5,
+        );
+        return SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          sliver: SliverGrid.builder(
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: columns,
+              mainAxisSpacing: 10,
+              crossAxisSpacing: 10,
+              mainAxisExtent: 198,
+            ),
+            itemCount: statuses.length,
+            itemBuilder: (context, index) {
+              final status = statuses[index];
+              return _StatusTile(
+                key: ValueKey(status.id),
+                status: status,
+                onTap: () => onOpen(status),
+                onLongPress: () => onLongPress(status),
+              );
+            },
+          ),
+        );
+      },
     );
   }
 }
@@ -113,15 +126,7 @@ class _StatusTile extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  RemoteImage(
-                    url: sizedImageUrl(cover, 480),
-                    width: (MediaQuery.sizeOf(context).width - 42) / 2,
-                    maxCacheWidth: 540,
-                    fit: BoxFit.cover,
-                    placeholderColor: context.surfaceLevel.next.next.colorOf(
-                      scheme,
-                    ),
-                  ),
+                  _CoverImage(url: cover, scheme: scheme),
                   if (hasVideo)
                     Positioned(
                       right: 6,
@@ -174,6 +179,36 @@ class _StatusTile extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// 格子里的封面：宽高都由格子决定，解码宽度按「实际宽 × DPR」，
+/// 平板格子里不再拿手机的 480 去解码。
+class _CoverImage extends StatelessWidget {
+  const _CoverImage({required this.url, required this.scheme});
+
+  final String url;
+  final ColorScheme scheme;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final tileWidth = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : 160.0;
+        final decodeWidth = (tileWidth * MediaQuery.devicePixelRatioOf(context))
+            .round()
+            .clamp(120, 1080);
+        return RemoteImage(
+          url: sizedImageUrl(url, decodeWidth),
+          width: tileWidth,
+          maxCacheWidth: decodeWidth,
+          fit: BoxFit.cover,
+          placeholderColor: context.surfaceLevel.next.next.colorOf(scheme),
+        );
+      },
     );
   }
 }

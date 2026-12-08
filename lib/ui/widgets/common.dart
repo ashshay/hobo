@@ -461,9 +461,15 @@ class HoboRemovableChip extends StatelessWidget {
 /// 页面内容顶部留白：浮动标题栏的高度。
 double pageTopInset(BuildContext context) => context.appBarInset + 8;
 
+/// 底部导航占掉的高度：手机是悬浮底栏，平板是左侧侧栏（底部只剩手势条）。
+///
+/// 平板上还沿用底栏那 100dp 留白就会在正文底下空出一条白边。
+double shellBottomInset(BuildContext context) => context.usesNavigationRail
+    ? MediaQuery.paddingOf(context).bottom
+    : NavigationDock.insetOf(context);
+
 /// 滚动内容底部留白：避开悬浮底栏与系统手势条。
-double pageBottomInset(BuildContext context) =>
-    NavigationDock.insetOf(context) + 24;
+double pageBottomInset(BuildContext context) => shellBottomInset(context) + 24;
 
 /// 卡片的圆角，和 prism 的列表卡一致。
 const hoboCardRadius = AppCorner.lg;
@@ -486,6 +492,7 @@ class HoboCard extends StatelessWidget {
     this.radius = hoboCardRadius,
     this.border,
     this.pressScale = hoboCardPressScale,
+    this.selected = false,
   });
 
   final Widget child;
@@ -499,13 +506,20 @@ class HoboCard extends StatelessWidget {
   /// 按下时整张卡缩到多小。1 表示不动。滑动列表时不缩，只有按住 / 长按才缩。
   final double pressScale;
 
+  /// 平板双栏里「就是右边这条」的那一张：描一圈主色细边，不抢正文的对比度。
+  final bool selected;
+
   @override
   Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final edge = border ?? (selected
+        ? BorderSide(color: scheme.primary.withValues(alpha: 0.55), width: 1.5)
+        : null);
     final card = PressSurface(
-      fill: fill ?? context.surfaceLevel.next.colorOf(context.colorScheme),
-      shape: border == null
+      fill: fill ?? context.surfaceLevel.next.colorOf(scheme),
+      shape: edge == null
           ? AppShape.all(radius)
-          : AppShape.all(radius).copyWith(side: border!),
+          : AppShape.all(radius).copyWith(side: edge),
       padding: padding,
       onPressed: onPressed,
       child: child,
@@ -529,6 +543,10 @@ class HoboCard extends StatelessWidget {
 }
 
 /// 一行「标题 + 副标题 + 右侧箭头/开关」的设置项。
+///
+/// **别同时给 [trailing] 一个开关、又给整行 [onPressed]**：整行的按压面会在按下时
+/// 先接住点击，里面的开关永远收不到。需要两者都行时，把整行包一层
+/// `GestureDetector`（行本身不传 [onPressed]），开关就能自己吃掉自己那一块。
 class HoboRow extends StatelessWidget {
   const HoboRow({
     super.key,

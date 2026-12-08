@@ -44,6 +44,10 @@ void openStatus(BuildContext context, Status status) {
   openStatusById(context, status.id, status.mid, status: status);
 }
 
+/// 微博详情：平板双栏时进右栏，手机整页推入。
+///
+/// [status] 是列表里那一条：详情页先拿它把界面铺出来，再在后台回源刷新。
+/// 分栏时右栏点开就有内容，不用对着空白的右半边等接口。
 void openStatusById(
   BuildContext context,
   String id,
@@ -51,9 +55,11 @@ void openStatusById(
   Status? status,
 }) {
   if (id.isEmpty) return;
-  // 详情页自己会回源，所以这里只带 id/mid。
-  status;
-  pushPage(context, DetailPage(statusId: id, mid: mid));
+  openDetail(
+    context,
+    DetailPage(statusId: id, mid: mid, status: status),
+    selection: id,
+  );
 }
 
 void openUser(BuildContext context, User user) {
@@ -63,7 +69,7 @@ void openUser(BuildContext context, User user) {
 
 void openUserById(BuildContext context, String uid) {
   if (uid.isEmpty) return;
-  pushPage(context, ProfilePage(uid: uid));
+  openDetail(context, ProfilePage(uid: uid), selection: uid);
 }
 
 void openImages(
@@ -125,6 +131,8 @@ void openVideos(
   pushPage(
     context,
     VideoPage(videos: playable, initialIndex: start < 0 ? 0 : start),
+    // 播放页是全屏黑底、还会强制横屏，不进限宽内容列。
+    capped: false,
   );
 }
 
@@ -146,7 +154,7 @@ void openTopic(BuildContext context, String query) {
 
 Future<void> openSuperTopic(BuildContext context, String containerId) {
   final id = normalizedSuperTopicId(containerId) ?? containerId;
-  return pushPage(context, SuperTopicScreen(containerId: id));
+  return openDetail(context, SuperTopicScreen(containerId: id), selection: id);
 }
 
 void openSuperTopicHub(BuildContext context) {
@@ -154,7 +162,11 @@ void openSuperTopicHub(BuildContext context) {
 }
 
 void openVote(BuildContext context, String voteId, {Status? status}) {
-  pushPage(context, VotePage(voteId: voteId, status: status));
+  openDetail(
+    context,
+    VotePage(voteId: voteId, status: status),
+    selection: voteId,
+  );
 }
 
 void openWeb(BuildContext context, String url, {String title = '网页'}) {
@@ -266,7 +278,7 @@ void openReplies(
   required Comment comment,
   String authorId = '',
 }) {
-  pushPage(
+  openDetail(
     context,
     RepliesPage(
       statusId: statusId,
@@ -274,6 +286,7 @@ void openReplies(
       comment: comment,
       authorId: authorId,
     ),
+    selection: comment.id,
   );
 }
 

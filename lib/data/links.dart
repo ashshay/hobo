@@ -319,3 +319,90 @@ bool isWeiboWboxLink(String raw) {
     _ => false,
   };
 }
+
+// ── 内置浏览器的导航分流（与 TiebaFrosted 1.4.2 的「外链协议支持」同一套） ──
+
+/// WebView 自己就能渲染的协议：网页、空白页、`data:`、`blob:` 等。
+const Set<String> _webViewNativeSchemes = {
+  '',
+  'http',
+  'https',
+  'about',
+  'data',
+  'blob',
+  'javascript',
+};
+
+/// 不让网页把用户导去读本地文件的敏感协议。
+const Set<String> _blockedLocalSchemes = {'file', 'content', 'chrome'};
+
+/// 提取 URL 的小写 scheme；解析失败或无 scheme 返回空串。
+String urlSchemeOf(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return '';
+  return Uri.tryParse(trimmed)?.scheme.toLowerCase() ?? '';
+}
+
+/// WebView 原生能够自己处理的协议。
+bool isWebViewNativeScheme(String url) =>
+    _webViewNativeSchemes.contains(urlSchemeOf(url));
+
+/// 禁止交由外部应用或网页任意跳转的本地敏感协议。
+bool isBlockedLocalScheme(String url) =>
+    _blockedLocalSchemes.contains(urlSchemeOf(url));
+
+/// 第三方 App 自定义协议或系统协议（`bdnetdisk://`、`intent://`、`mailto:`、`tel:` 等）。
+///
+/// Android WebView 渲染不了这类地址，不拦截会把整页覆盖成
+/// `net::ERR_UNKNOWN_URL_SCHEME`；必须拦下来交给系统拉起对应应用。
+bool isExternalAppScheme(String url) {
+  final scheme = urlSchemeOf(url);
+  if (scheme.isEmpty) return false;
+  return !_webViewNativeSchemes.contains(scheme) &&
+      !_blockedLocalSchemes.contains(scheme);
+}
+
+/// 从 `intent://…#Intent;…;S.browser_fallback_url=…;end` 里取 http(s) 回退网页。
+String? extractIntentFallbackUrl(String raw) {
+  final trimmed = raw.trim();
+  if (urlSchemeOf(trimmed) != 'intent') return null;
+  final hashIdx = trimmed.indexOf('#Intent;');
+  if (hashIdx < 0) return null;
+  final fragment = trimmed.substring(hashIdx + '#Intent;'.length);
+  for (final part in fragment.split(';')) {
+    const key = 'S.browser_fallback_url=';
+    if (!part.startsWith(key)) continue;
+    final encoded = part.substring(key.length);
+    if (encoded.isEmpty) return null;
+    try {
+      final decoded = Uri.decodeComponent(encoded).trim();
+      final scheme = urlSchemeOf(decoded);
+      if (scheme == 'http' || scheme == 'https') return decoded;
+    } on Object {
+      return null;
+    }
+  }
+  return null;
+}
+
+/// 内置浏览器收到一次导航请求时的处置（纯函数，便于单测）。
+enum WebNavAction {
+  /// 让 WebView 自己加载。
+  allow,
+
+  /// 本地敏感协议：拦下，不跳转。
+  blockSilently,
+
+  /// 外部 App 协议：拦下，交给系统拉起对应应用。
+  openExternalScheme,
+}
+
+/// 决定一次导航请求该不该留在 WebView 里。
+///
+/// 主框架与 iframe 一视同仁：网盘这类页面常把唤端协议塞进隐藏 iframe，
+/// 放任不管同样会把整页变成错误页。
+WebNavAction decideWebNavigation(String url) {
+  if (isBlockedLocalScheme(url)) return WebNavAction.blockSilently;
+  if (isExternalAppScheme(url)) return WebNavAction.openExternalScheme;
+  return WebNavAction.allow;
+}

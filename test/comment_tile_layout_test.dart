@@ -5,6 +5,7 @@ import 'package:hobo/data/models.dart';
 import 'package:hobo/data/settings.dart';
 import 'package:hobo/ui/widgets/comment_tile.dart';
 import 'package:hobo/ui/widgets/common.dart';
+import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -84,9 +85,9 @@ void main() {
     expect(find.byType(HoboCard), findsNothing);
     // 融合式靠条目间距分隔，不再画分隔线。
     expect(find.byKey(const ValueKey('comment-divider')), findsNothing);
-    // 楼中楼收成一条横条，不再展开预览行。
+    // 楼中楼和卡片式一样带预览：回复正文看得到，底部是「查看全部」。
+    expect(find.textContaining('一根筋两头堵'), findsOneWidget);
     expect(find.textContaining('查看全部 7 条回复'), findsOneWidget);
-    expect(find.textContaining('一根筋两头堵'), findsNothing);
     // 时间/来源与点赞落在正文下面那一行。
     expect(find.textContaining('福建'), findsOneWidget);
 
@@ -158,5 +159,241 @@ void main() {
 
     expect(find.byType(HoboCard), findsOneWidget);
     expect(find.byKey(const ValueKey('comment-divider')), findsNothing);
+  });
+
+  group('行距与留白（设置里的滑杆）', () {
+    /// 两层相同评论之间的纵向节奏：第二层的昵称比第一层往下挪多少。
+    Future<double> stride(WidgetTester tester, double spacing) async {
+      await tester.pumpWidget(
+        _host(
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CommentTile(comment: _comment(), spacing: spacing),
+              CommentTile(comment: _comment(), spacing: spacing),
+            ],
+          ),
+        ),
+      );
+      await tester.pump();
+      final names = find.text('大名螳螂');
+      expect(names, findsNWidgets(2));
+      return tester.getRect(names.at(1)).top - tester.getRect(names.at(0)).top;
+    }
+
+    testWidgets('松紧等比缩放楼间距与楼内留白', (tester) async {
+      final tight = await stride(tester, 1);
+      final loose = await stride(tester, 1.6);
+      final compact = await stride(tester, 0.7);
+
+      expect(loose, greaterThan(tight));
+      expect(compact, lessThan(tight));
+      // 1.0 就是原来那套数值：与默认构造（不带 spacing）逐像素一致。
+      await tester.pumpWidget(
+        _host(
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CommentTile(comment: _comment()),
+              CommentTile(comment: _comment()),
+            ],
+          ),
+        ),
+      );
+      await tester.pump();
+      final names = find.text('大名螳螂');
+      final fallback =
+          tester.getRect(names.at(1)).top - tester.getRect(names.at(0)).top;
+      expect(fallback, closeTo(tight, 0.01));
+    });
+
+    testWidgets('横向宽度与字号不受松紧影响', (tester) async {
+      await tester.pumpWidget(
+        _host(CommentTile(comment: _comment(), spacing: 1.6)),
+      );
+      await tester.pump();
+
+      final card = tester.getRect(find.byType(HoboCard));
+      expect(card.width, 400);
+      final body = tester.widget<RichText>(
+        find.textContaining('最招笑的是湾湾', findRichText: true),
+      );
+      expect(body.text.style?.fontSize, closeTo(15.0, 0.01));
+    });
+  });
+
+  group('操作按钮列对齐（TiebaFrosted 1.4.2 同款）', () {
+    Widget twoFloors({required CommentStyle style}) => _host(
+      Column(
+        children: [
+          CommentTile(
+            comment: _comment(),
+            style: style,
+            onReply: () {},
+            onLike: () {},
+            onOpenReplies: () {},
+          ),
+          CommentTile(
+            comment: const Comment(
+              id: 'c2',
+              user: User(id: 'u9', name: '另一个人'),
+              textHtml: '赞很多的一条',
+              likes: 12345,
+            ),
+            style: style,
+            onReply: () {},
+            onLike: () {},
+          ),
+        ],
+      ),
+    );
+
+    for (final style in CommentStyle.values) {
+      testWidgets('${style.label}：赞数位数不同，「回复」仍停在同一列', (
+        tester,
+      ) async {
+        await tester.pumpWidget(twoFloors(style: style));
+        await tester.pump();
+
+        final replies = find.text('回复');
+        expect(replies, findsNWidgets(2), reason: '两层楼都要有「回复」按钮');
+        final replyRects = [
+          for (var i = 0; i < 2; i++)
+            tester.getRect(replies.at(i)).left,
+        ];
+        expect(replyRects[0], closeTo(replyRects[1], 0.5));
+      });
+    }
+
+    testWidgets('融合样式也有「回复」按钮，不是只有赞', (tester) async {
+      await tester.pumpWidget(
+        _host(
+          CommentTile(
+            comment: _comment(),
+            style: CommentStyle.merged,
+            onReply: () {},
+            onLike: () {},
+            onOpenReplies: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('回复'), findsOneWidget);
+      expect(find.text('赞'), findsOneWidget);
+      // 回复在左、赞在右。
+      expect(
+        tester.getRect(find.text('回复')).left,
+        lessThan(tester.getRect(find.text('赞')).left),
+      );
+    });
+  });
+
+  group('楼中楼预览：两种样式一致', () {
+    const withReplies = Comment(
+      id: 'c-replies',
+      user: User(id: 'u1', name: '大名螳螂'),
+      textHtml: '主评论正文',
+      replyCount: 5,
+      replies: [
+        Comment(
+          id: 'r1',
+          user: User(id: 'u2', name: '一阵风'),
+          textHtml: '第一层楼中楼',
+        ),
+        Comment(
+          id: 'r2',
+          user: User(id: 'u3', name: '第二个人'),
+          textHtml: '第二层楼中楼',
+        ),
+      ],
+    );
+
+    for (final style in CommentStyle.values) {
+      testWidgets('${style.label}：回复正文与「查看全部」都在', (tester) async {
+        await tester.pumpWidget(
+          _host(
+            CommentTile(
+              comment: withReplies,
+              style: style,
+              onOpenReplies: () {},
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.textContaining('第一层楼中楼'), findsOneWidget);
+        expect(find.textContaining('第二层楼中楼'), findsOneWidget);
+        expect(find.text('查看全部 5 条回复'), findsOneWidget);
+
+        // 块要铺在「比自身底色深一档」的那层：卡片样式铺在卡面上（card），
+        // 融合样式直接铺在页面上（page）。融合若沿用 card，浅色主题下取到的是
+        // block，和 page 同色，看起来就是楼中楼没有背景。
+        final scopes = tester
+            .widgetList<SurfaceScope>(
+              find.descendant(
+                of: find.byType(CommentTile),
+                matching: find.byType(SurfaceScope),
+              ),
+            )
+            .toList();
+        expect(scopes, hasLength(1));
+        final level = style == CommentStyle.card
+            ? SurfaceLevel.card
+            : SurfaceLevel.page;
+        expect(scopes.single.level, level);
+
+        // 底色必须真的和所在层不同色：某些主题里 surfaceBright 与
+        // surfaceContainer 是同一个值，只靠层级取色会整块隐形。
+        final scheme = Theme.of(tester.element(find.byType(CommentTile)))
+            .colorScheme;
+        final block = tester
+            .widgetList<PressSurface>(
+              find.descendant(
+                of: find.byType(SurfaceScope),
+                matching: find.byType(PressSurface),
+              ),
+            )
+            .first;
+        expect(block.fill, isNotNull);
+
+        // 半透明中性灰：展开后的块与「查看全部」横条用的是同一个 fill。
+        // 块与「查看全部」横条用的是同一份底色与同一个形状：展开前后是同一个面。
+        // 注：fill 是按「身后那一层」算成不透明色，所以这里比的是形状与色值是否一致。
+        final cards = tester
+            .widgetList<PressSurface>(
+              find.descendant(
+                of: find.byType(CommentTile),
+                matching: find.byType(PressSurface),
+              ),
+            )
+            .where((s) => s.shape == replyCardShape(scheme))
+            .toList();
+        expect(cards, isNotEmpty, reason: '楼中楼块/横条必须带主色描边的圆角卡');
+        expect(cards.every((s) => s.fill == block.fill), isTrue);
+      });
+    }
+
+    testWidgets('只有计数、没有预览数据时退回「查看全部」横条', (tester) async {
+      await tester.pumpWidget(
+        _host(
+          CommentTile(
+            comment: const Comment(
+              id: 'c-count',
+              user: User(id: 'u1', name: '某人'),
+              textHtml: '只有计数的评论',
+              replyCount: 4,
+            ),
+            style: CommentStyle.merged,
+            onOpenReplies: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // 预览还没拉到：只剩横条，不会凭空多出几行。
+      expect(find.text('查看全部 4 条回复'), findsOneWidget);
+      expect(find.textContaining('楼中楼'), findsNothing);
+    });
   });
 }

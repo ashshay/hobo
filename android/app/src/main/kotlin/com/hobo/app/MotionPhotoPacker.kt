@@ -37,20 +37,355 @@ object MotionPhotoPacker {
         val jpeg = ensureJpeg(imageBytes)
         val (mp4File, shouldDelete) = ensureMp4(videoFile, cacheDir)
         try {
-            val videoLength = mp4File.length()
-            if (videoLength <= 0L) error("实况视频文件为空")
-            val xmpXml = buildMotionPhotoXmp(videoLength)
+            if (mp4File.length() <= 0L) error("实况视频文件为空")
+            val rawMp4 = mp4File.readBytes()
+            // moov 必须落在 mdat 之前：微博给的实况视频是 moov-at-end（边下边播的排法），
+            // 相册解析动态照片时只看头部一小段，moov 在尾部就直接放弃、退化成普通照片。
+            val fastStart = makeFastStart(rawMp4)
+            // OPPO（ColorOS 相册）还要求两样私货：moov 里的 `lpex` box，以及文件末尾的
+            // `uuid` 尾巴（cameralbum! + 43 字节 tail）。缺一则只当普通 JPEG。
+            val withLpex = insertOppoLpexBox(fastStart)
+            val trailer = buildOppoTrailer(System.currentTimeMillis())
+            val videoBytes = withLpex + trailer
+            val videoLength = videoBytes.size.toLong()
+            val xmpXml = buildMotionPhotoXmp(
+                videoLength = withLpex.size.toLong(),
+                opVideoLength = videoLength,
+            )
             val patchedJpeg = injectXmpIntoJpeg(jpeg, xmpXml)
-            output.write(patchedJpeg)
-            mp4File.inputStream().use { input ->
-                input.copyTo(output, bufferSize = 64 * 1024)
-            }
+            // MPF 的 MP Entry 里写的是「整张动态照片」的字节数，所以要先把最终尺寸算出来：
+            // 当前 JPEG + 即将插入的 MPF 段 + 视频。MPF 段长度固定（56 字节），先按 0 占位
+            // 算一次即可。
+            val mpfProbe = injectMpfIntojpeg(patchedJpeg, 0)
+            val finalJpeg = injectMpfIntojpeg(
+                patchedJpeg,
+                mpfProbe.size + videoBytes.size,
+            )
+            output.write(finalJpeg)
+            output.write(videoBytes)
             output.flush()
         } finally {
             if (shouldDelete && mp4File.exists()) {
                 mp4File.delete()
             }
         }
+    }
+
+    /**
+     * 把 `moov` 挪到 `mdat` 前面（faststart），并同步改写 `stco` / `co64` 里的数据偏移。
+     *
+     * 微博的实况视频是 **moov-at-end**：`ftyp → free → mdat → moov`。手机相册识别动态照片时
+     * 只读文件头一小段，见不到 `moov` 就当作普通 JPEG；这也是"文件结构看着全对、相册却不动"
+     * 的根因。任何不规则（多 mdat、64 位大小异常、没有偏移表）都原样返回，宁可不优化也别写坏。
+     */
+    fun makeFastStart(mp4: ByteArray): ByteArray {
+        return try {
+            relocateMoovFirst(mp4) ?: mp4
+        } catch (_: Throwable) {
+            mp4
+        }
+    }
+
+    private data class Box(val type: String, val offset: Int, val size: Int, val header: Int)
+
+    private fun topLevelBoxes(data: ByteArray): List<Box> {
+        val boxes = ArrayList<Box>()
+        var p = 0
+        while (p + 8 <= data.size) {
+            var size = readInt(data, p)
+            val type = String(data, p + 4, 4, Charsets.US_ASCII)
+            var header = 8
+            if (size == 1) {
+                if (p + 16 > data.size) return boxes
+                size = readLong(data, p + 8).toInt()
+                header = 16
+            } else if (size == 0) {
+                size = data.size - p
+            }
+            if (size < header || p + size > data.size) return boxes
+            boxes.add(Box(type, p, size, header))
+            p += size
+        }
+        return boxes
+    }
+
+    private fun relocateMoovFirst(mp4: ByteArray): ByteArray? {
+        val boxes = topLevelBoxes(mp4)
+        val moov = boxes.firstOrNull { it.type == "moov" } ?: return null
+        val mdat = boxes.firstOrNull { it.type == "mdat" } ?: return null
+        if (boxes.indexOf(moov) < boxes.indexOf(mdat)) return mp4 // 已经是 faststart
+
+        // mdat 的 64 位长度改写回 32 位（放得下时），相册对 64 位 mdat 的容忍度更差。
+        val mdatHeader = mdat.header
+        val mdatSize = mdat.size
+        val newMdatHeader = if (mdatSize - (mdatHeader - 8) <= Int.MAX_VALUE) 8 else mdatHeader
+        val newMdatSize = mdatSize - (mdatHeader - newMdatHeader)
+
+        val moovBinary = mp4.copyOfRange(moov.offset, moov.offset + moov.size)
+        val tables = chunkOffsetTables(moovBinary)
+        if (tables.isEmpty()) return null
+
+        val headSize = boxes.filter { it.type != "moov" && it.type != "mdat" }
+            .sumOf { it.size }
+        val newDataStart = headSize + moov.size + newMdatHeader
+        val oldDataStart = mdat.offset + mdatHeader
+        val delta = newDataStart - oldDataStart
+
+        for ((entries, count, width) in tables) {
+            for (k in 0 until count) {
+                val pos = entries + width * k
+                if (pos + width > moovBinary.size) return null
+                if (width == 4) {
+                    val v = readInt(moovBinary, pos)
+                    if (v + delta < 0) return null
+                    writeInt(moovBinary, pos, v + delta)
+                } else {
+                    val v = readLong(moovBinary, pos)
+                    writeLong(moovBinary, pos, v + delta)
+                }
+            }
+        }
+
+        val out = ByteArray(headSize + moov.size + newMdatSize)
+        var cursor = 0
+        for (box in boxes) {
+            if (box.type == "moov" || box.type == "mdat") continue
+            System.arraycopy(mp4, box.offset, out, cursor, box.size)
+            cursor += box.size
+        }
+        System.arraycopy(moovBinary, 0, out, cursor, moovBinary.size)
+        cursor += moovBinary.size
+        // mdat 头：size(4) 'mdat'(4)
+        writeInt(out, cursor, newMdatSize)
+        "mdat".toByteArray(Charsets.US_ASCII).copyInto(out, cursor + 4)
+        cursor += newMdatHeader
+        System.arraycopy(mp4, oldDataStart, out, cursor, mdatSize - mdatHeader)
+        return out
+    }
+
+    /** moov 里所有 `stco` / `co64` 偏移表：返回 (表项起点, 项数, 每项字节数)。 */
+    private fun chunkOffsetTables(moov: ByteArray): List<Triple<Int, Int, Int>> {
+        val tables = ArrayList<Triple<Int, Int, Int>>()
+        for ((tag, width) in listOf("stco" to 4, "co64" to 8)) {
+            val tagBytes = tag.toByteArray(Charsets.US_ASCII)
+            var i = 0
+            while (i + 4 <= moov.size) {
+                if (moov[i] == tagBytes[0] && moov[i + 1] == tagBytes[1] &&
+                    moov[i + 2] == tagBytes[2] && moov[i + 3] == tagBytes[3]
+                ) {
+                    val box = i - 4
+                    if (box >= 0) {
+                        val size = readInt(moov, box)
+                        val count = readInt(moov, box + 12)
+                        val entries = box + 16
+                        if (size > 0 && box + size <= moov.size &&
+                            count >= 0 && entries + count * width <= moov.size
+                        ) {
+                            tables.add(Triple(entries, count, width))
+                        }
+                    }
+                    i += 4
+                } else {
+                    i++
+                }
+            }
+        }
+        return tables
+    }
+
+    private fun readInt(data: ByteArray, at: Int): Int =
+        ((data[at].toInt() and 0xFF) shl 24) or
+            ((data[at + 1].toInt() and 0xFF) shl 16) or
+            ((data[at + 2].toInt() and 0xFF) shl 8) or
+            (data[at + 3].toInt() and 0xFF)
+
+    private fun writeInt(data: ByteArray, at: Int, value: Int) {
+        data[at] = ((value ushr 24) and 0xFF).toByte()
+        data[at + 1] = ((value ushr 16) and 0xFF).toByte()
+        data[at + 2] = ((value ushr 8) and 0xFF).toByte()
+        data[at + 3] = (value and 0xFF).toByte()
+    }
+
+    private fun readLong(data: ByteArray, at: Int): Long =
+        (readInt(data, at).toLong() shl 32) or (readInt(data, at + 4).toLong() and 0xFFFFFFFFL)
+
+    private fun writeLong(data: ByteArray, at: Int, value: Long) {
+        writeInt(data, at, (value ushr 32).toInt())
+        writeInt(data, at + 4, value.toInt())
+    }
+
+    /**
+     * 在 `moov` 末尾插入 OPPO 的 `lpex` box（`LivePhotoExtension` + JSON），并修正
+     * `stco`/`co64`：box 插在 moov 内部，其后的 mdat 整体后移，所有 chunk 偏移要加 delta。
+     *
+     * 载荷逐字段对齐 Z-LC 从真机 OPPO 样本提取的 `lpex_payload`（字段顺序一致）。
+     * 已有 `lpex` 时原样返回。
+     */
+    fun insertOppoLpexBox(mp4: ByteArray): ByteArray {
+        return try {
+            val boxes = topLevelBoxes(mp4)
+            val moov = boxes.firstOrNull { it.type == "moov" } ?: return mp4
+            val moovEnd = moov.offset + moov.size
+            val hasLpex = topLevelBoxesIn(mp4, moov.offset + moov.header, moovEnd)
+                .any { it.type == "lpex" }
+            if (hasLpex) return mp4
+
+            val payload = buildLpexPayload(mp4)
+            val box = ByteArray(8 + payload.size)
+            writeInt(box, 0, box.size)
+            "lpex".toByteArray(Charsets.US_ASCII).copyInto(box, 4)
+            payload.copyInto(box, 8)
+
+            val out = ByteArray(mp4.size + box.size)
+            System.arraycopy(mp4, 0, out, 0, moovEnd)
+            System.arraycopy(box, 0, out, moovEnd, box.size)
+            System.arraycopy(mp4, moovEnd, out, moovEnd + box.size, mp4.size - moovEnd)
+            // moov 变大
+            writeInt(out, moov.offset, moov.size + box.size)
+            // moov 之后的数据整体后移：chunk offset 全部 + box.size
+            val moovBinary = out.copyOfRange(moov.offset, moov.offset + moov.size + box.size)
+            shiftChunkOffsets(moovBinary, box.size)
+            System.arraycopy(
+                moovBinary, 0, out, moov.offset, moovBinary.size,
+            )
+            out
+        } catch (_: Throwable) {
+            mp4
+        }
+    }
+
+    private fun topLevelBoxesIn(data: ByteArray, start: Int, end: Int): List<Box> {
+        val boxes = ArrayList<Box>()
+        var p = start
+        while (p + 8 <= end) {
+            var size = readInt(data, p)
+            val type = String(data, p + 4, 4, Charsets.US_ASCII)
+            var header = 8
+            if (size == 1) {
+                if (p + 16 > end) return boxes
+                size = readLong(data, p + 8).toInt()
+                header = 16
+            } else if (size == 0) {
+                size = end - p
+            }
+            if (size < header || p + size > end) return boxes
+            boxes.add(Box(type, p, size, header))
+            p += size
+        }
+        return boxes
+    }
+
+    /** 只在给定字节区间内给 stco/co64 加 delta（供 moov 内部改写用）。 */
+    private fun shiftChunkOffsets(moov: ByteArray, delta: Int) {
+        for ((entries, count, width) in chunkOffsetTables(moov)) {
+            for (k in 0 until count) {
+                val pos = entries + width * k
+                if (pos + width > moov.size) return
+                if (width == 4) {
+                    writeInt(moov, pos, readInt(moov, pos) + delta)
+                } else {
+                    writeLong(moov, pos, readLong(moov, pos) + delta)
+                }
+            }
+        }
+    }
+
+    /** `lpex` 载荷：`LivePhotoExtension` + 一段 JSON（字段与真机一致）。 */
+    private fun buildLpexPayload(mp4: ByteArray): ByteArray {
+        val (videoWidth, videoHeight) = videoDimensions(mp4)
+        val rotation = videoRotation(mp4)
+        val json = "{" +
+            "\"coverFramePts\":0," +
+            "\"cropRect\":[0,0,$videoWidth,$videoHeight]," +
+            "\"desc\":\"OppoMotionVideoExt\"," +
+            "\"matrixCount\":0," +
+            "\"originPhotoSize\":[$videoWidth,$videoHeight]," +
+            "\"photoCropFactor\":1.0," +
+            "\"photoCropMatrix\":[1,0,0,0,1,0,0,0,1]," +
+            "\"photoCropRect\":[0,0,$videoWidth,$videoHeight]," +
+            "\"photoEisCropFactor\":[1.0,1.0]," +
+            "\"photoEisMatrix\":[1,0,0,0,1,0,0,0,1]," +
+            "\"subVideoScaleFactor\":0.5," +
+            "\"version\":1," +
+            "\"videoOrientation\":$rotation," +
+            "\"videoSize\":[$videoWidth,$videoHeight]}"
+        val head = "LivePhotoExtension".toByteArray(Charsets.US_ASCII)
+        return head + json.toByteArray(Charsets.UTF_8)
+    }
+
+    /** 从 stsd 里读视频宽高（读不到给 0，与真机缺信息时的行为一致）。 */
+    private fun videoDimensions(mp4: ByteArray): Pair<Int, Int> {
+        val stsd = indexOf(mp4, "stsd")
+        if (stsd < 0 || stsd + 36 > mp4.size) return 0 to 0
+        val w = readU16(mp4, stsd + 32)
+        val h = readU16(mp4, stsd + 34)
+        return w to h
+    }
+
+    private fun videoRotation(mp4: ByteArray): Int {
+        // tkhd matrix 里的旋转需要逐字节解析；这里保守给 0（竖屏视频由播放器按 matrix 处理）。
+        return 0
+    }
+
+    private fun indexOf(data: ByteArray, text: String): Int {
+        val needle = text.toByteArray(Charsets.US_ASCII)
+        var i = 0
+        val last = data.size - needle.size
+        while (i <= last) {
+            var match = true
+            for (k in needle.indices) {
+                if (data[i + k] != needle[k]) {
+                    match = false
+                    break
+                }
+            }
+            if (match) return i + 4 // 指向 type 之后的内容起点
+            i++
+        }
+        return -1
+    }
+
+    private fun readU16(data: ByteArray, at: Int): Int =
+        ((data[at].toInt() and 0xFF) shl 8) or (data[at + 1].toInt() and 0xFF)
+
+    /**
+     * 文件末尾的 OPPO/vivo 兼容尾巴：`[uuid box: size "uuid" payload]`，
+     * payload = `vivoMediaExtInfovivo` + JSON + u32(jsonLen) + `cameralbum!` +
+     * u32(tailLen+4) + tail（`motionphoto` + 17×'0' + FFFFFFFF + 11 字节 magic）。
+     */
+    private fun buildOppoTrailer(imageTimeMs: Long): ByteArray {
+        val json = "{" +
+            "\"com.android.camera.imageTime\":$imageTimeMs," +
+            "\"com.vivo.gallery.file.convert\":10004," +
+            "\"com.android.camera.livephoto\":\"motionphoto00000000000000000\"," +
+            "\"version\":2200}"
+        val jsonBytes = json.toByteArray(Charsets.UTF_8)
+        val id = "motionphoto00000000000000000".toByteArray(Charsets.US_ASCII)
+        val magic = byteArrayOf(
+            0x1B, 0x2A, 0x39, 0x48, 0x57, 0x66, 0x75, 0x84.toByte(), 0x93.toByte(),
+            0xA2.toByte(), 0xB3.toByte(),
+        )
+        val tail = ByteArray(43)
+        id.copyInto(tail, 0)
+        for (i in 28..31) tail[i] = 0xFF.toByte()
+        magic.copyInto(tail, 32)
+
+        val marker = "cameralbum!".toByteArray(Charsets.US_ASCII)
+        val prefix = "vivoMediaExtInfovivo".toByteArray(Charsets.US_ASCII)
+        val payload = ByteArray(prefix.size + jsonBytes.size + 4 + marker.size + 4 + tail.size)
+        var p = 0
+        prefix.copyInto(payload, p); p += prefix.size
+        jsonBytes.copyInto(payload, p); p += jsonBytes.size
+        writeInt(payload, p, jsonBytes.size); p += 4
+        marker.copyInto(payload, p); p += marker.size
+        writeInt(payload, p, tail.size + 4); p += 4
+        tail.copyInto(payload, p); p += tail.size
+
+        val box = ByteArray(8 + payload.size)
+        writeInt(box, 0, box.size)
+        "uuid".toByteArray(Charsets.US_ASCII).copyInto(box, 4)
+        payload.copyInto(box, 8)
+        return box
     }
 
     /** 确保静图是有效 JPEG，非 JPEG（如 WebP/PNG）先解码再转存为高质量 JPEG。 */
@@ -121,23 +456,36 @@ object MotionPhotoPacker {
             var rotation = 0
             muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
 
+            var videoTrackAdded = false
+            var audioTrackAdded = false
             for (i in 0 until trackCount) {
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
-                if (!mime.startsWith("video/") && !mime.startsWith("audio/")) {
-                    // 跳过 QuickTime 元数据轨道（如 meta / timed metadata），否则 MediaMuxer 会抛异常。
-                    continue
+                // 跳过 QuickTime 元数据轨道（如 meta / timed metadata），否则 MediaMuxer 会抛异常。
+                // 视频/音频各只取第一条：实况短视频偶尔带多条 video track，
+                // 多轨的 JPEG 动态照片部分相册会直接放弃识别，只当普通图片。
+                if (mime.startsWith("video/")) {
+                    if (videoTrackAdded) continue
+                    if (format.containsKey(MediaFormat.KEY_ROTATION)) {
+                        rotation = format.getInteger(MediaFormat.KEY_ROTATION)
+                    }
+                    if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                        val size = format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+                        if (size > maxBufferSize) maxBufferSize = size
+                    }
+                    trackMap[i] = muxer.addTrack(format)
+                    extractor.selectTrack(i)
+                    videoTrackAdded = true
+                } else if (mime.startsWith("audio/")) {
+                    if (audioTrackAdded) continue
+                    if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                        val size = format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+                        if (size > maxBufferSize) maxBufferSize = size
+                    }
+                    trackMap[i] = muxer.addTrack(format)
+                    extractor.selectTrack(i)
+                    audioTrackAdded = true
                 }
-                if (mime.startsWith("video/") && format.containsKey(MediaFormat.KEY_ROTATION)) {
-                    rotation = format.getInteger(MediaFormat.KEY_ROTATION)
-                }
-                if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                    val size = format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
-                    if (size > maxBufferSize) maxBufferSize = size
-                }
-                val dstTrack = muxer.addTrack(format)
-                trackMap[i] = dstTrack
-                extractor.selectTrack(i)
             }
             if (trackMap.isEmpty()) error("未找到可封装的音视频轨道")
             if (rotation != 0) muxer.setOrientationHint(rotation)
@@ -184,12 +532,34 @@ object MotionPhotoPacker {
         }
     }
 
-    /** 生成兼顾 Motion Photo V1 与 Legacy MicroVideo 的 XMP 元数据。 */
-    fun buildMotionPhotoXmp(videoLength: Long): String = """
+    /**
+     * 生成 Motion Photo 的 XMP 元数据（OPPO 优先，兼容 Google / 小米）。
+     *
+     * OPPO 的相册（ColorOS / com.coloros.gallery3d）不认纯 Google 的 Motion Photo：
+     * 它要求 `OpCamera`（`http://ns.oplus.com/photos/1.0/camera/`）私有字段
+     * （`MotionPhotoOwner="oplus"`、`OLivePhotoVersion="2"`、`VideoLength=…`、
+     * `MotionPhotoEnable="True"`），并用 `Camera:` 前缀读 Google 那组字段。
+     * 模板逐字段对齐 Z-LC 从真机 OPPO 样本提取的 `OppoHeadNonHdr` 结构。
+     *
+     * 同时保留：
+     * - `GCamera:` 前缀的 Google 字段（小米 / Google 相册用）；
+     * - Legacy `MicroVideo*`（更老的 ROM）；
+     * - `Item:Length="0"` + `Item:Padding="0"` 的主图项（OPPO / 小米样本都是这样写的）。
+     */
+    fun buildMotionPhotoXmp(
+        videoLength: Long,
+        /** 视频轨（含尾部 trailer）的总字节数，OPPO 的 `OpCamera:VideoLength` 用它。 */
+        opVideoLength: Long = videoLength,
+    ): String {
+        val cameraNs = "http://ns.google.com/photos/1.0/camera/"
+        return """
         <x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Adobe XMP Core 5.1.0-jc003">
           <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
             <rdf:Description rdf:about=""
-                xmlns:GCamera="http://ns.google.com/photos/1.0/camera/"
+                xmlns:GCamera="$cameraNs"
+                xmlns:Camera="$cameraNs"
+                xmlns:OpCamera="http://ns.oplus.com/photos/1.0/camera/"
+                xmlns:VCamera="http://ns.vivo.com/photos/1.0/camera/"
                 xmlns:Container="http://ns.google.com/photos/1.0/container/"
                 xmlns:Item="http://ns.google.com/photos/1.0/container/item/"
                 GCamera:MotionPhoto="1"
@@ -198,7 +568,18 @@ object MotionPhotoPacker {
                 GCamera:MicroVideo="1"
                 GCamera:MicroVideoVersion="1"
                 GCamera:MicroVideoOffset="$videoLength"
-                GCamera:MicroVideoPresentationTimestampUs="0">
+                GCamera:MicroVideoPresentationTimestampUs="0"
+                Camera:MotionPhoto="1"
+                Camera:MotionPhotoVersion="1"
+                Camera:MotionPhotoPresentationTimestampUs="0"
+                OpCamera:MotionPhotoPrimaryPresentationTimestampUs="0"
+                OpCamera:MotionPhotoOwner="oplus"
+                OpCamera:OLivePhotoVersion="2"
+                OpCamera:VideoLength="$opVideoLength"
+                OpCamera:MotionPhotoEnable="True"
+                VCamera:VMotionPhotoVersion="1"
+                VCamera:VMediaKitVersion="1.0.0.8"
+                Container:Version="1">
               <Container:Directory>
                 <rdf:Seq>
                   <rdf:li rdf:parseType="Resource">
@@ -221,10 +602,121 @@ object MotionPhotoPacker {
           </rdf:RDF>
         </x:xmpmeta>
     """.trimIndent()
+    }
 
     /**
      * 在 JPEG 头部（APP0/EXIF 之后、SOS 之前）插入 XMP APP1 段，同时移除已有 XMP 段避免冲突。
      */
+    /**
+     * 在 JPEG 里插入 MPF（Multi-Picture Format）APP2 段：OPPO 相册要求动态照片带这一段
+     * （`NumberOfImages=1` 的 Baseline Primary），缺了只当普通 JPEG。
+     *
+     * 结构与 `oppo-live-photo-maker` 的实现一致：TIFF 头 + 3 项 IFD
+     * （MPFVersion / NumberOfImages / MPEntry）+ 一条 16 字节 MP Entry。
+     * [imageSize] 是**整张动态照片**的字节数（JPEG + MPF + 视频），按规范写在 MP Entry 里。
+     */
+    fun injectMpfIntojpeg(jpeg: ByteArray, imageSize: Int): ByteArray {
+        val seg = buildMpfSegment(imageSize)
+        val at = findAppInsertionPoint(jpeg)
+        val out = ByteArray(jpeg.size + seg.size)
+        System.arraycopy(jpeg, 0, out, 0, at)
+        System.arraycopy(seg, 0, out, at, seg.size)
+        System.arraycopy(jpeg, at, out, at + seg.size, jpeg.size - at)
+        return out
+    }
+
+    private fun buildMpfSegment(imageSize: Int): ByteArray {
+        // TIFF 头（大端）+ IFD@8
+        val tiff = byteArrayOf(0x4D, 0x4D, 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08)
+        val mpEntryOffset = 8 + 2 + 3 * 12 + 4
+        val body = ByteArray(4 + 8 + 2 + 36 + 4 + 16)
+        var p = 0
+        // "MPF "
+        body[p++] = 0x4D; body[p++] = 0x50; body[p++] = 0x46; body[p++] = 0x00
+        System.arraycopy(tiff, 0, body, p, tiff.size); p += tiff.size
+        // IFD: count = 3
+        writeU16(body, p, 3); p += 2
+        // 0xB000 MPFVersion, type UNDEFINED(7), count 4, value "0100"
+        writeU16(body, p, 0xB000); p += 2
+        writeU16(body, p, 7); p += 2
+        writeU32(body, p, 4); p += 4
+        body[p++] = 0x30; body[p++] = 0x31; body[p++] = 0x30; body[p++] = 0x30
+        // 0xB001 NumberOfImages, type LONG(4), count 1, value 1
+        writeU16(body, p, 0xB001); p += 2
+        writeU16(body, p, 4); p += 2
+        writeU32(body, p, 1); p += 4
+        writeU32(body, p, 1); p += 4
+        // 0xB002 MPEntry, type UNDEFINED(7), count 16, offset = mpEntryOffset
+        writeU16(body, p, 0xB002); p += 2
+        writeU16(body, p, 7); p += 2
+        writeU32(body, p, 16); p += 4
+        writeU32(body, p, mpEntryOffset); p += 4
+        // next IFD = 0
+        writeU32(body, p, 0); p += 4
+        // MP Entry：attribute 0x00030000（Baseline MP Primary）、size、offset 0、dep 0、desc 0
+        writeU32(body, p, 0x00030000); p += 4
+        writeU32(body, p, imageSize); p += 4
+        writeU32(body, p, 0); p += 4
+        writeU16(body, p, 0); p += 2
+        writeU16(body, p, 0); p += 2
+
+        val segLen = body.size + 2
+        val segment = ByteArray(2 + 2 + body.size)
+        segment[0] = 0xFF.toByte()
+        segment[1] = 0xE2.toByte()
+        writeU16(segment, 2, segLen)
+        System.arraycopy(body, 0, segment, 4, body.size)
+        return segment
+    }
+
+    /** 最后一个 APPn 段之后、DQT/DHT/SOF/SOS 之前，是插 APP2 的合法位置。 */
+    private fun findAppInsertionPoint(jpeg: ByteArray): Int {
+        if (jpeg.size < 4 || (jpeg[0].toInt() and 0xFF) != 0xFF ||
+            (jpeg[1].toInt() and 0xFF) != 0xD8
+        ) {
+            return 0
+        }
+        var i = 2
+        var lastAppEnd = 2
+        while (i < jpeg.size - 1) {
+            while (i + 1 < jpeg.size && (jpeg[i].toInt() and 0xFF) == 0xFF &&
+                (jpeg[i + 1].toInt() and 0xFF) == 0xFF
+            ) {
+                i++
+            }
+            if (i >= jpeg.size - 1 || (jpeg[i].toInt() and 0xFF) != 0xFF) return lastAppEnd
+            val marker = jpeg[i + 1].toInt() and 0xFF
+            if (marker == 0xDA || marker == 0xD9) return lastAppEnd
+            if (marker in 0xC0..0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC) {
+                return lastAppEnd
+            }
+            if (marker == 0xDB || marker == 0xC4) return lastAppEnd
+            if (marker == 0x01 || marker in 0xD0..0xD7) {
+                i += 2
+                continue
+            }
+            if (i + 4 > jpeg.size) return lastAppEnd
+            val segLen = ((jpeg[i + 2].toInt() and 0xFF) shl 8) or
+                (jpeg[i + 3].toInt() and 0xFF)
+            if (segLen < 2 || i + 2 + segLen > jpeg.size) return lastAppEnd
+            i += 2 + segLen
+            lastAppEnd = i
+        }
+        return lastAppEnd
+    }
+
+    private fun writeU16(dst: ByteArray, at: Int, value: Int) {
+        dst[at] = ((value ushr 8) and 0xFF).toByte()
+        dst[at + 1] = (value and 0xFF).toByte()
+    }
+
+    private fun writeU32(dst: ByteArray, at: Int, value: Int) {
+        dst[at] = ((value ushr 24) and 0xFF).toByte()
+        dst[at + 1] = ((value ushr 16) and 0xFF).toByte()
+        dst[at + 2] = ((value ushr 8) and 0xFF).toByte()
+        dst[at + 3] = (value and 0xFF).toByte()
+    }
+
     fun injectXmpIntoJpeg(jpeg: ByteArray, xmpXml: String): ByteArray {
         val xmpBytes = xmpXml.toByteArray(Charsets.UTF_8)
         val payloadLength = 2 + xmpHeader.size + xmpBytes.size

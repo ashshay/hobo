@@ -115,6 +115,25 @@ class _SettingsPageState extends State<SettingsPage> {
                 showChevron: true,
                 onPressed: () => openDockGlassSettings(context),
               ),
+              // 这一行要"开关也点得动、整行也能点开三选一"：`HoboRow` 自己带
+              // `onPressed` 时，里面的 `PressSurface` 会在按下时先抢走点击，
+              // 尾部开关永远收不到。所以开关留给 `Switch`，整行的手势留在外面。
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _pickTabletLayout(settings),
+                child: HoboRow(
+                  title: '平板模式',
+                  subtitle: _tabletSummary(context, settings),
+                  leading: const GlyphIcon(HoboGlyphs.tablet, size: 20),
+                  trailing: Switch(
+                    value: context.usesNavigationRail,
+                    onChanged: (on) => settings.applyTabletLayout(
+                      on ? TabletLayout.tablet : TabletLayout.phone,
+                    ),
+                  ),
+                  showChevron: true,
+                ),
+              ),
               HoboRow(
                 title: '应用图标',
                 subtitle: settings.iconShape.label,
@@ -313,11 +332,47 @@ class _SettingsPageState extends State<SettingsPage> {
                       color: context.colorScheme.onSurfaceVariant,
                     ),
                   ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Text(
+                        '行距与留白',
+                        style: AppTextStyle.subheadline.of(context),
+                      ),
+                      const Spacer(),
+                      Text(
+                        '${(settings.commentSpacing * 100).round()}%',
+                        style: AppTextStyle.caption1.of(context).copyWith(
+                          color: context.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      if ((settings.commentSpacing - 1).abs() >= 0.001)
+                        TextButton(
+                          onPressed: () => settings.applyCommentSpacing(1),
+                          child: const Text('重置'),
+                        ),
+                    ],
+                  ),
+                  // 滑杆直接调楼间距与楼内留白，下面的预览同一条数值，拖到哪看到哪。
+                  Slider(
+                    value: settings.commentSpacing.clamp(
+                      minCommentSpacing,
+                      maxCommentSpacing,
+                    ),
+                    min: minCommentSpacing,
+                    max: maxCommentSpacing,
+                    divisions:
+                        ((maxCommentSpacing - minCommentSpacing) * 20).round(),
+                    onChanged: settings.applyCommentSpacing,
+                  ),
                 ],
               ),
             ),
           ),
-          CommentStylePreview(style: settings.commentStyle),
+          CommentStylePreview(
+            style: settings.commentStyle,
+            spacing: settings.commentSpacing,
+          ),
           HoboSection(
             title: '更新',
             children: [
@@ -470,6 +525,18 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   String get _version => Updater.versionLabel;
+
+  /// 「平板模式」的副标题：说清现在是什么形态、为什么。
+  String _tabletSummary(BuildContext context, Settings settings) {
+    final tablet = context.usesNavigationRail;
+    return switch (settings.tabletLayout) {
+      TabletLayout.auto => tablet
+          ? '跟随屏幕 · 当前是平板形态（侧栏${context.canShowTwoPane ? ' + 双栏' : ''}）'
+          : '跟随屏幕 · 当前是手机形态（底栏 + 单栏）',
+      TabletLayout.tablet => '已强制平板：窄屏也用侧栏，宽 ≥ 720dp 才开双栏',
+      TabletLayout.phone => '已强制手机：平板也用底栏 + 单栏',
+    };
+  }
 
   String _fontSummary(Settings settings) {
     String pct(FontCategory category) =>
@@ -666,6 +733,29 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
       ],
     );
+  }
+
+  /// 选屏幕形态：跟随屏幕 / 总是平板 / 总是手机。
+  Future<void> _pickTabletLayout(Settings settings) async {
+    final picked = await showHoboChoices<TabletLayout>(
+      context,
+      title: '平板模式',
+      choices: [
+        for (final option in TabletLayout.values)
+          HoboChoice(
+            value: option,
+            label: option.label,
+            subtitle: switch (option) {
+              TabletLayout.auto => '按屏幕尺寸自动切换：短边 ≥ 600dp 用平板形态',
+              TabletLayout.tablet => '任何屏幕都用侧栏；宽 ≥ 720dp 时再开双栏',
+              TabletLayout.phone => '任何屏幕都用底栏 + 单栏，铺满整屏',
+            },
+            selected: option == settings.tabletLayout,
+          ),
+      ],
+    );
+    if (picked == null) return;
+    settings.applyTabletLayout(picked);
   }
 
   Future<void> _checkUpdate() async {
@@ -1099,9 +1189,16 @@ class _AccentDialogState extends State<_AccentDialog> {
 
 /// 评论区样式预览：渲染的就是详情页那个 [CommentTile]，样例文字和博主固定。
 class CommentStylePreview extends StatelessWidget {
-  const CommentStylePreview({super.key, required this.style});
+  const CommentStylePreview({
+    super.key,
+    required this.style,
+    this.spacing = 1,
+  });
 
   final CommentStyle style;
+
+  /// 与滑杆同一个数值：拖到哪，下面这一楼就松/紧到哪。
+  final double spacing;
 
   static const _author = User(id: 'preview-author', name: '深思');
   static const _comment = Comment(
@@ -1111,6 +1208,19 @@ class CommentStylePreview extends StatelessWidget {
     createdAt: '刚刚',
     likes: 42,
     replyCount: 3,
+    // 带两条样例楼中楼：两种样式都该看得到这块预览，切过去一眼就能比。
+    replies: [
+      Comment(
+        id: 'preview-reply-1',
+        user: User(id: 'preview-u2', name: '刹那之夜'),
+        textHtml: '这条是楼中楼回复的样例',
+      ),
+      Comment(
+        id: 'preview-reply-2',
+        user: User(id: 'preview-u3', name: '瓜哒老付'),
+        textHtml: '卡片和融合都显示这一块',
+      ),
+    ],
   );
 
   @override
@@ -1145,6 +1255,7 @@ class CommentStylePreview extends StatelessWidget {
             comment: _comment,
             authorId: _author.id,
             style: style,
+            spacing: spacing,
             onOpenReplies: () {},
           ),
         ],
