@@ -40,6 +40,9 @@ android {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
+            // 兼容优先：部分真机的 Vulkan/GPU 驱动在 Impeller 下启动即崩，
+            // release 暂时回退到与 debug 相同的 Skia 渲染路径。
+            manifestPlaceholders["enableImpeller"] = "false"
         }
     }
 }
