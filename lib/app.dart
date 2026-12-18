@@ -6,14 +6,19 @@ import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
 import 'data/follow_tags.dart';
+import 'data/custom_images.dart';
+import 'data/monet_color.dart';
 import 'data/notice_center.dart';
 import 'data/repo.dart';
 import 'data/settings.dart';
 import 'data/store.dart';
 import 'ui/chrome.dart';
+import 'ui/hue_cycle.dart';
 import 'ui/localizations.dart';
+import 'ui/scroll_activity.dart';
 import 'ui/shell.dart';
 import 'ui/theme.dart';
+import 'ui/widgets/app_background.dart';
 
 /// 不画拉伸回弹的滚动行为：夹边滚动 + 原生滚动条，省掉每帧的全屏滤镜。
 class _HoboScrollBehavior extends ScrollBehavior {
@@ -52,15 +57,28 @@ class HoboApp extends StatefulWidget {
 
 class _HoboAppState extends State<HoboApp> {
   final Map<String, ThemeData> _themes = {};
-  Timer? _hueTimer;
+  final Map<String, ({int step, ThemeData theme})> _cycleThemes = {};
+
+  /// 根级滚动开关：色相循环在滚动期间不跳拍。
+  final ScrollActivityGate _scrollGate = ScrollActivityGate();
+  late final HueCycleDriver _hue;
   Color? _monetLight;
   Color? _monetDark;
+
+  /// 从自定义背景图取到的浅 / 深两档 Monet 种子；种子色变过就重算一次。
+  ({int light, int dark})? _imageMonetSeeds;
+  int _imageMonetBase = 0;
+  String _seedTriedPath = '';
 
   @override
   void initState() {
     super.initState();
-    widget.settings.addListener(_syncHueTimer);
-    _syncHueTimer();
+    _hue = HueCycleDriver(paused: _huePaused, recover: _scrollGate.reset);
+    _hue.addListener(_onHueTick);
+    widget.settings.addListener(_onSettingsChanged);
+    _refreshImageMonet();
+    _syncHueCycle();
+    _ensureBackgroundSeed();
     unawaited(_loadMonet());
   }
 
@@ -72,6 +90,8 @@ class _HoboAppState extends State<HoboApp> {
       setState(() {
         _monetLight = seeds.light;
         _monetDark = seeds.dark;
+        _themes.clear();
+        _cycleThemes.clear();
       });
     } on Object {
       // 旧系统或非 Android：没有壁纸取色，保持默认强调色。
@@ -80,44 +100,137 @@ class _HoboAppState extends State<HoboApp> {
 
   @override
   void dispose() {
-    widget.settings.removeListener(_syncHueTimer);
-    _hueTimer?.cancel();
+    widget.settings.removeListener(_onSettingsChanged);
+    _hue
+      ..removeListener(_onHueTick)
+      ..dispose();
     super.dispose();
   }
 
-  /// 强调色选了「Jeb_」才需要按帧刷新色相，其余情况完全不重建。
-  void _syncHueTimer() {
-    final cycling = widget.settings.accentColor == accentHueCycle;
-    if (cycling && _hueTimer == null) {
-      _hueTimer = Timer.periodic(const Duration(milliseconds: 140), (_) {
-        if (mounted) setState(() {});
-      });
-    } else if (!cycling && _hueTimer != null) {
-      _hueTimer?.cancel();
-      _hueTimer = null;
+  void _onHueTick() {
+    if (mounted) setState(() {});
+  }
+
+  /// 色相跳步前要确认的两件事：应用在前台，且用户没有在滚动。
+  bool _huePaused() {
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (state != null && state != AppLifecycleState.resumed) return true;
+    return _scrollGate.isScrolling;
+  }
+
+  /// 强调色选了「Jeb_」才需要按拍刷新色相，其余情况完全不重建。
+  ///
+  /// 从背景图取色开启时以图里的颜色为准，色相循环跟着停下。
+  void _syncHueCycle() {
+    if (widget.settings.accentColor == accentHueCycle &&
+        !_imageMonetActive(widget.settings)) {
+      _hue.start();
+    } else {
+      _hue.stop();
     }
   }
 
+  void _onSettingsChanged() {
+    _refreshImageMonet();
+    _syncHueCycle();
+    if (!widget.settings.backgroundMonet) _seedTriedPath = '';
+    _ensureBackgroundSeed();
+  }
+
+  /// 种子色存档变了才重新生成浅 / 深两档，避免每次设置通知都跑一遍 HCT。
+  void _refreshImageMonet() {
+    final settings = widget.settings;
+    final base = settings.backgroundImagePath.isEmpty
+        ? 0
+        : settings.backgroundSeed;
+    if (base == _imageMonetBase) return;
+    _imageMonetBase = base;
+    _imageMonetSeeds = base == 0
+        ? null
+        : monetSeedsFromArgb(base);
+  }
+
+  /// 只选好背景图 / 刚打开开关时种子可能还是 0：异步从图片里取一次。
+  void _ensureBackgroundSeed() {
+    final settings = widget.settings;
+    final path = settings.backgroundImagePath;
+    if (!settings.backgroundMonet ||
+        settings.backgroundSeed != 0 ||
+        !storedImageExists(path) ||
+        _seedTriedPath == path) {
+      return;
+    }
+    _seedTriedPath = path;
+    unawaited(() async {
+      final seed = await extractMonetSeedFromFile(path);
+      if (!mounted || widget.settings.backgroundImagePath != path) return;
+      if (seed != 0 && widget.settings.backgroundSeed == 0) {
+        widget.settings.applyBackgroundSeed(seed);
+      } else if (seed == 0 && widget.settings.backgroundMonet) {
+        widget.settings.markBackgroundSeedFailed();
+      }
+    }());
+  }
+
+  /// 背景图取色是否在生效：开关开着、图片还在本地、种子也取到了。
+  bool _imageMonetActive(Settings settings) =>
+      settings.backgroundMonet &&
+      storedImageExists(settings.backgroundImagePath) &&
+      _imageMonetSeeds != null;
+
   ThemeData _themeFor(Brightness brightness) {
     final dark = brightness == Brightness.dark;
-    final configured = widget.settings.accentColor;
-    final monet = dark ? _monetDark : _monetLight;
-    // 默认（0）时优先跟随系统壁纸取色，并且直接拿 Monet 那一档当强调色。
-    final argb = configured == 0 && monet != null
-        ? monet.toARGB32()
-        : accentArgbAt(configured, dark: dark);
+    final settings = widget.settings;
+    final configured = settings.accentColor;
+    final style = settings.colorStyle;
+    final backdrop = storedImageExists(settings.backgroundImagePath);
+    final imageMonetActive = _imageMonetActive(settings);
+    if (!imageMonetActive && configured == accentHueCycle) {
+      return _cycleTheme(brightness, _hue.ticks % hueCycleSteps, style);
+    }
+    Color? exactAccent;
+    int argb;
+    if (imageMonetActive) {
+      // 背景图 Monet 取色：直接拿图里取出的浅 / 深种子当整套配色的种子与主色。
+      final seeds = _imageMonetSeeds!;
+      argb = dark ? seeds.dark : seeds.light;
+      exactAccent = Color(argb);
+    } else {
+      final monet = dark ? _monetDark : _monetLight;
+      // 默认（0）时优先跟随系统壁纸取色，并且直接拿 Monet 那一档当强调色。
+      argb = configured == 0 && monet != null
+          ? monet.toARGB32()
+          : accentArgbAt(configured, dark: dark);
+      exactAccent = configured == 0 ? monet : null;
+    }
     final scheme = hoboTheme(
       brightness: brightness,
       accentArgb: argb,
-      tintCards: widget.settings.monetCards && monet != null,
-      exactAccent: configured == 0 ? monet : null,
+      style: style,
+      exactAccent: exactAccent,
+      backdrop: backdrop,
     );
     // 字号与字重由 PrismApp 的独立作用域驱动，不放进 ThemeData 缓存键，
     // 避免调节滑块时触发全屏 ThemeCrossFade 截屏过渡。
     final key =
-        '${brightness.name}-${scheme.colorScheme.primary.toARGB32()}-${widget.settings.monetCards}';
+        '${brightness.name}-$argb-${style.index}-${backdrop ? 1 : 0}';
     if (_themes.length > 16) _themes.clear();
     return _themes.putIfAbsent(key, () => scheme);
+  }
+
+  /// 色相循环的 ThemeData：同一格内永远返回同一个对象。
+  ThemeData _cycleTheme(Brightness brightness, int step, ColorStyle style) {
+    final key = '${brightness.name}-${style.index}';
+    final cached = _cycleThemes[key];
+    if (cached != null && cached.step == step) return cached.theme;
+    final theme = hoboTheme(
+      brightness: brightness,
+      accentArgb: hueCycleArgb(step, dark: brightness == Brightness.dark),
+      style: style,
+    );
+    if (_cycleThemes.length > 8) _cycleThemes.clear();
+    _cycleThemes[key] = (step: step, theme: theme);
+    return theme;
   }
 
   @override
@@ -147,44 +260,67 @@ class _HoboAppState extends State<HoboApp> {
             2 => ThemeMode.dark,
             _ => ThemeMode.system,
           };
-          return PrismApp(
-            title: 'Hobo',
-            debugShowCheckedModeBanner: false,
-            theme: _themeFor(Brightness.light),
-            darkTheme: _themeFor(Brightness.dark),
-            themeMode: themeMode,
-            textScale: settings.fontScale,
-            minTextScale: fontScaleMin,
-            maxTextScale: fontScaleMax,
-            // 「模糊效果」是总开关：关掉时顶栏退回实色，底栏也不走玻璃 shader。
-            // 液态玻璃固定标准档，不再让用户分级。
-            liquidGlass: settings.blurEffects
-                ? LiquidGlassQuality.standard
-                : null,
-            localizationsDelegates: HoboUiLocalizations.delegates,
-            supportedLocales: const [Locale('zh', 'CN')],
-            locale: const Locale('zh', 'CN'),
-            // prism_ui 的顶栏与底栏都从 ViewScope 判断是不是手机布局，少了它会直接断言。
-            builder: (context, child) => ScrollConfiguration(
-              // Android 的拉伸回弹会在每帧做 ImageFiltered 采样，模拟器的软件 GPU
-              // 顶不住（画面冻结）。这里统一用夹边滚动，去掉这层逐帧滤镜。
-              behavior: const _HoboScrollBehavior(),
-              // 「平板模式」决定这一棵树的形态：auto 交给屏幕尺寸，tablet / phone
-              // 直接钉死。触屏的弹窗口径不变，所以手机上强制平板也不会变桌面式弹窗。
-              child: AdaptiveLayoutScope(
-                layout: switch (settings.tabletLayout) {
-                  TabletLayout.auto => AdaptiveLayout.auto,
-                  TabletLayout.tablet => AdaptiveLayout.tablet,
-                  TabletLayout.phone => AdaptiveLayout.phone,
-                },
-                child: ViewScope(
-                  size: MediaQuery.sizeOf(context),
-                  isMobile: true,
-                  child: child ?? const SizedBox.shrink(),
-                ),
-              ),
+          return AppCorners(
+            scale: settings.cornerScale,
+            child: PrismApp(
+              title: 'Hobo',
+              debugShowCheckedModeBanner: false,
+              theme: _themeFor(Brightness.light),
+              darkTheme: _themeFor(Brightness.dark),
+              themeMode: themeMode,
+              // 色相循环每 600ms 换一次主题：这时不能让主题过渡把上一帧截图
+              // 叠在新主题上淡出——那层全屏快照正好压在滚动内容上，就是拖影。
+              themeCrossFade: settings.accentColor != accentHueCycle,
+              textScale: settings.fontScale,
+              minTextScale: fontScaleMin,
+              maxTextScale: fontScaleMax,
+              liquidGlass: settings.liquidGlassQuality,
+              localizationsDelegates: HoboUiLocalizations.delegates,
+              supportedLocales: const [Locale('zh', 'CN')],
+              locale: const Locale('zh', 'CN'),
+              // prism_ui 的顶栏与底栏都从 ViewScope 判断是不是手机布局，少了它会直接断言。
+              builder: (context, child) {
+                final size = MediaQuery.sizeOf(context);
+                final reduceMotion =
+                    (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ||
+                    settings.reduceMotion;
+                return ScrollActivityListener(
+                  gate: _scrollGate,
+                  child: MediaQuery(
+                    data: MediaQuery.of(
+                      context,
+                    ).copyWith(disableAnimations: reduceMotion),
+                    child: ScrollConfiguration(
+                      // Android 的拉伸回弹会在每帧做 ImageFiltered 采样，模拟器的软件 GPU
+                      // 顶不住（画面冻结）。这里统一用夹边滚动，去掉这层逐帧滤镜。
+                      behavior: const _HoboScrollBehavior(),
+                      // 「平板模式」决定这一棵树的形态：auto 交给屏幕尺寸，tablet / phone
+                      // 直接钉死。触屏的弹窗口径不变，所以手机上强制平板也不会变桌面式弹窗。
+                      child: AdaptiveLayoutScope(
+                        layout: switch (settings.tabletLayout) {
+                          TabletLayout.auto => AdaptiveLayout.auto,
+                          TabletLayout.tablet => AdaptiveLayout.tablet,
+                          TabletLayout.phone => AdaptiveLayout.phone,
+                        },
+                        child: ViewScope(
+                          size: size,
+                          isMobile: true,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            alignment: Alignment.topLeft,
+                            children: [
+                              const HoboAppBackground(),
+                              child ?? const SizedBox.shrink(),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+              home: const HoboShell(),
             ),
-            home: const HoboShell(),
           );
         },
       ),

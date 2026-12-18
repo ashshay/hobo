@@ -13,16 +13,23 @@ Future<T?> pushPage<T>(
   bool dragBack = true,
   bool capped = true,
 }) {
+  final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
   return Navigator.of(context).push<T>(
     CardPageRoute<T>(
       builder: (routeContext) {
         if (!capped) return page;
+        final background = Theme.of(routeContext).scaffoldBackgroundColor;
         return ContentColumn(
-          backgroundColor: Theme.of(routeContext).scaffoldBackgroundColor,
+          // 背景图模式下页面自己是半透明的，内容列不能再铺一层底色；
+          // 普通模式保持原来的不透明列底。
+          backgroundColor: background.a < 1
+              ? const Color(0x00000000)
+              : background,
           child: page,
         );
       },
       dragBackEnabled: dragBack,
+      reduceMotion: reduceMotion,
     ),
   );
 }
@@ -39,13 +46,18 @@ Future<T?> openDetail<T>(
   Object? selection,
   bool dragBack = true,
 }) {
+  final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
   final pane = DetailPaneScope.maybeOf(context);
   if (pane == null) {
     return pushPage<T>(context, page, dragBack: dragBack);
   }
   if (pane.owns(context)) {
     return Navigator.of(context).push<T>(
-      CardPageRoute<T>(builder: (_) => page, dragBackEnabled: dragBack),
+      CardPageRoute<T>(
+        builder: (_) => page,
+        dragBackEnabled: dragBack,
+        reduceMotion: reduceMotion,
+      ),
     );
   }
   if (context.canShowTwoPane) {

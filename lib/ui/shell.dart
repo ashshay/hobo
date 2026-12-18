@@ -7,6 +7,7 @@ import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../data/notice_center.dart';
+import '../data/custom_images.dart';
 import '../data/repo.dart';
 import '../data/settings.dart';
 import '../data/update.dart';
@@ -218,7 +219,15 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
             ownAvatar: repo.hasSession() ? repo.ownAvatar() : '',
           ),
         );
-    final (:profileTabAvatar, :blurEffects, :dockGlassStyle, :glassStyle) =
+    final (
+      :profileTabAvatar,
+      :blurEffects,
+      :dockGlassStyle,
+      :glassStyle,
+      :dockStyle,
+      :autoHideBottomBar,
+      :backdrop,
+    ) =
         context.select<
           Settings,
           ({
@@ -226,6 +235,9 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
             bool blurEffects,
             DockGlassPreset dockGlassStyle,
             NavigationDockGlassStyle glassStyle,
+            NavigationDockStyle dockStyle,
+            bool autoHideBottomBar,
+            bool backdrop,
           })
         >(
           (s) => (
@@ -233,6 +245,9 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
             blurEffects: s.blurEffects,
             dockGlassStyle: s.dockGlassStyle,
             glassStyle: s.navigationDockGlassStyle,
+            dockStyle: s.navigationDockStyle,
+            autoHideBottomBar: s.autoHideBottomBar,
+            backdrop: storedImageExists(s.backgroundImagePath),
           ),
         );
     final dockAvatar = profileTabAvatar && hasSession ? ownAvatar : '';
@@ -262,7 +277,11 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
         unawaited(_requestExit());
       },
       child: Surface(
-        color: SurfaceLevel.page.colorOf(context.colorScheme),
+        // 背景图模式下壳层本身不再铺一层页面底色：页面只叠一层半透明表面，
+        // 否则壳层 + 页面两层叠起来背景图几乎透不出来。
+        color: backdrop
+            ? const Color(0x00000000)
+            : SurfaceLevel.page.colorOf(context.colorScheme),
         child: AdaptiveShellScaffold(
           body: buildShellContent(
             twoPane: twoPane,
@@ -298,20 +317,24 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
           tintSelection:
               blurEffects && dockGlassStyle == DockGlassPreset.crystal,
           glassStyle: glassStyle,
+          dockStyle: dockStyle,
           // 滚动隐藏只对底栏有意义：侧栏收起来等于把导航收没了。
           dockWrapper: (context, dock) => Selector<ChromeController, bool>(
             selector: (_, chrome) => chrome.hidden,
             child: dock,
-            builder: (_, hidden, child) => AnimatedSlide(
-              offset: hidden ? const Offset(0, 1) : Offset.zero,
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOutCubic,
-              child: AnimatedLiquidGlassFade(
-                opacity: hidden ? 0 : 1,
-                duration: const Duration(milliseconds: 160),
-                child: child,
-              ),
-            ),
+            builder: (_, hidden, child) {
+              final hide = hidden && autoHideBottomBar;
+              return AnimatedSlide(
+                offset: hide ? const Offset(0, 1) : Offset.zero,
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                child: AnimatedLiquidGlassFade(
+                  opacity: hide ? 0 : 1,
+                  duration: const Duration(milliseconds: 160),
+                  child: child,
+                ),
+              );
+            },
           ),
         ),
       ),

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -5,14 +7,17 @@ import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../data/custom_images.dart';
 import '../../data/follow_tags.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
+import '../../data/settings.dart';
 import '../chrome.dart';
 import '../routes.dart';
 import '../theme.dart' show formatCount;
 import '../widgets/captcha_dialog.dart';
 import '../widgets/common.dart';
+import '../widgets/custom_cover_actions.dart';
 import '../widgets/feed_list.dart';
 import '../widgets/glyphs.dart';
 import '../widgets/image_actions.dart';
@@ -582,6 +587,10 @@ class _ProfilePageState extends State<ProfilePage>
       );
     }
     final topInset = MediaQuery.paddingOf(context).top;
+    final customCover = context.select<Settings, String>(
+      (settings) => settings.profileCoverFor(_uid),
+    );
+    final isSelf = _isSelf;
     final actions = <ProfileHeaderAction>[
       (glyph: HoboGlyphs.more, tooltip: '更多', onPressed: () => _showMore(user)),
       if (!widget.showBack)
@@ -619,6 +628,18 @@ class _ProfilePageState extends State<ProfilePage>
                     showBack: widget.showBack,
                     onBack: () => Navigator.of(context).maybePop(),
                     actions: actions,
+                    onAvatarTap: user.avatar.isEmpty
+                        ? null
+                        : () => openImages(
+                            context,
+                            pics: [
+                              Pic(thumb: user.avatar, large: user.avatar),
+                            ],
+                          ),
+                    customCoverPath: customCover,
+                    onCoverTap: isSelf
+                        ? () => chooseProfileCover(context, _uid)
+                        : null,
                   ),
                 ),
                 SliverToBoxAdapter(child: _intro(user)),
@@ -935,11 +956,13 @@ class _ProfilePageState extends State<ProfilePage>
   Future<void> _showMore(User user) async {
     final repo = context.read<Repo>();
     final tags = context.read<FollowTags>();
+    final settings = context.read<Settings>();
     final current = tags.tagOf(user.id);
     final actions = <(String, VoidCallback)>[];
     final self = _isSelf;
     if (!self && user.id.isNotEmpty) {
       actions.add(('关注', () => _toggleFollow()));
+      actions.add(('设置备注', () => _editRemark(user)));
       for (final tag in FollowTag.values) {
         actions.add((
           current == tag ? '取消${tag.menuLabel}' : '标记为${tag.menuLabel}',
@@ -955,8 +978,40 @@ class _ProfilePageState extends State<ProfilePage>
         ));
       }
     }
+    if (self && user.id.isNotEmpty) {
+      final hasCustomCover = storedImageExists(
+        settings.profileCoverFor(user.id),
+      );
+      actions.add((
+        hasCustomCover ? '更换个人页头图' : '设置个人页头图',
+        () {
+          unawaited(pickProfileCover(context, user.id));
+        },
+      ));
+      if (hasCustomCover) {
+        actions.add((
+          '恢复默认头图',
+          () {
+            unawaited(resetProfileCover(context, user.id));
+          },
+        ));
+      }
+    }
     actions.addAll([('复制主页链接', _copyLink), ('刷新主页', _refresh)]);
     await showHoboActionSheet(context, title: user.name, actions: actions);
+  }
+
+  /// 本地备注：留空输入框即清除；只存本机，不写回微博。
+  Future<void> _editRemark(User user) async {
+    final settings = context.read<Settings>();
+    final value = await showHoboInputDialog(
+      context,
+      title: '设置备注',
+      initial: settings.remarkForUser(user.id),
+      hint: '留空清除备注',
+    );
+    if (value == null || !mounted) return;
+    settings.applyUserRemark(user.id, value);
   }
 }
 

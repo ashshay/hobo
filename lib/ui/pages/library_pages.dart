@@ -567,7 +567,7 @@ class _DraftThumbs extends StatelessWidget {
         for (var i = 0; i < shown.length; i++) ...[
           if (i > 0) const SizedBox(width: 6),
           ClipRSuperellipse(
-            borderRadius: BorderRadius.circular(AppCorner.sm),
+            borderRadius: BorderRadius.circular(context.corner(AppCorner.sm)),
             child: SizedBox(
               width: 52,
               height: 52,

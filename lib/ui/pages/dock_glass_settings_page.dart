@@ -487,7 +487,7 @@ class _SpectrumPreviewCard extends StatelessWidget {
                         Color(0xFFFF7A45),
                       ],
               ),
-              shape: AppShape.all(AppCorner.md),
+              shape: AppShape.all(context.corner(AppCorner.md)),
             ),
             padding: const EdgeInsets.all(14),
             child: Column(
@@ -586,7 +586,7 @@ class _ColorRibbonPreviewCard extends StatelessWidget {
                     height: 54,
                     decoration: ShapeDecoration(
                       color: _swatches[i],
-                      shape: AppShape.all(AppCorner.sm),
+                      shape: AppShape.all(context.corner(AppCorner.sm)),
                     ),
                   ),
                 ),
@@ -613,7 +613,7 @@ class _DarkContrastPreviewCard extends StatelessWidget {
           end: Alignment.bottomRight,
           colors: [Color(0xFF141824), Color(0xFF1E293B), Color(0xFF0F172A)],
         ),
-        shape: AppShape.all(AppCorner.lg),
+        shape: AppShape.all(context.corner(AppCorner.lg)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -754,7 +754,7 @@ class _ControlPanel extends StatelessWidget {
                 ),
                 decoration: ShapeDecoration(
                   color: scheme.primary.withValues(alpha: 0.10),
-                  shape: AppShape.all(AppCorner.md),
+                  shape: AppShape.all(context.corner(AppCorner.md)),
                 ),
                 child: Row(
                   children: [

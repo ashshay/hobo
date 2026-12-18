@@ -199,6 +199,40 @@ enum NotifyInterval {
 /// `0` 表示跟随 prism 默认蓝；[accentHueCycle] 表示色相缓慢循环。
 const accentHueCycle = 1;
 
+/// 自定义调色盘最多收几个颜色：满了之后新收的挤掉最早的那个。
+const int maxAccentPaletteColors = 12;
+
+/// 把调色盘整理成「不透明、去重、保序」的一串 ARGB。
+///
+/// 盘子里存的是候选强调色，[accentHueCycle] 和 `accentColor` 的 Monet 哨兵值（0）
+/// 都不是颜色，一律丢掉；alpha 一律补成 FF，强调色本身不透明。
+List<int> normalizeAccentPalette(Iterable<int> colors) {
+  final seen = <int>{};
+  final out = <int>[];
+  for (final color in colors) {
+    if (color <= 0) continue;
+    final argb = color | 0xFF000000;
+    if (!seen.add(argb)) continue;
+    out.add(argb);
+    if (out.length >= maxAccentPaletteColors) break;
+  }
+  return out;
+}
+
+/// 液态玻璃档位（关 / 标准 / 超高）。
+enum LiquidGlassLevel { off, standard, ultra }
+
+/// 底栏外观：悬浮药丸，或者贴底通栏。
+enum DockLayout {
+  floating('悬浮式'),
+  fixed('固定式');
+
+  const DockLayout(this.label);
+
+  /// 设置页里给用户看的名字。
+  final String label;
+}
+
 /// 全局字号缩放范围与步进：85%–130%，每档 5%（共 9 段 / 10 档）。
 const double fontScaleMin = 0.85;
 const double fontScaleMax = 1.30;
@@ -241,6 +275,14 @@ String fontWeightLabel(int delta) => switch (normalizeFontWeightDelta(delta)) {
 const double defaultDockFrostAmount = 0.0;
 const double defaultDockRefractionAmount = 1.0;
 
+/// 背景图模糊度（高斯模糊 sigma）：0 为原图，30 最模糊。
+const int minBackgroundBlur = 0;
+const int maxBackgroundBlur = 30;
+const int defaultBackgroundBlur = 12;
+
+int normalizeBackgroundBlur(int value) =>
+    value.clamp(minBackgroundBlur, maxBackgroundBlur);
+
 /// 评论区松紧范围：70%–160%，按 5% 取整。
 const double minCommentSpacing = 0.7;
 const double maxCommentSpacing = 1.6;
@@ -264,12 +306,12 @@ String dockGlassStyleLabel(DockGlassPreset style) => switch (style) {
 };
 
 String dockGlassSummary({
-  required bool blurEffects,
+  required bool glassEnabled,
   required DockGlassPreset style,
   required double frost,
   required double refraction,
 }) {
-  if (!blurEffects) return '已关闭（需先开启模糊效果）';
+  if (!glassEnabled) return '已关闭（需先开启液态玻璃）';
   if (style == DockGlassPreset.prism) return 'Prism 磨砂';
   final frostPct = (normalizeDockGlassAmount(frost) * 100).round();
   final refractPct = (normalizeDockGlassAmount(refraction) * 100).round();
@@ -299,6 +341,7 @@ class Settings extends ChangeNotifier {
   static const searchHistoryLimit = 10;
 
   List<String> _searchHistory = const [];
+  Map<String, String> _userRemarks = {};
   int _darkMode = 0;
   double _fontScale = 1;
   int _fontWeightDelta = 0;
@@ -319,11 +362,34 @@ class Settings extends ChangeNotifier {
   double _nearbyPlaceLat = 0;
   double _nearbyPlaceLon = 0;
   bool _blurEffects = true;
+  LiquidGlassLevel _liquidGlass = LiquidGlassLevel.standard;
   DockGlassPreset _dockGlassStyle = DockGlassPreset.prism;
   double _dockFrostAmount = defaultDockFrostAmount;
   double _dockRefractionAmount = defaultDockRefractionAmount;
-  bool _monetCards = false;
+  ColorStyle _colorStyle = ColorStyle.soft;
+  List<int> _accentPalette = const [];
+  double _cornerScale = 1.0;
+  bool _reduceMotion = false;
+  bool _topBarGlassEdge = false;
+  DockLayout _dockLayout = DockLayout.floating;
+  bool _autoHideBars = true;
+  bool _autoHideBottomBar = true;
+  bool _keepTopBar = false;
   bool _confirmLike = false;
+
+  /// 自定义背景图：图片路径只记本机私有目录，不上传、不跟账号同步。
+  String _backgroundImagePath = '';
+  int _backgroundBlur = defaultBackgroundBlur;
+  bool _backgroundMonet = false;
+
+  /// 从背景图取到的种子色（ARGB）；0 表示还没取色 / 已清空。
+  int _backgroundSeed = 0;
+
+  /// 这一次背景图取色是否已经失败（只影响界面提示，不落盘）。
+  bool _backgroundSeedFailed = false;
+
+  /// 个人页头图：按 uid 记本机自定义头图路径，不写回微博。
+  Map<String, String> _profileCovers = {};
 
   /// 评论区排版：卡片或融合（与 TiebaFrosted 的评论区样式同一套排法）。
   CommentStyle _commentStyle = CommentStyle.card;
@@ -363,6 +429,22 @@ class Settings extends ChangeNotifier {
     if (rawHistory != null) {
       _searchHistory = parseSearchHistoryJson(rawHistory);
     }
+    final rawRemarks = _prefs.getString('user_remarks');
+    if (rawRemarks != null && rawRemarks.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawRemarks);
+        if (decoded is Map) {
+          _userRemarks = {
+            for (final entry in decoded.entries)
+              if (entry.key.toString().isNotEmpty &&
+                  entry.value.toString().trim().isNotEmpty)
+                entry.key.toString(): entry.value.toString().trim(),
+          };
+        }
+      } on FormatException {
+        _userRemarks = {};
+      }
+    }
     if (_prefs.containsKey('dark_mode')) {
       _darkMode = _prefs.getInt('dark_mode') ?? 0;
     } else if (_prefs.containsKey('dark')) {
@@ -398,6 +480,63 @@ class Settings extends ChangeNotifier {
     _nearbyPlaceLat = _prefs.getDouble('nearby_place_lat') ?? 0;
     _nearbyPlaceLon = _prefs.getDouble('nearby_place_lon') ?? 0;
     _blurEffects = _prefs.getBool('blur_effects') ?? true;
+    final storedPalette = _prefs.getStringList('accent_palette');
+    _accentPalette = storedPalette == null
+        ? const []
+        : normalizeAccentPalette(storedPalette.map(int.tryParse).nonNulls);
+    final styleIdx = _prefs.getInt('color_style');
+    if (styleIdx != null) {
+      _colorStyle =
+          ColorStyle.values[styleIdx.clamp(0, ColorStyle.values.length - 1)];
+    } else if (_prefs.getBool('monet_cards') ?? false) {
+      // 旧版只有「卡片跟随壁纸取色」一个开关，读到 true 迁移成 tinted。
+      _colorStyle = ColorStyle.tinted;
+    }
+    final glassIdx = _prefs.getInt('liquid_glass');
+    _liquidGlass = glassIdx == null
+        ? LiquidGlassLevel.standard
+        : LiquidGlassLevel.values[glassIdx.clamp(
+            0,
+            LiquidGlassLevel.values.length - 1,
+          )];
+    _cornerScale = (_prefs.getDouble('corner_scale') ?? 1.0).clamp(
+      AppCorners.minScale,
+      AppCorners.maxScale,
+    );
+    _reduceMotion = _prefs.getBool('reduce_motion') ?? false;
+    _topBarGlassEdge = _prefs.getBool('top_bar_glass_edge') ?? false;
+    final dockLayoutIdx = _prefs.getInt('dock_layout');
+    _dockLayout =
+        dockLayoutIdx == null ||
+            dockLayoutIdx < 0 ||
+            dockLayoutIdx >= DockLayout.values.length
+        ? DockLayout.floating
+        : DockLayout.values[dockLayoutIdx];
+    _autoHideBars = _prefs.getBool('auto_hide_bars') ?? true;
+    _autoHideBottomBar = _prefs.getBool('auto_hide_bottom_bar') ?? true;
+    _keepTopBar = _prefs.getBool('keep_top_bar') ?? false;
+    _backgroundImagePath = _prefs.getString('background_image_path') ?? '';
+    _backgroundBlur = normalizeBackgroundBlur(
+      _prefs.getInt('background_blur') ?? defaultBackgroundBlur,
+    );
+    _backgroundMonet = _prefs.getBool('background_monet') ?? false;
+    _backgroundSeed = _prefs.getInt('background_seed') ?? 0;
+    final rawCovers = _prefs.getString('profile_covers');
+    if (rawCovers != null && rawCovers.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawCovers);
+        if (decoded is Map) {
+          _profileCovers = {
+            for (final entry in decoded.entries)
+              if (entry.key.toString().isNotEmpty &&
+                  entry.value.toString().trim().isNotEmpty)
+                entry.key.toString(): entry.value.toString().trim(),
+          };
+        }
+      } on FormatException {
+        _profileCovers = {};
+      }
+    }
     final dockIdx =
         _prefs.getInt('dock_glass_style') ?? DockGlassPreset.prism.index;
     _dockGlassStyle = DockGlassPreset
@@ -408,7 +547,6 @@ class Settings extends ChangeNotifier {
     _dockRefractionAmount = normalizeDockGlassAmount(
       _prefs.getDouble('dock_refraction_amount') ?? defaultDockRefractionAmount,
     );
-    _monetCards = _prefs.getBool('monet_cards') ?? false;
     _confirmLike = _prefs.getBool('confirm_like') ?? false;
     _commentStyle = CommentStyle.fromKey(_prefs.getString('comment_style'));
     _commentSpacing = normalizeCommentSpacing(_prefs.getDouble('comment_spacing'));
@@ -438,6 +576,29 @@ class Settings extends ChangeNotifier {
   }
 
   List<String> get searchHistory => List.unmodifiable(_searchHistory);
+  String remarkForUser(String uid) =>
+      uid.isEmpty ? '' : (_userRemarks[uid] ?? '');
+
+  /// 昵称展示：设过备注就用备注，否则退回接口给的昵称。
+  String nameForUser(String uid, String fallback) {
+    final remark = remarkForUser(uid);
+    return remark.isEmpty ? fallback : remark;
+  }
+
+  /// 写入 / 清除本地备注（传空串等于清除）；只存本机，不写回微博。
+  void applyUserRemark(String uid, String remark) {
+    if (uid.isEmpty) return;
+    final clean = remark.trim();
+    if (clean.isEmpty) {
+      if (_userRemarks.remove(uid) == null) return;
+    } else {
+      if (_userRemarks[uid] == clean) return;
+      _userRemarks[uid] = clean;
+    }
+    _prefs.setString('user_remarks', jsonEncode(_userRemarks));
+    notifyListeners();
+  }
+
   int get darkMode => _darkMode;
   bool get isDarkMode => _darkMode == 2;
   double get fontScale => _fontScale;
@@ -463,6 +624,50 @@ class Settings extends ChangeNotifier {
   DockGlassPreset get dockGlassStyle => _dockGlassStyle;
   double get dockFrostAmount => _dockFrostAmount;
   double get dockRefractionAmount => _dockRefractionAmount;
+  LiquidGlassLevel get liquidGlass => _liquidGlass;
+  ColorStyle get colorStyle => _colorStyle;
+  List<int> get accentPalette => List.unmodifiable(_accentPalette);
+  double get cornerScale => _cornerScale;
+  bool get reduceMotion => _reduceMotion;
+  bool get topBarGlassEdge => _topBarGlassEdge;
+  DockLayout get dockLayout => _dockLayout;
+  bool get autoHideBars => _autoHideBars;
+  bool get autoHideBottomBar => _autoHideBottomBar;
+  bool get keepTopBar => _keepTopBar;
+  String get backgroundImagePath => _backgroundImagePath;
+  int get backgroundBlur => _backgroundBlur;
+  bool get backgroundMonet => _backgroundMonet;
+  int get backgroundSeed => _backgroundSeed;
+  bool get backgroundSeedFailed => _backgroundSeedFailed;
+
+  /// 某个用户在本机自定义的个人页头图路径；没设置过是空串。
+  String profileCoverFor(String uid) =>
+      uid.isEmpty ? '' : (_profileCovers[uid] ?? '');
+
+  /// 顶栏是否随滚动隐藏（「顶栏不隐藏」优先于自动隐藏）。
+  bool get topBarHidesOnScroll => _autoHideBars && !_keepTopBar;
+
+  /// 底栏是否随滚动隐藏；手机底栏与顶栏各自独立。
+  bool get bottomBarHidesOnScroll => _autoHideBottomBar;
+
+  bool get chromeHidesOnScroll =>
+      topBarHidesOnScroll || bottomBarHidesOnScroll;
+
+  /// 液态玻璃最终档位：模糊总开关关掉时整体退回实色。
+  LiquidGlassQuality? get liquidGlassQuality => switch (_liquidGlass) {
+    LiquidGlassLevel.off => null,
+    LiquidGlassLevel.standard =>
+      _blurEffects ? LiquidGlassQuality.standard : null,
+    LiquidGlassLevel.ultra => _blurEffects ? LiquidGlassQuality.ultra : null,
+  };
+
+  bool get glassEnabled => _blurEffects && _liquidGlass != LiquidGlassLevel.off;
+
+  NavigationDockStyle get navigationDockStyle => switch (_dockLayout) {
+    DockLayout.floating => NavigationDockStyle.floating,
+    DockLayout.fixed => NavigationDockStyle.fixed,
+  };
+
   NavigationDockGlassStyle get navigationDockGlassStyle =>
       _dockGlassStyle == DockGlassPreset.crystal
           ? NavigationDockGlassStyle.crystal(
@@ -472,7 +677,7 @@ class Settings extends ChangeNotifier {
           : const NavigationDockGlassStyle.prism();
 
   /// 卡片背景是否也跟随壁纸取色（Monet 色调）。
-  bool get monetCards => _monetCards;
+  bool get monetCards => _colorStyle == ColorStyle.tinted;
   bool get confirmLike => _confirmLike;
   CommentStyle get commentStyle => _commentStyle;
 
@@ -617,10 +822,173 @@ class Settings extends ChangeNotifier {
   }
 
   void applyMonetCards(bool value) {
-    _monetCards = value;
-    _prefs.setBool('monet_cards', value);
+    applyColorStyle(value ? ColorStyle.tinted : ColorStyle.soft);
+  }
+
+  void applyColorStyle(ColorStyle value) {
+    if (_colorStyle == value) return;
+    _colorStyle = value;
+    _prefs.setInt('color_style', value.index);
     notifyListeners();
   }
+
+  void applyLiquidGlass(LiquidGlassLevel value) {
+    if (_liquidGlass == value) return;
+    _liquidGlass = value;
+    _prefs.setInt('liquid_glass', value.index);
+    notifyListeners();
+  }
+
+  void applyCornerScale(double value) {
+    final next =
+        (value.clamp(AppCorners.minScale, AppCorners.maxScale) * 100).round() /
+        100;
+    if ((_cornerScale - next).abs() < 0.001) return;
+    _cornerScale = next;
+    _prefs.setDouble('corner_scale', next);
+    notifyListeners();
+  }
+
+  void applyReduceMotion(bool value) {
+    if (_reduceMotion == value) return;
+    _reduceMotion = value;
+    _prefs.setBool('reduce_motion', value);
+    notifyListeners();
+  }
+
+  void applyTopBarGlassEdge(bool value) {
+    if (_topBarGlassEdge == value) return;
+    _topBarGlassEdge = value;
+    _prefs.setBool('top_bar_glass_edge', value);
+    notifyListeners();
+  }
+
+  void applyDockLayout(DockLayout value) {
+    if (_dockLayout == value) return;
+    _dockLayout = value;
+    _prefs.setInt('dock_layout', value.index);
+    notifyListeners();
+  }
+
+  void applyAutoHideBars(bool value) {
+    if (_autoHideBars == value) return;
+    _autoHideBars = value;
+    _prefs.setBool('auto_hide_bars', value);
+    notifyListeners();
+  }
+
+  void applyAutoHideBottomBar(bool value) {
+    if (_autoHideBottomBar == value) return;
+    _autoHideBottomBar = value;
+    _prefs.setBool('auto_hide_bottom_bar', value);
+    notifyListeners();
+  }
+
+  void applyKeepTopBar(bool value) {
+    if (_keepTopBar == value) return;
+    _keepTopBar = value;
+    _prefs.setBool('keep_top_bar', value);
+    notifyListeners();
+  }
+
+  /// 设定 / 清除背景图路径；换图时旧图的取色种子一并作废。
+  void applyBackgroundImage(String path) {
+    final next = path.trim();
+    if (_backgroundImagePath == next) return;
+    _backgroundImagePath = next;
+    _backgroundSeed = 0;
+    _backgroundSeedFailed = false;
+    _prefs
+      ..setString('background_image_path', next)
+      ..setInt('background_seed', 0);
+    notifyListeners();
+  }
+
+  void applyBackgroundBlur(int value) {
+    final next = normalizeBackgroundBlur(value);
+    if (_backgroundBlur == next) return;
+    _backgroundBlur = next;
+    _prefs.setInt('background_blur', next);
+    notifyListeners();
+  }
+
+  void applyBackgroundMonet(bool value) {
+    if (_backgroundMonet == value) return;
+    _backgroundMonet = value;
+    _backgroundSeedFailed = false;
+    _prefs.setBool('background_monet', value);
+    notifyListeners();
+  }
+
+  /// 写入从背景图取到的种子色；传 0 清空。
+  void applyBackgroundSeed(int argb) {
+    final next = argb == 0 ? 0 : (argb | 0xFF000000);
+    if (_backgroundSeed == next && !_backgroundSeedFailed) return;
+    _backgroundSeed = next;
+    _backgroundSeedFailed = false;
+    _prefs.setInt('background_seed', next);
+    notifyListeners();
+  }
+
+  /// 取色没有结果（图片损坏等）：界面给一句提示，不反复重试。
+  void markBackgroundSeedFailed() {
+    if (_backgroundSeedFailed) return;
+    _backgroundSeedFailed = true;
+    notifyListeners();
+  }
+
+  /// 设定某个 uid 的个人页头图（仅本机）；传空串等于清除。
+  void applyProfileCover(String uid, String path) {
+    if (uid.isEmpty) return;
+    final next = path.trim();
+    if (next.isEmpty) {
+      clearProfileCover(uid);
+      return;
+    }
+    if (_profileCovers[uid] == next) return;
+    _profileCovers = {..._profileCovers, uid: next};
+    _prefs.setString('profile_covers', jsonEncode(_profileCovers));
+    notifyListeners();
+  }
+
+  void clearProfileCover(String uid) {
+    if (uid.isEmpty || !_profileCovers.containsKey(uid)) return;
+    _profileCovers = {..._profileCovers}..remove(uid);
+    if (_profileCovers.isEmpty) {
+      _prefs.remove('profile_covers');
+    } else {
+      _prefs.setString('profile_covers', jsonEncode(_profileCovers));
+    }
+    notifyListeners();
+  }
+
+  void applyAccentPalette(List<int> colors) {
+    final next = normalizeAccentPalette(colors);
+    if (listEquals(next, _accentPalette)) return;
+    _accentPalette = next;
+    _prefs.setStringList('accent_palette', [
+      for (final color in next) '$color',
+    ]);
+    notifyListeners();
+  }
+
+  void addAccentPaletteColor(int argb) {
+    if (argb <= 0) return;
+    final argb32 = argb | 0xFF000000;
+    if (_accentPalette.contains(argb32)) return;
+    applyAccentPalette([argb32, ..._accentPalette]);
+  }
+
+  void removeAccentPaletteColor(int argb) {
+    final argb32 = argb | 0xFF000000;
+    if (!_accentPalette.contains(argb32)) return;
+    applyAccentPalette([
+      for (final color in _accentPalette)
+        if (color != argb32) color,
+    ]);
+  }
+
+  void clearAccentPalette() => applyAccentPalette(const []);
 
   void applyBlurEffects(bool value) {
     _blurEffects = value;

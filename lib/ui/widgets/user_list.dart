@@ -5,8 +5,10 @@ import '../../data/font_scale.dart';
 import '../../data/models.dart';
 import '../font_tuning.dart';
 import '../theme.dart' show formatCount;
+import 'author_remark.dart';
 import 'common.dart';
 import 'remote_image.dart';
+import 'sex_badge.dart';
 
 /// 用户列表分页：关注 / 粉丝 / 搜索结果都是「页码 + 空页结束」。
 class UserListController extends ChangeNotifier {
@@ -108,7 +110,7 @@ class UserTile extends StatelessWidget {
                   children: [
                     Flexible(
                       child: Text(
-                        user.name,
+                        remarkNameOf(context, user.id, user.name),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: context.tuneText(
@@ -120,6 +122,14 @@ class UserTile extends StatelessWidget {
                         ),
                       ),
                     ),
+                    if (hasRemarkOf(context, user.id))
+                      AuthorRemarkMark(
+                        color: context.colorScheme.onSurfaceVariant,
+                      ),
+                    if (SexBadge.supports(user.sex)) ...[
+                      const SizedBox(width: 4),
+                      SexBadge(sex: user.sex),
+                    ],
                     if (user.verified) ...[
                       const SizedBox(width: 4),
                       const VerifiedBadge(),

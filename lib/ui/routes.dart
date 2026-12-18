@@ -13,6 +13,7 @@ import '../data/store.dart';
 import '../data/super_topic_id.dart';
 import 'nav.dart';
 import 'pages/chat_page.dart' as chat;
+import 'pages/background_settings_page.dart';
 import 'pages/compose_page.dart';
 import 'pages/detail_page.dart';
 import 'pages/dock_glass_settings_page.dart';
@@ -29,6 +30,7 @@ import 'pages/profile_page.dart';
 import 'pages/relations_page.dart';
 import 'pages/replies_page.dart';
 import 'pages/search_page.dart';
+import 'pages/settings_palette_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/super_topic_hub_page.dart';
 import 'pages/super_topic_page.dart';
@@ -214,6 +216,14 @@ void openFontSettings(BuildContext context) {
 
 void openDockGlassSettings(BuildContext context) {
   pushPage(context, const DockGlassSettingsPage(), dragBack: false);
+}
+
+void openSettingsPalette(BuildContext context) {
+  pushPage(context, const SettingsPalettePage(), dragBack: false);
+}
+
+void openBackgroundSettings(BuildContext context) {
+  pushPage(context, const BackgroundSettingsPage(), dragBack: false);
 }
 
 void openAccounts(BuildContext context) {

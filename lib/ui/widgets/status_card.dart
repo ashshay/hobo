@@ -7,10 +7,12 @@ import '../../data/links.dart';
 import '../../data/models.dart';
 import '../font_tuning.dart';
 import '../theme.dart';
+import 'author_remark.dart';
 import 'common.dart';
 import 'glyphs.dart';
 import 'press_scale.dart';
 import 'remote_image.dart';
+import 'sex_badge.dart';
 import 'weibo_text.dart';
 
 /// 缩略图与看图页共用的 Hero tag：点开缩略图时做放大动画。
@@ -41,7 +43,7 @@ Widget _picFlightShuttle(
               : fromHeroContext.widget)
           as Hero;
   return ClipRRect(
-    borderRadius: BorderRadius.circular(AppCorner.md),
+    borderRadius: BorderRadius.circular(flightContext.corner(AppCorner.md)),
     child: hero.child,
   );
 }
@@ -240,6 +242,9 @@ class _Header extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final user = status.user;
+    final uid = user?.id ?? '';
+    final authorName = remarkNameOf(context, uid, user?.name ?? '微博');
+    final hasRemark = hasRemarkOf(context, uid);
     final meta = joinMeta([
       formatWeiboTime(status.createdAt),
       // 「1小时前」这类相对时间再补一条准确发布时间。
@@ -269,7 +274,7 @@ class _Header extends StatelessWidget {
                   children: [
                     Flexible(
                       child: Text(
-                        user?.name ?? '微博',
+                        authorName,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: context.tuneText(
@@ -281,6 +286,14 @@ class _Header extends StatelessWidget {
                         ),
                       ),
                     ),
+                    if (hasRemark)
+                      AuthorRemarkMark(
+                        color: context.colorScheme.onSurfaceVariant,
+                      ),
+                    if (user != null && SexBadge.supports(user.sex)) ...[
+                      const SizedBox(width: 4),
+                      SexBadge(sex: user.sex),
+                    ],
                     if (user?.verified == true) ...[
                       const SizedBox(width: 4),
                       const VerifiedBadge(),
@@ -586,7 +599,7 @@ class _SinglePic extends StatelessWidget {
       child: PressScale(
         scale: hoboMediaPressScale,
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(AppCorner.md),
+          borderRadius: BorderRadius.circular(context.corner(AppCorner.md)),
           child: AspectRatio(
             aspectRatio: aspectRatio,
             child: Stack(
@@ -672,7 +685,7 @@ class _PicTile extends StatelessWidget {
       child: PressScale(
         scale: hoboMediaPressScale,
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(AppCorner.md),
+          borderRadius: BorderRadius.circular(context.corner(AppCorner.md)),
           child: AspectRatio(
             aspectRatio: 1,
             child: Stack(
@@ -889,7 +902,7 @@ class _VideoTile extends StatelessWidget {
         child: PressScale(
           scale: hoboMediaPressScale,
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(AppCorner.md),
+            borderRadius: BorderRadius.circular(context.corner(AppCorner.md)),
             child: AspectRatio(
               aspectRatio: 16 / 9,
               child: Stack(
@@ -968,7 +981,7 @@ class _VideoBlock extends StatelessWidget {
           child: PressScale(
             scale: hoboMediaPressScale,
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(AppCorner.md),
+              borderRadius: BorderRadius.circular(context.corner(AppCorner.md)),
               child: AspectRatio(
                 aspectRatio: 16 / 9,
                 child: Stack(
@@ -1055,7 +1068,7 @@ class _BigPicBlock extends StatelessWidget {
           child: PressScale(
             scale: hoboMediaPressScale,
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(AppCorner.md),
+              borderRadius: BorderRadius.circular(context.corner(AppCorner.md)),
               child: AspectRatio(
                 aspectRatio: 16 / 9,
                 child: RemoteImage(
@@ -1136,7 +1149,7 @@ class RetweetBlock extends StatelessWidget {
           color: context.colorScheme.surfaceContainerHigh.withValues(
             alpha: 0.6,
           ),
-          shape: AppShape.all(AppCorner.md),
+          shape: AppShape.all(context.corner(AppCorner.md)),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1149,7 +1162,7 @@ class RetweetBlock extends StatelessWidget {
                         ? null
                         : () => onUser?.call(status.user!),
                     child: Text(
-                      '@${status.user?.name ?? ''}',
+                      '@${remarkNameOf(context, status.user?.id ?? '', status.user?.name ?? '')}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: context.tuneText(

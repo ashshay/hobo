@@ -388,7 +388,7 @@ class _ImageGrid extends StatelessWidget {
               fit: StackFit.expand,
               children: [
                 ClipRSuperellipse(
-                  borderRadius: BorderRadius.circular(AppCorner.sm),
+                  borderRadius: BorderRadius.circular(context.corner(AppCorner.sm)),
                   child: Image.memory(previews[index], fit: BoxFit.cover),
                 ),
                 Positioned(

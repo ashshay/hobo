@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
@@ -5,8 +6,11 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
+import '../../data/custom_images.dart';
 import '../../data/models.dart';
+import 'author_remark.dart';
 import 'remote_image.dart';
+import 'sex_badge.dart';
 
 /// 顶栏上的一个图标按钮。颜色要跟着折叠进度从白变成正文色，所以这里只带
 /// 图标和回调，具体的 IconButton 由 header 自己画。
@@ -135,6 +139,9 @@ class ProfileHeaderDelegate extends SliverPersistentHeaderDelegate {
     required this.showBack,
     required this.onBack,
     required this.actions,
+    this.onAvatarTap,
+    this.customCoverPath = '',
+    this.onCoverTap,
   });
 
   /// 状态栏高度。封面画到状态栏底下，所以头部从屏幕顶算起。
@@ -146,6 +153,13 @@ class ProfileHeaderDelegate extends SliverPersistentHeaderDelegate {
   final bool showBack;
   final VoidCallback onBack;
   final List<ProfileHeaderAction> actions;
+  final VoidCallback? onAvatarTap;
+
+  /// 本机自定义的个人页头图路径；空串表示用微博资料里的默认封面。
+  final String customCoverPath;
+
+  /// 点封面（只有自己的主页传）：打开换头图 / 恢复默认的菜单。
+  final VoidCallback? onCoverTap;
 
   /// 封面在状态栏之下的高度。
   static const coverHeight = 160.0;
@@ -196,6 +210,9 @@ class ProfileHeaderDelegate extends SliverPersistentHeaderDelegate {
       showBack: showBack,
       onBack: onBack,
       actions: actions,
+      onAvatarTap: onAvatarTap,
+      customCoverPath: customCoverPath,
+      onCoverTap: onCoverTap,
     );
   }
 
@@ -205,6 +222,9 @@ class ProfileHeaderDelegate extends SliverPersistentHeaderDelegate {
       old.nameLine != nameLine ||
       old.user != user ||
       old.showBack != showBack ||
+      old.onAvatarTap != onAvatarTap ||
+      old.customCoverPath != customCoverPath ||
+      old.onCoverTap != onCoverTap ||
       !_sameActions(old.actions, actions);
 
   static bool _sameActions(
@@ -231,6 +251,9 @@ class _ProfileHeaderView extends StatelessWidget {
     required this.showBack,
     required this.onBack,
     required this.actions,
+    required this.onAvatarTap,
+    required this.customCoverPath,
+    required this.onCoverTap,
   });
 
   final double progress;
@@ -242,6 +265,9 @@ class _ProfileHeaderView extends StatelessWidget {
   final bool showBack;
   final VoidCallback onBack;
   final List<ProfileHeaderAction> actions;
+  final VoidCallback? onAvatarTap;
+  final String customCoverPath;
+  final VoidCallback? onCoverTap;
 
   @override
   Widget build(BuildContext context) {
@@ -277,14 +303,19 @@ class _ProfileHeaderView extends StatelessWidget {
               top: 0,
               height: m.coverBottom,
               // 图片固定按整张封面大小排版，只改裁剪窗口，滚动时不重新取样。
-              child: ClipRect(
-                child: OverflowBox(
-                  alignment: Alignment.topCenter,
-                  minHeight: topInset + cover,
-                  maxHeight: topInset + cover,
-                  child: _Cover(
-                    url: user.covers.isEmpty ? '' : user.covers.first,
-                    height: topInset + cover,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onCoverTap,
+                child: ClipRect(
+                  child: OverflowBox(
+                    alignment: Alignment.topCenter,
+                    minHeight: topInset + cover,
+                    maxHeight: topInset + cover,
+                    child: _Cover(
+                      url: user.covers.isEmpty ? '' : user.covers.first,
+                      customPath: customCoverPath,
+                      height: topInset + cover,
+                    ),
                   ),
                 ),
               ),
@@ -336,12 +367,16 @@ class _ProfileHeaderView extends StatelessWidget {
             top: m.avatarTop,
             width: m.avatarSize,
             height: m.avatarSize,
-            child: FittedBox(
-              fit: BoxFit.contain,
-              child: SizedBox(
-                width: outer,
-                height: outer,
-                child: _RingedAvatar(url: user.avatar),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onAvatarTap,
+              child: FittedBox(
+                fit: BoxFit.contain,
+                child: SizedBox(
+                  width: outer,
+                  height: outer,
+                  child: _RingedAvatar(url: user.avatar),
+                ),
               ),
             ),
           ),
@@ -358,16 +393,29 @@ class _ProfileHeaderView extends StatelessWidget {
                 child: Transform.scale(
                   scale: m.nameSize / ProfileHeaderDelegate.nameExpandedSize,
                   alignment: AlignmentDirectional.centerStart,
-                  child: Text(
-                    user.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTextStyle.body.of(context).copyWith(
-                      fontSize: ProfileHeaderDelegate.nameExpandedSize,
-                      height: 1.3,
-                      fontWeight: FontWeight.w700,
-                      color: scheme.onSurface,
-                    ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          remarkNameOf(context, user.id, user.name),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTextStyle.body.of(context).copyWith(
+                            fontSize: ProfileHeaderDelegate.nameExpandedSize,
+                            height: 1.3,
+                            fontWeight: FontWeight.w700,
+                            color: scheme.onSurface,
+                          ),
+                        ),
+                      ),
+                      if (hasRemarkOf(context, user.id))
+                        AuthorRemarkMark(color: scheme.onSurfaceVariant),
+                      if (SexBadge.supports(user.sex)) ...[
+                        const SizedBox(width: 4),
+                        SexBadge(sex: user.sex),
+                      ],
+                    ],
                   ),
                 ),
               ),
@@ -412,9 +460,14 @@ class _ProfileHeaderView extends StatelessWidget {
 }
 
 class _Cover extends StatelessWidget {
-  const _Cover({required this.url, required this.height});
+  const _Cover({
+    required this.url,
+    required this.customPath,
+    required this.height,
+  });
 
   final String url;
+  final String customPath;
   final double height;
 
   @override
@@ -426,12 +479,41 @@ class _Cover extends StatelessWidget {
         final width = constraints.maxWidth.isFinite
             ? constraints.maxWidth
             : MediaQuery.sizeOf(context).width;
+        final placeholder = context.colorScheme.primaryContainer;
+        if (storedImageExists(customPath)) {
+          final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
+          final cacheWidth = (width * dpr).round().clamp(64, 2160);
+          return Image.file(
+            File(customPath),
+            width: width,
+            height: height,
+            fit: BoxFit.cover,
+            cacheWidth: cacheWidth,
+            gaplessPlayback: true,
+            filterQuality: FilterQuality.medium,
+            frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+              if (wasSynchronouslyLoaded || frame != null) return child;
+              return SizedBox(
+                width: width,
+                height: height,
+                child: ColoredBox(color: placeholder),
+              );
+            },
+            errorBuilder: (context, error, stack) => RemoteImage(
+              url: url,
+              width: width,
+              height: height,
+              fit: BoxFit.cover,
+              placeholderColor: placeholder,
+            ),
+          );
+        }
         return RemoteImage(
           url: url,
           width: width,
           height: height,
           fit: BoxFit.cover,
-          placeholderColor: context.colorScheme.primaryContainer,
+          placeholderColor: placeholder,
         );
       },
     );

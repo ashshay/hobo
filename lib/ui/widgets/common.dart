@@ -157,9 +157,85 @@ class _InputDialogState extends State<_InputDialog> {
   }
 }
 
-/// 顶栏的毛玻璃底：内容从下面滚过时透出模糊的影子，而不是被整块底色盖住。
+/// 顶栏的液态玻璃壳：与底栏共用同一套档位、风格、磨砂与折射。
+///
+/// 关闭液态玻璃、没有 [LiquidGlassHost]、或关掉「顶栏毛玻璃模糊」时，
+/// 退回原来的模糊 / 纯色底：省电模式和低端设备仍有一条清晰可读的顶栏。
 class HoboBlurBar extends StatelessWidget {
   const HoboBlurBar({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final (
+      :liquidGlass,
+      :blurEffects,
+      :dockGlassStyle,
+      :dockFrostAmount,
+      :dockRefractionAmount,
+      :topBarGlassEdge,
+    ) = context
+        .select<
+          Settings,
+          ({
+            LiquidGlassLevel liquidGlass,
+            bool blurEffects,
+            DockGlassPreset dockGlassStyle,
+            double dockFrostAmount,
+            double dockRefractionAmount,
+            bool topBarGlassEdge,
+          })
+        >(
+          (s) => (
+            liquidGlass: s.liquidGlass,
+            blurEffects: s.blurEffects,
+            dockGlassStyle: s.dockGlassStyle,
+            dockFrostAmount: s.dockFrostAmount,
+            dockRefractionAmount: s.dockRefractionAmount,
+            topBarGlassEdge: s.topBarGlassEdge,
+          ),
+        );
+    final glassHost = LiquidGlassScope.of(context);
+    if (!glassHost || !blurEffects || liquidGlass == LiquidGlassLevel.off) {
+      return _HoboFrostedFallbackBar(child: child);
+    }
+    final base = dockGlassStyle == DockGlassPreset.crystal
+        ? LiquidGlassStyle.crystalBar(
+            scheme,
+            frost: dockFrostAmount,
+            refraction: dockRefractionAmount,
+            haze: 0.45,
+            hazeBlur: 12,
+          )
+        : LiquidGlassStyle.pill(scheme);
+    // 顶栏贴着屏幕上沿，默认不要描边：暗色下全宽玻璃的折射/斜面会在下沿
+    // 拉出一条亮线。想看亮边可以在设置里打开。
+    final style = topBarGlassEdge ? base : base.withoutEdge();
+    // 顶栏贴住屏幕上沿，四条边都是直角：它是一条栏，不是卡片。
+    return RepaintBoundary(
+      child: LiquidGlass(
+        style: style,
+        borderRadius: BorderRadius.zero,
+        shadows: [
+          BoxShadow(
+            color: scheme.shadow.withValues(
+              alpha: scheme.brightness == Brightness.dark ? 0.22 : 0.08,
+            ),
+            blurRadius: 18,
+            offset: const Offset(0, 4),
+          ),
+        ],
+        child: child,
+      ),
+    );
+  }
+}
+
+/// 没有液态玻璃时的顶栏底：毛玻璃模糊（或实色）。
+class _HoboFrostedFallbackBar extends StatelessWidget {
+  const _HoboFrostedFallbackBar({required this.child});
 
   final Widget child;
 
@@ -279,8 +355,11 @@ class HoboAppBar extends StatelessWidget implements PreferredSizeWidget {
 
   @override
   Widget build(BuildContext context) {
+    final hiddenByScroll =
+        hidden &&
+        context.select<Settings, bool>((settings) => settings.topBarHidesOnScroll);
     return HoboSlideHidden(
-      hidden: hidden,
+      hidden: hiddenByScroll,
       // 毛玻璃：列表滚到顶栏下面时只透出模糊的一层，和底栏是同一套观感。
       child: HoboBlurBar(
         child: AppBar(
@@ -464,9 +543,18 @@ double pageTopInset(BuildContext context) => context.appBarInset + 8;
 /// 底部导航占掉的高度：手机是悬浮底栏，平板是左侧侧栏（底部只剩手势条）。
 ///
 /// 平板上还沿用底栏那 100dp 留白就会在正文底下空出一条白边。
-double shellBottomInset(BuildContext context) => context.usesNavigationRail
-    ? MediaQuery.paddingOf(context).bottom
-    : NavigationDock.insetOf(context);
+double shellBottomInset(BuildContext context) {
+  if (context.usesNavigationRail) return MediaQuery.paddingOf(context).bottom;
+  var style = NavigationDockStyle.floating;
+  try {
+    style = context.select<Settings, NavigationDockStyle>(
+      (settings) => settings.navigationDockStyle,
+    );
+  } on ProviderNotFoundException {
+    // 组件单测可能没挂 Settings：按默认悬浮底栏算即可。
+  }
+  return NavigationDock.insetOf(context, style: style);
+}
 
 /// 滚动内容底部留白：避开悬浮底栏与系统手势条。
 double pageBottomInset(BuildContext context) => shellBottomInset(context) + 24;
@@ -518,8 +606,8 @@ class HoboCard extends StatelessWidget {
     final card = PressSurface(
       fill: fill ?? context.surfaceLevel.next.colorOf(scheme),
       shape: edge == null
-          ? AppShape.all(radius)
-          : AppShape.all(radius).copyWith(side: edge),
+          ? AppShape.all(context.corner(radius))
+          : AppShape.all(context.corner(radius)).copyWith(side: edge),
       padding: padding,
       onPressed: onPressed,
       child: child,
@@ -664,10 +752,10 @@ class HoboSection extends StatelessWidget {
           margin: const EdgeInsets.symmetric(horizontal: 16),
           decoration: ShapeDecoration(
             color: context.surfaceLevel.next.colorOf(context.colorScheme),
-            shape: AppShape.all(hoboCardRadius),
+            shape: AppShape.all(context.corner(hoboCardRadius)),
           ),
           child: ClipRSuperellipse(
-            borderRadius: BorderRadius.circular(hoboCardRadius),
+            borderRadius: BorderRadius.circular(context.corner(hoboCardRadius)),
             child: Column(children: rows),
           ),
         ),

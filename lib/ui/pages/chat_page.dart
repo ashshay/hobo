@@ -375,7 +375,7 @@ class _ChatPageState extends State<ChatPage> {
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               decoration: ShapeDecoration(
                 color: context.colorScheme.surfaceContainerHigh,
-                shape: AppShape.all(AppCorner.lg),
+                shape: AppShape.all(context.corner(AppCorner.lg)),
               ),
               child: TextField(
                 controller: _input,
@@ -448,7 +448,7 @@ class _Bubble extends StatelessWidget {
         ? GestureDetector(
             onTap: onImageTap,
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(AppCorner.md),
+              borderRadius: BorderRadius.circular(context.corner(AppCorner.md)),
               child: RemoteImage(
                 url: message.thumbUrl.isNotEmpty
                     ? message.thumbUrl
@@ -466,7 +466,7 @@ class _Bubble extends StatelessWidget {
               color: mine
                   ? context.colorScheme.primary
                   : context.colorScheme.surfaceContainerHigh,
-              shape: AppShape.all(AppCorner.lg),
+              shape: AppShape.all(context.corner(AppCorner.lg)),
             ),
             // 私信正文是微博的富文本：表情是 `<img alt="[害羞]">`，链接是 `<a href>`。
             // 直接当纯文本贴出来就是一屏 HTML，这里按正文那套解析，表情内联成图片。

@@ -283,7 +283,7 @@ class _OptionCard extends StatelessWidget {
             padding: const EdgeInsets.all(12),
             decoration: ShapeDecoration(
               color: context.surfaceLevel.next.colorOf(context.colorScheme),
-              shape: AppShape.all(AppCorner.md),
+              shape: AppShape.all(context.corner(AppCorner.md)),
             ),
             child: Row(
               children: [
@@ -345,7 +345,7 @@ class _OptionCard extends StatelessWidget {
                         color: context.colorScheme.primary.withValues(
                           alpha: 0.12,
                         ),
-                        shape: AppShape.all(AppCorner.md),
+                        shape: AppShape.all(context.corner(AppCorner.md)),
                       ),
                       height: double.infinity,
                     ),

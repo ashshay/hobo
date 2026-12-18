@@ -4,6 +4,7 @@ import 'package:prism_ui/prism_ui.dart';
 import '../../data/font_scale.dart';
 import '../../data/models.dart';
 import '../font_tuning.dart';
+import 'author_remark.dart';
 import 'common.dart';
 import 'remote_image.dart';
 import 'weibo_text.dart';
@@ -74,7 +75,11 @@ class NoticeCard extends StatelessWidget {
                             Flexible(
                               child: Text(
                                 author?.name.isNotEmpty == true
-                                    ? author!.name
+                                    ? remarkNameOf(
+                                        context,
+                                        author!.id,
+                                        author.name,
+                                      )
                                     : '微博用户',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
@@ -167,7 +172,9 @@ class _QuotedText extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
     final user = status.user;
-    final name = user?.name ?? '';
+    final name = user == null
+        ? ''
+        : remarkNameOf(context, user.id, user.name);
     final text = status.plainText.trim();
     final summary = text.isEmpty
         ? (status.pics.isNotEmpty ? '[图片]' : '')
@@ -177,7 +184,7 @@ class _QuotedText extends StatelessWidget {
       padding: const EdgeInsets.all(10),
       decoration: ShapeDecoration(
         color: scheme.surfaceContainerHigh.withValues(alpha: 0.6),
-        shape: AppShape.all(AppCorner.md),
+        shape: AppShape.all(context.corner(AppCorner.md)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

@@ -427,7 +427,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
         HoboCard(
           padding: EdgeInsets.zero,
           child: ClipRSuperellipse(
-            borderRadius: BorderRadius.circular(hoboCardRadius),
+            borderRadius: BorderRadius.circular(context.corner(hoboCardRadius)),
             child: Column(
               children: [
                 for (var i = 0; i < followed.length; i++) ...[
@@ -472,7 +472,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
         HoboCard(
           padding: EdgeInsets.zero,
           child: ClipRSuperellipse(
-            borderRadius: BorderRadius.circular(hoboCardRadius),
+            borderRadius: BorderRadius.circular(context.corner(hoboCardRadius)),
             child: Column(
               children: [
                 for (final suggestion in suggestions)
@@ -494,7 +494,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
         HoboCard(
           padding: EdgeInsets.zero,
           child: ClipRSuperellipse(
-            borderRadius: BorderRadius.circular(hoboCardRadius),
+            borderRadius: BorderRadius.circular(context.corner(hoboCardRadius)),
             child: HoboRow(
               title: '搜索「$draft」',
               leading: const GlyphIcon(Glyphs.search, size: 18),

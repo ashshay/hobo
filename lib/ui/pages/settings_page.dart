@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../../data/api.dart';
 import '../../data/app_icon.dart';
+import '../../data/custom_images.dart';
 import '../../data/font_scale.dart';
 import '../../data/image_disk_cache.dart';
 import '../../data/models.dart';
@@ -18,6 +19,7 @@ import '../widgets/app_icon.dart';
 import '../widgets/capsule.dart';
 import '../widgets/comment_tile.dart';
 import '../widgets/common.dart';
+import '../widgets/custom_cover_actions.dart';
 import '../widgets/glyphs.dart';
 import '../widgets/remote_image.dart';
 import '../widgets/update_dialog.dart';
@@ -80,22 +82,56 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               HoboRow(
                 title: '强调色',
-                subtitle: _accentLabel(settings.accentColor),
+                subtitle: _accentSummary(settings),
                 leading: const GlyphIcon(HoboGlyphs.palette, size: 20),
                 showChevron: true,
                 onPressed: () => _pickAccent(settings),
               ),
               HoboRow(
-                title: '卡片跟随壁纸取色',
-                subtitle: '用壁纸色调给页面和卡片上色（Android 12+）',
+                title: '自定义调色盘',
+                subtitle: settings.accentPalette.isEmpty
+                    ? '自己调任意强调色，收藏成常用色板'
+                    : '已收藏 ${settings.accentPalette.length} 色 · 点按即可换回',
                 leading: const GlyphIcon(HoboGlyphs.palette, size: 20),
-                trailing: Switch(
-                  value: settings.monetCards,
-                  onChanged: settings.applyMonetCards,
-                ),
+                showChevron: true,
+                onPressed: () => openSettingsPalette(context),
               ),
               HoboRow(
-                title: '模糊效果',
+                title: '自定义背景',
+                subtitle: _backgroundSummary(settings),
+                leading: const GlyphIcon(HoboGlyphs.image, size: 20),
+                showChevron: true,
+                onPressed: () => openBackgroundSettings(context),
+              ),
+              HoboRow(
+                title: '个人页头图',
+                subtitle: session == null
+                    ? '登录后可为自己的主页更换头图'
+                    : storedImageExists(settings.profileCoverFor(session.uid))
+                    ? '已设置自定义头图 · 仅本机，不同步到微博'
+                    : '从相册选择 · 仅本机，不同步到微博',
+                leading: const GlyphIcon(HoboGlyphs.image, size: 20),
+                showChevron: true,
+                onPressed: session == null
+                    ? () => showHoboToast(context, '请先登录再设置个人页头图')
+                    : () => chooseProfileCover(context, session.uid),
+              ),
+              HoboRow(
+                title: '配色风格',
+                subtitle: _colorStyleLabel(settings.colorStyle),
+                leading: const GlyphIcon(HoboGlyphs.palette, size: 20),
+                showChevron: true,
+                onPressed: () => _pickColorStyle(settings),
+              ),
+              HoboRow(
+                title: '液态玻璃档位',
+                subtitle: '当前：${_liquidGlassLabel(settings.liquidGlass)}（顶栏与底栏共用）',
+                leading: const GlyphIcon(Glyphs.eye, size: 20),
+                showChevron: true,
+                onPressed: () => _pickLiquidGlass(settings),
+              ),
+              HoboRow(
+                title: '顶栏毛玻璃模糊',
                 subtitle: '顶栏与玻璃面的实时模糊',
                 leading: const GlyphIcon(Glyphs.eye, size: 20),
                 trailing: Switch(
@@ -104,9 +140,18 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
               HoboRow(
+                title: '顶栏玻璃描边',
+                subtitle: '暗色模式下顶栏下沿的一圈亮边；关掉更干净，底栏胶囊不受影响',
+                leading: const GlyphIcon(Glyphs.eye, size: 20),
+                trailing: Switch(
+                  value: settings.topBarGlassEdge,
+                  onChanged: settings.applyTopBarGlassEdge,
+                ),
+              ),
+              HoboRow(
                 title: '底栏液态玻璃样式',
                 subtitle: dockGlassSummary(
-                  blurEffects: settings.blurEffects,
+                  glassEnabled: settings.glassEnabled,
                   style: settings.dockGlassStyle,
                   frost: settings.dockFrostAmount,
                   refraction: settings.dockRefractionAmount,
@@ -114,6 +159,25 @@ class _SettingsPageState extends State<SettingsPage> {
                 leading: const GlyphIcon(Glyphs.eye, size: 20),
                 showChevron: true,
                 onPressed: () => openDockGlassSettings(context),
+              ),
+              // 底栏样式：开关直接钉住形态；点整行可选两种。
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _pickDockLayout(settings),
+                child: HoboRow(
+                  title: '底栏样式',
+                  subtitle: settings.dockLayout == DockLayout.fixed
+                      ? '固定式 · 通栏贴底，选中格戴强调色'
+                      : '悬浮式 · 胶囊浮在内容上，四周留白',
+                  leading: const GlyphIcon(HoboGlyphs.grid, size: 20),
+                  trailing: Switch(
+                    value: settings.dockLayout == DockLayout.fixed,
+                    onChanged: (fixed) => settings.applyDockLayout(
+                      fixed ? DockLayout.fixed : DockLayout.floating,
+                    ),
+                  ),
+                  showChevron: true,
+                ),
               ),
               // 这一行要"开关也点得动、整行也能点开三选一"：`HoboRow` 自己带
               // `onPressed` 时，里面的 `PressSurface` 会在按下时先抢走点击，
@@ -140,6 +204,22 @@ class _SettingsPageState extends State<SettingsPage> {
                 leading: HoboAppIcon(size: 22, shape: settings.iconShape),
                 showChevron: true,
                 onPressed: () => _pickIconShape(settings),
+              ),
+            ],
+          ),
+          HoboSection(
+            title: '界面形状与动效',
+            children: [
+              _CornerScaleRow(settings: settings),
+              HoboRow(
+                title: '减少界面动效',
+                subtitle: '页面转场、底栏弹簧、刷新、横幅与液态玻璃过渡改为即时切换；'
+                    '系统「移除动画」开启时同样生效',
+                leading: const GlyphIcon(Glyphs.eye, size: 20),
+                trailing: Switch(
+                  value: settings.reduceMotion,
+                  onChanged: settings.applyReduceMotion,
+                ),
               ),
             ],
           ),
@@ -197,6 +277,38 @@ class _SettingsPageState extends State<SettingsPage> {
                 leading: const GlyphIcon(HoboGlyphs.play, size: 20),
                 showChevron: true,
                 onPressed: () => _pickVideoSpeed(settings),
+              ),
+            ],
+          ),
+          HoboSection(
+            title: '使用习惯',
+            children: [
+              HoboRow(
+                title: '滚动时自动隐藏顶栏',
+                subtitle: '向下浏览时收起顶栏，回滑或到顶时重新出现',
+                leading: const GlyphIcon(HoboGlyphs.grid, size: 20),
+                trailing: Switch(
+                  value: settings.autoHideBars,
+                  onChanged: settings.applyAutoHideBars,
+                ),
+              ),
+              HoboRow(
+                title: '滚动时自动隐藏底栏',
+                subtitle: '底栏跟着向下滑走，回滑或到顶时回来；关掉则底栏常驻',
+                leading: const GlyphIcon(HoboGlyphs.grid, size: 20),
+                trailing: Switch(
+                  value: settings.autoHideBottomBar,
+                  onChanged: settings.applyAutoHideBottomBar,
+                ),
+              ),
+              HoboRow(
+                title: '顶栏不隐藏',
+                subtitle: '开启后无论怎么滚动，顶栏都常驻（优先于自动隐藏顶栏）',
+                leading: const GlyphIcon(HoboGlyphs.grid, size: 20),
+                trailing: Switch(
+                  value: settings.keepTopBar,
+                  onChanged: settings.applyKeepTopBar,
+                ),
               ),
             ],
           ),
@@ -552,6 +664,19 @@ class _SettingsPageState extends State<SettingsPage> {
         '楼中楼 ${pct(FontCategory.subcomment)}';
   }
 
+  String _backgroundSummary(Settings settings) {
+    final path = settings.backgroundImagePath;
+    if (path.isEmpty) {
+      return '未设置 · 支持模糊度与从背景图 Monet 取色';
+    }
+    if (!storedImageExists(path)) return '图片文件已丢失 · 点按重新选择';
+    final parts = <String>['已设置', '模糊 ${settings.backgroundBlur}'];
+    if (settings.backgroundMonet) {
+      parts.add(settings.backgroundSeed != 0 ? 'Monet 取色' : 'Monet 取色中');
+    }
+    return parts.join(' · ');
+  }
+
   String _accentLabel(int argb) {
     if (argb == 0) return '跟随壁纸（Monet）';
     if (argb == accentHueCycle) return 'Jeb_ · 色相缓慢循环';
@@ -565,6 +690,29 @@ class _SettingsPageState extends State<SettingsPage> {
     final hex = (argb & 0xFFFFFF).toRadixString(16).padLeft(6, '0');
     return '自定义 #${hex.toUpperCase()}';
   }
+
+  String _accentSummary(Settings settings) {
+    final label = _accentLabel(settings.accentColor);
+    if (settings.backgroundMonet &&
+        settings.backgroundSeed != 0 &&
+        storedImageExists(settings.backgroundImagePath)) {
+      return '$label · 当前由背景图 Monet 覆盖';
+    }
+    return label;
+  }
+
+  String _colorStyleLabel(ColorStyle style) => switch (style) {
+    ColorStyle.vivid => '鲜明 (Vivid) · 高饱和强调色，底色保持中性',
+    ColorStyle.tinted => '微染 (Tinted) · 强调色同时给卡片与页面微微染色',
+    ColorStyle.soft => '柔和 (Soft) · 克制柔和色调，护眼耐看',
+    ColorStyle.monochrome => '单色 (Monochrome) · 纯黑白灰极简',
+  };
+
+  String _liquidGlassLabel(LiquidGlassLevel level) => switch (level) {
+    LiquidGlassLevel.off => '关闭',
+    LiquidGlassLevel.standard => '标准',
+    LiquidGlassLevel.ultra => '超高',
+  };
 
   String _accountName(Repo repo, String uid) {
     for (final account in repo.store.accounts()) {
@@ -594,6 +742,72 @@ class _SettingsPageState extends State<SettingsPage> {
       child: _AccentDialog(current: settings.accentColor),
     );
     if (picked != null) settings.applyAccentColor(picked);
+  }
+
+  Future<void> _pickColorStyle(Settings settings) async {
+    final picked = await showHoboChoices<ColorStyle>(
+      context,
+      title: '配色风格',
+      choices: [
+        for (final style in ColorStyle.values)
+          HoboChoice(
+            value: style,
+            label: style.name,
+            subtitle: switch (style) {
+              ColorStyle.vivid => '高饱和强调色，界面底色保持中性',
+              ColorStyle.tinted => '高饱和强调色，卡片与页面带主题色微染',
+              ColorStyle.soft => '克制柔和色调，护眼耐看',
+              ColorStyle.monochrome => '纯黑白灰极简单色',
+            },
+            selected: style == settings.colorStyle,
+          ),
+      ],
+    );
+    if (picked != null) settings.applyColorStyle(picked);
+  }
+
+  Future<void> _pickLiquidGlass(Settings settings) async {
+    final picked = await showHoboChoices<LiquidGlassLevel>(
+      context,
+      title: '液态玻璃档位',
+      choices: [
+        for (final level in LiquidGlassLevel.values)
+          HoboChoice(
+            value: level,
+            label: switch (level) {
+              LiquidGlassLevel.off => '关闭',
+              LiquidGlassLevel.standard => '标准（推荐）',
+              LiquidGlassLevel.ultra => '超高',
+            },
+            subtitle: switch (level) {
+              LiquidGlassLevel.off => '最低开销，适合低端设备',
+              LiquidGlassLevel.standard => '兼顾液态玻璃质感与流畅帧率',
+              LiquidGlassLevel.ultra => '完整实时折射与层次模糊细节',
+            },
+            selected: level == settings.liquidGlass,
+          ),
+      ],
+    );
+    if (picked != null) settings.applyLiquidGlass(picked);
+  }
+
+  Future<void> _pickDockLayout(Settings settings) async {
+    final picked = await showHoboChoices<DockLayout>(
+      context,
+      title: '底栏样式',
+      choices: [
+        for (final layout in DockLayout.values)
+          HoboChoice(
+            value: layout,
+            label: layout.label,
+            subtitle: layout == DockLayout.fixed
+                ? '通栏贴底，选中格戴强调色，安全区留在栏内'
+                : '胶囊浮在内容上，四周留白',
+            selected: layout == settings.dockLayout,
+          ),
+      ],
+    );
+    if (picked != null) settings.applyDockLayout(picked);
   }
 
   Future<void> _pickFeedTabs(Settings settings) async {
@@ -933,6 +1147,73 @@ class _DonationDialog extends StatelessWidget {
             style: AppTextStyle.caption1.of(context).copyWith(
               color: context.colorScheme.onSurfaceVariant,
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 界面圆角滑杆：0% = 直角，100% = 设计默认，150% = 更圆。
+class _CornerScaleRow extends StatelessWidget {
+  const _CornerScaleRow({required this.settings});
+
+  final Settings settings;
+
+  @override
+  Widget build(BuildContext context) {
+    final percent = (settings.cornerScale * 100).round();
+    final caption = AppTextStyle.caption1
+        .of(context)
+        .copyWith(color: context.colorScheme.onSurfaceVariant);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                '界面圆角',
+                style: AppTextStyle.body
+                    .of(context)
+                    .copyWith(fontWeight: FontWeight.w600),
+              ),
+              const Spacer(),
+              Text(
+                percent == 0 ? '直角' : '$percent%',
+                style: AppTextStyle.subheadline
+                    .of(context)
+                    .copyWith(
+                      color: context.colorScheme.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Slider(
+            value: settings.cornerScale,
+            min: AppCorners.minScale,
+            max: AppCorners.maxScale,
+            divisions: 30,
+            label: percent == 0 ? '直角' : '$percent%',
+            onChanged: settings.applyCornerScale,
+          ),
+          Row(
+            children: [
+              Text('直角', style: caption),
+              const Spacer(),
+              Text('默认', style: caption),
+              const Spacer(),
+              Text('更圆', style: caption),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '卡片、弹窗、面板、按钮、输入框、标签与固定底栏上沿一起缩放；'
+            '头像、开关、进度这类圆形部件保持原样。',
+            style: caption,
           ),
         ],
       ),

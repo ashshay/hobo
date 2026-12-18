@@ -183,6 +183,7 @@ class User {
   const User({
     required this.id,
     required this.name,
+    this.sex = 0,
     this.remark = '',
     this.avatar = '',
     this.verified = false,
@@ -202,6 +203,9 @@ class User {
 
   final String id;
   final String name;
+
+  /// 性别：1=男，2=女，0=未设置/未知（对应微博的 `gender: m/f`）。
+  final int sex;
   final String remark;
   final String avatar;
   final bool verified;
@@ -233,6 +237,7 @@ class User {
 
   User copyWith({
     String? name,
+    int? sex,
     String? remark,
     String? avatar,
     bool? verified,
@@ -249,6 +254,7 @@ class User {
     return User(
       id: id,
       name: name ?? this.name,
+      sex: sex ?? this.sex,
       remark: remark ?? this.remark,
       avatar: avatar ?? this.avatar,
       verified: verified ?? this.verified,
@@ -270,6 +276,11 @@ class User {
   Map<String, dynamic> toJson() => {
     'id': id,
     'screen_name': name,
+    'gender': switch (sex) {
+      1 => 'm',
+      2 => 'f',
+      _ => '',
+    },
     if (remark.isNotEmpty) 'remark': remark,
     'avatar_large': avatar,
     'verified': verified,
@@ -290,9 +301,21 @@ class User {
     if (o == null) return null;
     final id = firstNonEmpty([o.str('idstr'), o.str('id')]);
     if (id.isEmpty) return null;
+    final gender = o.str('gender').toLowerCase();
+    final sexRaw = o.intOf('sex');
+    final sex = switch (gender) {
+      'm' || 'male' => 1,
+      'f' || 'female' => 2,
+      _ => switch (sexRaw) {
+        1 => 1,
+        2 => 2,
+        _ => 0,
+      },
+    };
     return User(
       id: id,
       name: o.str('screen_name'),
+      sex: sex,
       remark: o.str('remark'),
       avatar: firstNonEmpty([
         o.str('avatar_hd'),

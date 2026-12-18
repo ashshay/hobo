@@ -947,7 +947,7 @@ class _SuperTopicCard extends StatelessWidget {
               alignment: Alignment.center,
               decoration: ShapeDecoration(
                 color: scheme.primaryContainer.withValues(alpha: 0.65),
-                shape: AppShape.all(AppCorner.md),
+                shape: AppShape.all(context.corner(AppCorner.md)),
               ),
               child: GlyphIcon(
                 HoboGlyphs.superTopic,

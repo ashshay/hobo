@@ -6,10 +6,12 @@ import '../../data/font_scale.dart';
 import '../../data/models.dart';
 import '../../data/settings.dart';
 import '../font_tuning.dart';
+import 'author_remark.dart';
 import 'common.dart';
 import 'glyphs.dart';
 import 'press_scale.dart';
 import 'remote_image.dart';
+import 'sex_badge.dart';
 import 'status_card.dart' show PicGrid;
 import 'weibo_text.dart';
 
@@ -265,6 +267,13 @@ class CommentTile extends StatelessWidget {
   }) {
     final scheme = context.colorScheme;
     final user = comment.user;
+    final uid = user?.id ?? '';
+    final displayName = remarkNameOf(
+      context,
+      uid,
+      user?.name.isNotEmpty == true ? user!.name : '评论',
+    );
+    final hasRemark = hasRemarkOf(context, uid);
     final meta = _metaText();
     final style =
         nameStyle ??
@@ -285,12 +294,18 @@ class CommentTile extends StatelessWidget {
             children: [
               Flexible(
                 child: Text(
-                  user?.name.isNotEmpty == true ? user!.name : '评论',
+                  displayName,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: style,
                 ),
               ),
+              if (hasRemark)
+                AuthorRemarkMark(color: scheme.onSurfaceVariant),
+              if (user != null && SexBadge.supports(user.sex)) ...[
+                const SizedBox(width: 4),
+                SexBadge(sex: user.sex, size: nested ? 10 : 11),
+              ],
               if (user?.verified == true) ...[
                 const SizedBox(width: 4),
                 const VerifiedBadge(size: 13),
@@ -657,7 +672,11 @@ class _ReplyBlock extends StatelessWidget {
                             TextSpan(
                               children: [
                                 TextSpan(
-                                  text: replies[i].user?.name ?? '',
+                                  text: remarkNameOf(
+                                    context,
+                                    replies[i].user?.id ?? '',
+                                    replies[i].user?.name ?? '',
+                                  ),
                                   style: nameStyle,
                                 ),
                                 if (authorId.isNotEmpty &&
@@ -685,7 +704,8 @@ class _ReplyBlock extends StatelessWidget {
                                 if (replies[i].reply?.user?.name.isNotEmpty ==
                                     true)
                                   TextSpan(
-                                    text: ' 回复 ${replies[i].reply!.user!.name}',
+                                    text:
+                                        ' 回复 ${remarkNameOf(context, replies[i].reply!.user!.id, replies[i].reply!.user!.name)}',
                                     style: bodyStyle.copyWith(
                                       color: scheme.onSurfaceVariant,
                                     ),

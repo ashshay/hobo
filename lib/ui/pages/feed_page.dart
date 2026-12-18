@@ -767,8 +767,14 @@ class _FeedPageState extends State<FeedPage>
             child: Selector<ChromeController, bool>(
               selector: (_, chrome) => chrome.hidden,
               child: headerBar,
-              builder: (_, hidden, child) =>
-                  HoboSlideHidden(hidden: hidden, child: child!),
+              builder: (_, hidden, child) => HoboSlideHidden(
+                hidden:
+                    hidden &&
+                    context.select<Settings, bool>(
+                      (settings) => settings.topBarHidesOnScroll,
+                    ),
+                child: child!,
+              ),
             ),
           ),
         ],
