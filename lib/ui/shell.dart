@@ -42,10 +42,15 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
   bool _exitPrompting = false;
   NoticeCenter? _notices;
 
+  /// 前台每 60 分钟检查一次网页心跳是否到期；真正是否发请求由 Repo 按 6 小时节流。
+  Timer? _heartbeatTimer;
+  static const _heartbeatPollInterval = Duration(hours: 1);
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _startHeartbeatTimer();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_checkAutoUpdate());
       if (!mounted) return;
@@ -56,10 +61,32 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
     });
   }
 
-  /// 切到后台别继续按分钟拉通知，回来再补一次。
+  void _startHeartbeatTimer() {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = Timer.periodic(_heartbeatPollInterval, (_) {
+      if (!mounted) return;
+      if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+        return;
+      }
+      unawaited(context.read<Repo>().refreshSessionIfStale(syncWebView: false));
+    });
+  }
+
+  /// 切到后台别继续按分钟拉通知，回来再补一次；同时补一次网页会话心跳。
+  ///
+  /// 只在冷启动（`main`）跑心跳不够：iOS 应用退后台只是挂起，不会重新执行 `main`，
+  /// Android 后台常驻时同样如此，挂个两三天登录态就可能被服务端过期掉。
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _notices?.setForeground(state == AppLifecycleState.resumed);
+    if (state == AppLifecycleState.resumed) {
+      if (!mounted) return;
+      unawaited(context.read<Repo>().refreshSessionIfStale(syncWebView: false));
+      _startHeartbeatTimer();
+    } else if (state == AppLifecycleState.paused) {
+      _heartbeatTimer?.cancel();
+      _heartbeatTimer = null;
+    }
   }
 
   /// 新通知：顶上弹一条 prism 横幅，点开进通知中心。
@@ -117,6 +144,7 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _heartbeatTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _detailPane.dispose();
     if (_notices?.onHeadsUp == _onHeadsUp) _notices?.onHeadsUp = null;

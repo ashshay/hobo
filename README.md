@@ -260,7 +260,9 @@ python tool/make_site_images.py      # docs/screenshots/*.png → docs/assets/*.
 ## 与 Kotlin 版的有意差异
 
 - **登录**：只保留网页登录与手动粘贴 Cookie。Kotlin 版的 `api.weibo.cn` 客户端容器登录
-  （gsid / account-getoauth 静默续期）没有移植，会话续命靠响应里的 `Set-Cookie` 与冷启动心跳。
+  （gsid / account-getoauth 静默续期）没有移植，会话续命靠响应里的 `Set-Cookie` 与
+  `m.weibo.cn` 首页心跳：冷启动、回到前台、前台期间都会检查，按单独的 `heartbeatAt`
+  计时，约 6 小时真的访问一次网页让服务端重新下发 `SUB` / `SUBP`。
 - **视频**：用 `video_player`（支持 `httpHeaders`）替代 media_kit，省掉 libmpv 原生依赖。
 - **图片**：用 Flutter 自带 `Image.network` + 微博域名 Cookie 头，没有引入 Coil 式的磁盘缓存。
 - **长按底栏「我」切号**：账号切换在「设置 → 账号」与长按底栏「我」两处都能进。

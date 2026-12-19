@@ -2724,6 +2724,7 @@ class Session {
     required this.cookie,
     required this.uid,
     required this.savedAt,
+    this.heartbeatAt = 0,
     this.gsid = '',
     this.gsidAt = 0,
     this.accessToken = '',
@@ -2736,6 +2737,12 @@ class Session {
   final String cookie;
   final String uid;
   final int savedAt;
+
+  /// 上次真的打开过 `m.weibo.cn` 网页给会话续期的时间（毫秒时间戳）。
+  ///
+  /// 不能复用 [savedAt]：`_T_WM` / `XSRF-TOKEN` 这类短期 cookie 每次响应都在变，
+  /// [savedAt] 会跟着刷新，但网页心跳本身可能已经很久没跑过了。
+  final int heartbeatAt;
   final String gsid;
   final int gsidAt;
   final String accessToken;
@@ -2747,11 +2754,16 @@ class Session {
   /// 有没有 `SUB` 才是真的登录了。
   bool get loggedIn => cookie.contains('SUB=');
 
-  Session copyWith({String? cookie, Map<String, String>? cookies}) {
+  Session copyWith({
+    String? cookie,
+    Map<String, String>? cookies,
+    int? heartbeatAt,
+  }) {
     return Session(
       cookie: cookie ?? this.cookie,
       uid: uid,
       savedAt: savedAt,
+      heartbeatAt: heartbeatAt ?? this.heartbeatAt,
       gsid: gsid,
       gsidAt: gsidAt,
       accessToken: accessToken,

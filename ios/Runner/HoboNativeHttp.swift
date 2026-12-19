@@ -366,7 +366,11 @@ final class HoboNativeHttp: NSObject, URLSessionTaskDelegate, @unchecked Sendabl
       let lower = "\(rawKey)".lowercased()
       let value = "\(rawValue)"
       if lower == "set-cookie" {
-        rawSetCookies.append(value)
+        if let list = rawValue as? [Any] {
+          for item in list { rawSetCookies.append("\(item)") }
+        } else {
+          rawSetCookies.append(value)
+        }
       } else {
         headers[lower] = [value]
       }

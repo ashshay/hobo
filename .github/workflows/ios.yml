@@ -69,6 +69,8 @@ jobs:
           test/ios_native_http_test.dart
           test/ios_update_test.dart
           test/update_check_test.dart
+          test/session_heartbeat_test.dart
+          test/multi_account_sync_test.dart
 
       # 工程走 Swift Package Manager（无 Podfile），第一次构建时 Flutter 会
       # 现场解析 FlutterGeneratedPluginSwiftPackage。

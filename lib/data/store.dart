@@ -151,6 +151,7 @@ class Store {
       cookie: cookie,
       uid: o['uid']?.toString() ?? '',
       savedAt: _toInt(o['savedAt']),
+      heartbeatAt: _toInt(o['heartbeatAt']),
       gsid: o['gsid']?.toString() ?? '',
       gsidAt: _toInt(o['gsidAt']),
       accessToken: o['accessToken']?.toString() ?? '',
@@ -242,6 +243,18 @@ class Store {
         cookie: header.isNotEmpty ? header : o['cookie']?.toString(),
       );
     }
+  }
+
+  /// 记录一次成功的网页心跳（`m.weibo.cn` 首页访问）。
+  ///
+  /// 只写 `heartbeatAt`，不动 `savedAt`：后者表示最近一次 cookie 变化，被头像缓存等
+  /// 逻辑当作版本号用，而且短期 cookie 滚动更新会不停刷新它，不能拿它算心跳间隔。
+  void markWebHeartbeat(String uid, int at) {
+    final o = _readObject('session.json');
+    if (o.isEmpty) return;
+    if (uid.isNotEmpty && (o['uid']?.toString() ?? '') != uid) return;
+    o['heartbeatAt'] = at;
+    _write('session.json', o);
   }
 
   void clearSession() {

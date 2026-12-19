@@ -28,6 +28,7 @@ import 'super_topic_id.dart';
 
 const _stTtlMs = 10 * 60 * 1000;
 const _webHeartbeatMs = 6 * 60 * 60 * 1000;
+const _heartbeatRetryMs = 5 * 60 * 1000;
 const _likeCooldownMs = 1500;
 const _specialUidsTtlMs = 5 * 60 * 1000;
 const _followGroupsTtlMs = 10 * 60 * 1000;
@@ -344,7 +345,8 @@ class Repo extends ChangeNotifier {
     required this.store,
     required this.settings,
     required this.followTags,
-  }) {
+    Future<String> Function(String url, String? cookie)? webHeartbeatFetcher,
+  }) : _webHeartbeatFetcher = webHeartbeatFetcher ?? Api.getHtml {
     session = store.session();
     visitorCookie = store.visitorCookie();
     for (final status in store.favorites()) {
@@ -356,6 +358,17 @@ class Repo extends ChangeNotifier {
   final Store store;
   final Settings settings;
   final FollowTags followTags;
+  final Future<String> Function(String url, String? cookie) _webHeartbeatFetcher;
+
+  /// 同一次网页心跳的并发调用（冷启动 + 回到前台 + 定时器可能撞在一起）合并成一个请求。
+  Future<bool>? _heartbeatPending;
+
+  /// 上次尝试发心跳的时间；请求失败时用它做退避，避免每次回到前台都重试。
+  int _lastHeartbeatAttemptAt = 0;
+
+  /// 最近一次注入 WebView 的 cookie 表签名；冷启动与首次前台恢复可能同时触发注入，
+  /// 表没变就不重复清空 / 重建 CookieManager。
+  String _injectedCookieSignature = '';
 
   Session? session;
   Config? _cachedConfig;
@@ -547,6 +560,10 @@ class Repo extends ChangeNotifier {
   Future<void> injectCookies([Map<String, String>? cookies]) async {
     final table = cookies ?? session?.cookies ?? const <String, String>{};
     if (table.isEmpty) return;
+    final keys = table.keys.toList()..sort();
+    final signature = keys.map((key) => '$key\n${table[key]}').join('\n\n');
+    if (signature == _injectedCookieSignature) return;
+    _injectedCookieSignature = signature;
     await CookieVault.inject(table);
   }
 
@@ -602,6 +619,8 @@ class Repo extends ChangeNotifier {
     String cookie, {
     Map<String, String>? cookies,
   }) async {
+    _lastHeartbeatAttemptAt = 0;
+    _injectedCookieSignature = '';
     final cfg = await _configFor(cookie, force: true);
     if (!cfg.loggedIn || cfg.uid.isEmpty) return null;
     User? user;
@@ -634,24 +653,69 @@ class Repo extends ChangeNotifier {
     return account;
   }
 
-  /// 冷启动时顺手续一次网页登录态：像浏览器一样真的打开一次页面，让微博重发 `SUB`。
-  Future<void> refreshSessionIfStale() async {
-    final active = session;
-    if (active == null) return;
-    if (active.loggedIn &&
-        DateTime.now().millisecondsSinceEpoch - active.savedAt >
-            _webHeartbeatMs) {
-      try {
-        await Api.getHtml('https://m.weibo.cn/', active.cookie);
-      } on Object {
-        // 心跳失败不影响使用。
-      }
+  /// 网页会话续期：像浏览器一样打开一次 `m.weibo.cn` 首页，让微博重新下发
+  /// `SUB` / `SUBP` / `_T_WM` 等 cookie。
+  ///
+  /// 何时调用：冷启动（`main`）、应用回到前台、前台定时器（`HoboShell`）。
+  /// 只在冷启动跑的话，iOS 挂起后不杀进程、Android 后台常驻的机器上可能几天都
+  /// 不会真的访问一次网页，服务端会话就慢慢过期了。
+  ///
+  /// 是否到期按 [Session.heartbeatAt] 判断，不看 `savedAt`：后者会被 `_T_WM` /
+  /// `XSRF-TOKEN` 这类短期 cookie 的每次更新刷新，拿它计时会让心跳被一直跳过。
+  ///
+  /// [syncWebView] 为 true 时把会话 cookie 同步注入 WebView（冷启动 / 心跳成功时）；
+  /// 前台恢复且还没到心跳时间时只做检查，不重复清空重建 CookieManager。
+  Future<void> refreshSessionIfStale({bool syncWebView = true}) async {
+    final didHeartbeat = await _refreshSessionHeartbeat();
+    if (syncWebView || didHeartbeat) {
+      await injectCookies(session?.cookies);
     }
-    await injectCookies(session?.cookies);
+  }
+
+  Future<bool> _refreshSessionHeartbeat() {
+    final pending = _heartbeatPending;
+    if (pending != null) return pending;
+    late final Future<bool> tracked;
+    tracked = _doRefreshSessionHeartbeat().whenComplete(() {
+      if (identical(_heartbeatPending, tracked)) _heartbeatPending = null;
+    });
+    _heartbeatPending = tracked;
+    return tracked;
+  }
+
+  Future<bool> _doRefreshSessionHeartbeat() async {
+    final active = session;
+    if (active == null) return false;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final lastHeartbeat = active.heartbeatAt;
+    final stale = lastHeartbeat <= 0 || now - lastHeartbeat >= _webHeartbeatMs;
+    final backedOff = now - _lastHeartbeatAttemptAt < _heartbeatRetryMs;
+    if (!active.loggedIn || !stale || backedOff) return false;
+
+    _lastHeartbeatAttemptAt = now;
+    final uid = active.uid;
+    try {
+      await _webHeartbeatFetcher('https://m.weibo.cn/', active.cookie);
+    } on Object {
+      // 心跳失败不影响正常使用；等退避窗口过去后由前台恢复 / 定时器再试。
+      return false;
+    }
+    // 心跳响应经过 `_absorbCookies` 后，session 里的 cookie 可能已经滚动更新，
+    // 也可能因为服务端删除 SUB 而变成 null；只有仍是同一账号时才记这次心跳。
+    final current = session;
+    if (current == null || current.uid != uid) return false;
+    final at = DateTime.now().millisecondsSinceEpoch;
+    store.markWebHeartbeat(uid, at);
+    session = current.copyWith(heartbeatAt: at);
+    // 退避只针对失败请求；成功后清掉，下次是否再发完全由 heartbeatAt 决定。
+    _lastHeartbeatAttemptAt = 0;
+    return true;
   }
 
   Future<void> enterLocalMode() async {
     final hadSession = session != null;
+    _lastHeartbeatAttemptAt = 0;
+    _injectedCookieSignature = '';
     if (hadSession) {
       await resetAccountCaches(clearSnapshotsAndScrolls: true);
       store.clearFeedSnapshots();
@@ -713,6 +777,8 @@ class Repo extends ChangeNotifier {
     String uid, {
     Map<String, String>? cookies,
   }) async {
+    _lastHeartbeatAttemptAt = 0;
+    _injectedCookieSignature = '';
     await resetAccountCaches();
     settings.applyLocalMode(false);
     final table = (cookies != null && cookies.isNotEmpty)
@@ -725,6 +791,8 @@ class Repo extends ChangeNotifier {
   }
 
   Future<void> switchAccount(Account account) async {
+    _lastHeartbeatAttemptAt = 0;
+    _injectedCookieSignature = '';
     await resetAccountCaches();
     settings.applyLocalMode(false);
     final table = account.cookies.isNotEmpty
@@ -737,6 +805,8 @@ class Repo extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    _lastHeartbeatAttemptAt = 0;
+    _injectedCookieSignature = '';
     await resetAccountCaches(clearSnapshotsAndScrolls: true);
     store.clearFeedSnapshots();
     store.clearSession();

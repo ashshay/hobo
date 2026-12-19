@@ -105,7 +105,7 @@ abstract final class Updater {
   static const displayVersion = '1.19.7';
 
   /// 跟 pubspec 的 `+N` 对齐。同一个版本号会反复出包，靠它区分是哪一次构建。
-  static const buildNumber = '39';
+  static const buildNumber = '40';
 
   /// `1.09（build 11）`
   static const versionLabel = '$displayVersion（build $buildNumber）';
