@@ -4,9 +4,13 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
+
+import '../platform_support.dart';
+import 'native_http.dart';
 
 /// 轻量异步图片磁盘缓存：避免信息流回滑或切栏时把被内存 ImageCache 挤出的图片重新走网络下载。
 ///
@@ -26,6 +30,26 @@ abstract final class ImageDiskCache {
     ..connectionTimeout = const Duration(seconds: 15)
     ..idleTimeout = const Duration(seconds: 30)
     ..maxConnectionsPerHost = 12;
+
+  /// iOS 上图片也走 hobo/http 的系统 URLSession，与接口共用同一套网络栈。
+  static Dio? _iosDio;
+
+  static Dio _iosClient() {
+    final existing = _iosDio;
+    if (existing != null) return existing;
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 15),
+        receiveTimeout: const Duration(seconds: 30),
+        sendTimeout: const Duration(seconds: 30),
+        followRedirects: true,
+        validateStatus: (_) => true,
+      ),
+    );
+    dio.httpClientAdapter = createHoboHttpAdapter(useIosNative: true);
+    _iosDio = dio;
+    return dio;
+  }
 
   /// 同一个 URL 的在途网络请求合并，避免九宫格/头像重复发多条相同下载。
   static final Map<String, Future<Uint8List>> _inflight = {};
@@ -101,6 +125,42 @@ abstract final class ImageDiskCache {
     StreamController<ImageChunkEvent>? chunkEvents,
   }) async {
     final uri = Uri.base.resolve(url);
+    if (hoboIsIOS) {
+      final headerMap = <String, String>{...?headers};
+      final host = uri.host.toLowerCase();
+      final hasReferer = headerMap.keys.any(
+        (key) => key.toLowerCase() == HttpHeaders.refererHeader,
+      );
+      if ((host == 'sinaimg.cn' || host.endsWith('.sinaimg.cn')) &&
+          !hasReferer) {
+        headerMap[HttpHeaders.refererHeader] = 'https://m.weibo.cn/';
+      }
+      final response = await _iosClient().get<List<int>>(
+        uri.toString(),
+        options: Options(responseType: ResponseType.bytes, headers: headerMap),
+      );
+      final status = response.statusCode ?? 0;
+      if (status != HttpStatus.ok) {
+        throw NetworkImageLoadException(statusCode: status, uri: uri);
+      }
+      final data = response.data;
+      final bytes = data == null
+          ? Uint8List(0)
+          : (data is Uint8List ? data : Uint8List.fromList(data));
+      if (bytes.isEmpty) {
+        throw StateError('NetworkImage is an empty file: $uri');
+      }
+      // 原生通道一次返回完整响应体；进度事件补在末尾，保证已加载态能正常收敛。
+      if (chunkEvents != null && !chunkEvents.isClosed) {
+        chunkEvents.add(
+          ImageChunkEvent(
+            cumulativeBytesLoaded: bytes.length,
+            expectedTotalBytes: bytes.length,
+          ),
+        );
+      }
+      return bytes;
+    }
     final request = await _client.getUrl(uri);
     headers?.forEach((name, value) => request.headers.set(name, value));
     final host = uri.host.toLowerCase();
@@ -271,9 +331,14 @@ class HoboNetworkImage extends ImageProvider<HoboNetworkImage> {
   int get hashCode => Object.hash(
     url,
     scale,
-    headers == null ? 0 : Object.hashAll(headers!.entries.map((e) => Object.hash(e.key, e.value))),
+    headers == null
+        ? 0
+        : Object.hashAll(
+            headers!.entries.map((e) => Object.hash(e.key, e.value)),
+          ),
   );
 
   @override
-  String toString() => '${objectRuntimeType(this, 'HoboNetworkImage')}("$url", scale: $scale)';
+  String toString() =>
+      '${objectRuntimeType(this, 'HoboNetworkImage')}("$url", scale: $scale)';
 }

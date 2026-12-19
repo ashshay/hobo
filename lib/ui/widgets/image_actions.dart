@@ -56,10 +56,7 @@ void openImageViewer(BuildContext context, List<Pic> pics, int index) {
   if (pics.isEmpty) return;
   pushPage(
     context,
-    ImageViewerPage(
-      pics: pics,
-      initialIndex: index.clamp(0, pics.length - 1),
-    ),
+    ImageViewerPage(pics: pics, initialIndex: index.clamp(0, pics.length - 1)),
   );
 }
 
@@ -81,10 +78,7 @@ void openImageViewer(BuildContext context, List<Pic> pics, int index) {
     );
   }
   final detail = result.lastError?.trim() ?? '';
-  return (
-    detail.isEmpty ? '保存失败' : '保存失败：$detail',
-    BannerLevel.error,
-  );
+  return (detail.isEmpty ? '保存失败' : '保存失败：$detail', BannerLevel.error);
 }
 
 /// 批量保存一组图片到系统相册：
@@ -110,9 +104,7 @@ Future<BatchSaveResult?> saveAllImagesToGallery(
   final repo = context.read<Repo>();
   final banner = BannerHost.maybeOf(context);
   if (onProgress == null) {
-    final startText = validCount == 1
-        ? '正在保存图片…'
-        : '正在保存 $validCount 张图片…';
+    final startText = validCount == 1 ? '正在保存图片…' : '正在保存 $validCount 张图片…';
     banner?.show(startText);
   }
   try {
@@ -156,7 +148,8 @@ Future<void> saveImageToGallery(BuildContext context, String url) async {
   }
 }
 
-/// 下载静图与实况短视频，封装为 Android Motion Photo 写入系统相册。
+/// 下载静图与实况短视频，交给原生层写入系统相册
+/// （Android 封装为 Motion Photo，iOS 写入原生实况照片）。
 Future<void> saveLivePhotoToGallery(BuildContext context, Pic pic) async {
   final imageUrl = pic.large.isNotEmpty ? pic.large : pic.thumb;
   if (imageUrl.isEmpty || !pic.isLive) return;

@@ -12,6 +12,7 @@ import '../../data/media_saver.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
+import '../../platform_support.dart';
 import '../routes.dart';
 import '../widgets/common.dart';
 import '../widgets/glyphs.dart';
@@ -130,7 +131,11 @@ List<VideoPlaybackAttempt> buildVideoPlaybackAttempts(
   final out = <VideoPlaybackAttempt>[];
   final seen = <String>{};
 
-  void addPair(String rawUrl, VideoQuality? quality, {bool withDesktop = false}) {
+  void addPair(
+    String rawUrl,
+    VideoQuality? quality, {
+    bool withDesktop = false,
+  }) {
     final normalized = normalizeMediaUrl(rawUrl);
     if (!isDirectVideoMediaUrl(normalized)) return;
     final candidates = <String>[
@@ -285,10 +290,23 @@ class _VideoPageState extends State<VideoPage> {
   }
 
   void _restoreSystemChrome() {
-    unawaited(
-      SystemChrome.setPreferredOrientations(DeviceOrientation.values),
+    unawaited(SystemChrome.setPreferredOrientations(DeviceOrientation.values));
+    unawaited(_applyImmersiveSystemUi(false));
+  }
+
+  /// Android 用沉浸式模式；iOS 只支持手动叠加层，隐藏/恢复状态栏与 Home 指示条。
+  Future<void> _applyImmersiveSystemUi(bool fullscreen) {
+    if (hoboIsIOS) {
+      return SystemChrome.setEnabledSystemUIMode(
+        SystemUiMode.manual,
+        overlays: fullscreen
+            ? const <SystemUiOverlay>[]
+            : SystemUiOverlay.values,
+      );
+    }
+    return SystemChrome.setEnabledSystemUIMode(
+      fullscreen ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
     );
-    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
   }
 
   bool _preferDesktopRefresh(VideoInfo video) =>
@@ -624,11 +642,11 @@ class _VideoPageState extends State<VideoPage> {
           DeviceOrientation.landscapeRight,
         ]);
       }
-      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      await _applyImmersiveSystemUi(true);
       if (mounted) _bumpControls();
     } else {
       await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
-      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      await _applyImmersiveSystemUi(false);
       if (mounted) _bumpControls();
     }
   }
@@ -968,10 +986,9 @@ class _VideoPageState extends State<VideoPage> {
                         : (_video.title.isEmpty ? '视频' : _video.title),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: AppTextStyle.footnote.of(context).copyWith(
-                      fontSize: 14,
-                      color: const Color(0xFFFFFFFF),
-                    ),
+                    style: AppTextStyle.footnote
+                        .of(context)
+                        .copyWith(fontSize: 14, color: const Color(0xFFFFFFFF)),
                   ),
                 ),
                 // 多视频微博：标题后面挂一个「第几个 / 共几个」，点了就是播放列表。
@@ -991,11 +1008,13 @@ class _VideoPageState extends State<VideoPage> {
                       ),
                       child: Text(
                         '${_index + 1}/${_videos.length}',
-                        style: AppTextStyle.caption1.of(context).copyWith(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: const Color(0xFFFFFFFF),
-                        ),
+                        style: AppTextStyle.caption1
+                            .of(context)
+                            .copyWith(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: const Color(0xFFFFFFFF),
+                            ),
                       ),
                     ),
                   ),
@@ -1018,10 +1037,9 @@ class _VideoPageState extends State<VideoPage> {
               onPressed: _pickQuality,
               child: Text(
                 _quality?.label ?? '清晰度',
-                style: AppTextStyle.footnote.of(context).copyWith(
-                  fontSize: 13,
-                  color: const Color(0xFFFFFFFF),
-                ),
+                style: AppTextStyle.footnote
+                    .of(context)
+                    .copyWith(fontSize: 13, color: const Color(0xFFFFFFFF)),
               ),
             ),
           IconButton(
@@ -1036,8 +1054,7 @@ class _VideoPageState extends State<VideoPage> {
                   ),
           ),
           IconButton(
-            onPressed: () =>
-                openWeb(context, _url, title: _video.title),
+            onPressed: () => openWeb(context, _url, title: _video.title),
             tooltip: '用网页打开',
             icon: const GlyphIcon(
               HoboGlyphs.link,
@@ -1067,14 +1084,13 @@ class _VideoPageState extends State<VideoPage> {
               Text(
                 _error ?? '视频加载失败',
                 textAlign: TextAlign.center,
-                style: AppTextStyle.footnote.of(context).copyWith(
-                  color: const Color(0xFFFFFFFF),
-                ),
+                style: AppTextStyle.footnote
+                    .of(context)
+                    .copyWith(color: const Color(0xFFFFFFFF)),
               ),
               const SizedBox(height: 12),
               TextButton(
-                onPressed: () =>
-                    openWeb(context, _url, title: _video.title),
+                onPressed: () => openWeb(context, _url, title: _video.title),
                 child: const Text('用网页打开'),
               ),
             ],
@@ -1147,11 +1163,13 @@ class _BoostSpeedBadge extends StatelessWidget {
           const SizedBox(width: 6),
           Text(
             '${formatPlaybackRate(rate)} 倍速播放中',
-            style: AppTextStyle.caption1.of(context).copyWith(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-              color: const Color(0xFFFFFFFF),
-            ),
+            style: AppTextStyle.caption1
+                .of(context)
+                .copyWith(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: const Color(0xFFFFFFFF),
+                ),
           ),
         ],
       ),
@@ -1301,10 +1319,12 @@ class _ControlsState extends State<_Controls> {
                   const SizedBox(width: 2),
                   Text(
                     '${_time(value.position)} / ${_time(duration)}',
-                    style: AppTextStyle.caption1.of(context).copyWith(
-                      fontSize: 11.5,
-                      color: const Color(0xFFFFFFFF),
-                    ),
+                    style: AppTextStyle.caption1
+                        .of(context)
+                        .copyWith(
+                          fontSize: 11.5,
+                          color: const Color(0xFFFFFFFF),
+                        ),
                   ),
                   const Spacer(),
                   if (widget.playlist) ...[
@@ -1357,11 +1377,13 @@ class _ControlsState extends State<_Controls> {
           widget.boostRate != null
               ? formatPlaybackRate(widget.boostRate!)
               : widget.speed.label,
-          style: AppTextStyle.caption1.of(context).copyWith(
-            fontSize: 11,
-            fontWeight: FontWeight.w600,
-            color: const Color(0xFFFFFFFF),
-          ),
+          style: AppTextStyle.caption1
+              .of(context)
+              .copyWith(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: const Color(0xFFFFFFFF),
+              ),
         ),
       ),
     );
@@ -1400,11 +1422,7 @@ class _ControlsState extends State<_Controls> {
           child: Center(
             child: Opacity(
               opacity: onTap == null ? 0.3 : 1,
-              child: GlyphIcon(
-                glyph,
-                size: 20,
-                color: const Color(0xFFFFFFFF),
-              ),
+              child: GlyphIcon(glyph, size: 20, color: const Color(0xFFFFFFFF)),
             ),
           ),
         ),

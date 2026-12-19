@@ -10,6 +10,7 @@ import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../data/image_disk_cache.dart';
 import '../../data/media_saver.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
@@ -168,10 +169,7 @@ class LongImageFit {
     final extent = content * scale;
     if (extent <= viewport) return viewport * (1 - scale) / 2;
     final origin = (viewport - content) / 2;
-    return value.clamp(
-      viewport - scale * (origin + content),
-      -scale * origin,
-    );
+    return value.clamp(viewport - scale * (origin + content), -scale * origin);
   }
 }
 
@@ -344,12 +342,15 @@ class _ImageViewerPageState extends State<ImageViewerPage>
     // 长图的自动放大要等展开动画走完（Hero 还在飞行时改矩阵会跟着一起晃）。
     final route = widget.routeAnimation;
     if (route == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _maybeAutoReadable(_index));
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _maybeAutoReadable(_index),
+      );
     } else {
       route.addStatusListener(_onRouteStatus);
       if (route.status == AnimationStatus.completed) {
-        WidgetsBinding.instance
-            .addPostFrameCallback((_) => _maybeAutoReadable(_index));
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => _maybeAutoReadable(_index),
+        );
       }
     }
   }
@@ -542,7 +543,8 @@ class _ImageViewerPageState extends State<ImageViewerPage>
     _liveHolding = true;
     if (_liveState == _LiveState.ready) {
       unawaited(_startLivePlayback());
-    } else if (_liveState == _LiveState.failed || _liveState == _LiveState.idle) {
+    } else if (_liveState == _LiveState.failed ||
+        _liveState == _LiveState.idle) {
       unawaited(_prepareLiveFor(index, forceRetry: true));
     }
   }
@@ -1251,7 +1253,10 @@ class _ImageViewerPageState extends State<ImageViewerPage>
     final curved = Curves.easeOutCubic.transform(rawT.clamp(0.0, 1.0));
     return Opacity(
       opacity: curved,
-      child: Transform.scale(scale: lerpDouble(0.92, 1.0, curved)!, child: child),
+      child: Transform.scale(
+        scale: lerpDouble(0.92, 1.0, curved)!,
+        child: child,
+      ),
     );
   }
 
@@ -1290,23 +1295,24 @@ class _ImageViewerPageState extends State<ImageViewerPage>
     Widget heroWidget = Hero(
       tag: picHeroTag(pic),
       createRectTween: (begin, end) => RectTween(begin: begin, end: end),
-      flightShuttleBuilder: (
-        flightContext,
-        animation,
-        flightDirection,
-        fromHeroContext,
-        toHeroContext,
-      ) {
-        return _ImageHeroShuttle(
-          animation: animation,
-          flightDirection: flightDirection,
-          fromHeroContext: fromHeroContext,
-          toHeroContext: toHeroContext,
-          largeUrl: largeUrl,
-          thumbUrl: pic.thumb,
-          sourceCornerRadius: widget.sourceCornerRadius,
-        );
-      },
+      flightShuttleBuilder:
+          (
+            flightContext,
+            animation,
+            flightDirection,
+            fromHeroContext,
+            toHeroContext,
+          ) {
+            return _ImageHeroShuttle(
+              animation: animation,
+              flightDirection: flightDirection,
+              fromHeroContext: fromHeroContext,
+              toHeroContext: toHeroContext,
+              largeUrl: largeUrl,
+              thumbUrl: pic.thumb,
+              sourceCornerRadius: widget.sourceCornerRadius,
+            );
+          },
       child: imageLayer,
     );
 
@@ -1341,10 +1347,7 @@ class _ImageViewerPageState extends State<ImageViewerPage>
           aspectRatio: knownAspect,
           child: Stack(
             fit: StackFit.expand,
-            children: [
-              heroWidget,
-              if (videoReady) liveOverlay(),
-            ],
+            children: [heroWidget, if (videoReady) liveOverlay()],
           ),
         );
       } else if (videoReady) {
@@ -1485,7 +1488,7 @@ class _ProgressiveViewerImageState extends State<_ProgressiveViewerImage> {
   void _resolveNaturalSize() {
     _detachStream();
     if (widget.onResolvedSize == null || widget.largeUrl.isEmpty) return;
-    final provider = NetworkImage(
+    final provider = HoboNetworkImage(
       widget.largeUrl,
       headers: _headersFor(widget.largeUrl),
     );
@@ -1516,10 +1519,9 @@ class _ProgressiveViewerImageState extends State<_ProgressiveViewerImage> {
             placeholderColor: const Color(0xFF111111),
             filterQuality: FilterQuality.medium,
           ),
-        Image.network(
-          largeUrl,
+        Image(
+          image: HoboNetworkImage(largeUrl, headers: _headersFor(largeUrl)),
           fit: widget.fit,
-          headers: _headersFor(largeUrl),
           filterQuality: FilterQuality.medium,
           gaplessPlayback: true,
           frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
@@ -1678,11 +1680,13 @@ class _LiveControls extends StatelessWidget {
                 const SizedBox(width: 6),
                 Text(
                   label,
-                  style: AppTextStyle.caption1.of(context).copyWith(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: const Color(0xFFFFFFFF),
-                  ),
+                  style: AppTextStyle.caption1
+                      .of(context)
+                      .copyWith(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: const Color(0xFFFFFFFF),
+                      ),
                 ),
               ],
             ),
@@ -1745,10 +1749,7 @@ class _CaptionBox extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: AppTextStyle.subheadline
                       .of(context)
-                      .copyWith(
-                        color: const Color(0xF2FFFFFF),
-                        height: 1.35,
-                      ),
+                      .copyWith(color: const Color(0xF2FFFFFF), height: 1.35),
                 ),
               ),
               const SizedBox(width: 8),
@@ -1818,11 +1819,13 @@ class _SaveAllPill extends StatelessWidget {
               const SizedBox(width: 6),
               Text(
                 label,
-                style: AppTextStyle.caption1.of(context).copyWith(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: const Color(0xFFFFFFFF),
-                ),
+                style: AppTextStyle.caption1
+                    .of(context)
+                    .copyWith(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: const Color(0xFFFFFFFF),
+                    ),
               ),
             ],
           ),
@@ -1874,10 +1877,9 @@ class _TopBar extends StatelessWidget {
           const Spacer(),
           Text(
             '${index + 1} / $total',
-            style: AppTextStyle.footnote.of(context).copyWith(
-              fontSize: 13,
-              color: const Color(0xFFFFFFFF),
-            ),
+            style: AppTextStyle.footnote
+                .of(context)
+                .copyWith(fontSize: 13, color: const Color(0xFFFFFFFF)),
           ),
           const Spacer(),
           IconButton(

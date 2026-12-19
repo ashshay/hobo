@@ -14,6 +14,8 @@ import 'package:dio/io.dart';
 
 import 'cache_store.dart';
 import 'cookie_vault.dart';
+import 'native_http.dart';
+import '../platform_support.dart';
 
 /// 超过 32 KB 的 JSON 交给后台 Isolate 解析，避免滚动翻页时掉帧。
 const _isolateDecodeThreshold = 32 * 1024;
@@ -106,12 +108,19 @@ class Api {
         headers: const {'Accept-Encoding': 'gzip'},
       ),
     );
-    dio.httpClientAdapter = IOHttpClientAdapter(
-      createHttpClient: () {
-        final client = HttpClient()..idleTimeout = const Duration(seconds: 30);
-        return client;
-      },
-    );
+    if (hoboIsIOS) {
+      // iOS 的 Dio 请求统一走系统 URLSession（hobo/http），与 WKWebView 共用
+      // 系统网络栈：代理、无线数据授权、IPv6/NAT64 与系统证书库才会正常生效。
+      dio.httpClientAdapter = createHoboHttpAdapter(useIosNative: true);
+    } else {
+      dio.httpClientAdapter = IOHttpClientAdapter(
+        createHttpClient: () {
+          final client = HttpClient()
+            ..idleTimeout = const Duration(seconds: 30);
+          return client;
+        },
+      );
+    }
     dio.interceptors.add(
       InterceptorsWrapper(
         onResponse: (response, handler) {
@@ -119,7 +128,9 @@ class Api {
           final setCookies = response.headers['set-cookie'] ?? const <String>[];
           final host = Uri.tryParse(request.uri.toString())?.host ?? '';
           final sink = cookieSink;
-          if (setCookies.isNotEmpty && sink != null && CookieVault.isWeibo(host)) {
+          if (setCookies.isNotEmpty &&
+              sink != null &&
+              CookieVault.isWeibo(host)) {
             final uri = Uri.tryParse(request.uri.toString());
             if (uri != null) {
               try {
@@ -145,7 +156,9 @@ class Api {
       final value = entry.value;
       if (value != null) merged[entry.key] = value;
     }
-    return uri.replace(queryParameters: merged.isEmpty ? null : merged).toString();
+    return uri
+        .replace(queryParameters: merged.isEmpty ? null : merged)
+        .toString();
   }
 
   static Future<Map<String, dynamic>> get(
@@ -194,7 +207,8 @@ class Api {
         if (origin != null && origin.isNotEmpty) 'Origin': origin,
         'X-Requested-With': 'XMLHttpRequest',
         if (cookie != null && cookie.isNotEmpty) 'Cookie': cookie,
-        if (xsrfToken != null && xsrfToken.isNotEmpty) 'X-XSRF-TOKEN': xsrfToken,
+        if (xsrfToken != null && xsrfToken.isNotEmpty)
+          'X-XSRF-TOKEN': xsrfToken,
       },
     );
   }
@@ -204,6 +218,7 @@ class Api {
     String body, {
     String? cookie,
     String? xsrfToken,
+
     /// 收藏这类接口按来源页校验，`weibo.com/` 不够，得是 `weibo.com/fav`。
     String referer = 'https://weibo.com/',
   }) {
@@ -220,7 +235,8 @@ class Api {
         'X-Requested-With': 'XMLHttpRequest',
         'Content-Type': 'application/json; charset=utf-8',
         if (cookie != null && cookie.isNotEmpty) 'Cookie': cookie,
-        if (xsrfToken != null && xsrfToken.isNotEmpty) 'X-XSRF-TOKEN': xsrfToken,
+        if (xsrfToken != null && xsrfToken.isNotEmpty)
+          'X-XSRF-TOKEN': xsrfToken,
       },
     );
   }
@@ -331,10 +347,13 @@ class Api {
     // 会话里没有待验证的请求时接口回的是 JSON（ok:0），别把报错当图片画。
     var first = 0;
     while (first < bytes.length &&
-        (bytes[first] == 0x20 || bytes[first] == 0x0A || bytes[first] == 0x0D)) {
+        (bytes[first] == 0x20 ||
+            bytes[first] == 0x0A ||
+            bytes[first] == 0x0D)) {
       first++;
     }
-    final jsonBody = first + 1 < bytes.length &&
+    final jsonBody =
+        first + 1 < bytes.length &&
         bytes[first] == 0x7B &&
         bytes[first + 1] == 0x22;
     if (bytes.isEmpty ||
@@ -444,8 +463,8 @@ class Api {
           continue;
         }
         if (status == 200 || status == 206) {
-          final contentType =
-              (response.headers.value('content-type') ?? '').toLowerCase();
+          final contentType = (response.headers.value('content-type') ?? '')
+              .toLowerCase();
           if (contentType.contains('text/html') ||
               contentType.contains('application/json')) {
             return VideoProbeResult(
@@ -507,7 +526,8 @@ class Api {
     if (cookie != null && cookie.isNotEmpty) 'Cookie': cookie,
   };
 
-  static Future<String> resolveRedirect(String target, String? cookie) async {    var current = unwrapSinaUrlStatic(target) ?? target;
+  static Future<String> resolveRedirect(String target, String? cookie) async {
+    var current = unwrapSinaUrlStatic(target) ?? target;
     for (var hop = 0; hop < 6; hop++) {
       if (!current.toLowerCase().startsWith('http://') &&
           !current.toLowerCase().startsWith('https://')) {
@@ -528,7 +548,8 @@ class Api {
         );
         final location = response.headers.value('location')?.trim() ?? '';
         if (location.isEmpty) return current;
-        final resolved = location.toLowerCase().startsWith('http://') ||
+        final resolved =
+            location.toLowerCase().startsWith('http://') ||
                 location.toLowerCase().startsWith('https://') ||
                 location.contains('://')
             ? location
@@ -591,10 +612,7 @@ class Api {
       'https://visitor.passport.weibo.cn/visitor/genvisitor2',
       method: 'POST',
       form: {'cb': 'visitor_gray_callback', 'tid': '', 'from': 'weibo'},
-      headers: {
-        'User-Agent': webUa,
-        'Referer': 'https://m.weibo.cn/',
-      },
+      headers: {'User-Agent': webUa, 'Referer': 'https://m.weibo.cn/'},
     );
     final text = response.data?.toString() ?? '';
     if (response.statusCode == null ||
@@ -625,10 +643,7 @@ class Api {
     return subp.isEmpty ? 'SUB=$sub' : 'SUB=$sub; SUBP=$subp';
   }
 
-  static Map<String, String> _weiboHeaders(
-    String? cookie, [
-    String? st,
-  ]) {
+  static Map<String, String> _weiboHeaders(String? cookie, [String? st]) {
     return {
       'User-Agent': webUa,
       'Accept': 'application/json',

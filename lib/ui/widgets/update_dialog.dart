@@ -3,14 +3,12 @@ import 'package:prism_ui/prism_ui.dart';
 
 import '../../data/system_browser.dart';
 import '../../data/update.dart';
+import '../../platform_support.dart';
 import '../routes.dart';
 
 /// 更新提示弹窗的返回结果。
 class UpdateDialogResult {
-  const UpdateDialogResult({
-    required this.update,
-    required this.dontRemind,
-  });
+  const UpdateDialogResult({required this.update, required this.dontRemind});
 
   /// 用户点击了「立即更新」。
   final bool update;
@@ -82,7 +80,8 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     final notes = Updater.plainReleaseNotes(widget.info.notes);
     final meta = [
       if (widget.currentVersion.isNotEmpty) '当前版本 v${widget.currentVersion}',
-      if (widget.info.sizeLabel.isNotEmpty) '安装包 ${widget.info.sizeLabel}',
+      if (widget.info.sizeLabel.isNotEmpty)
+        '${hoboIsIOS ? 'IPA' : '安装包'} ${widget.info.sizeLabel}',
     ].join(' · ');
 
     return AlertDialog(
@@ -90,16 +89,14 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       showRim: false,
       actions: [
         TextButton(
-          onPressed: () => Navigator.of(context).pop(
-            UpdateDialogResult(update: false, dontRemind: _dontRemind),
-          ),
+          onPressed: () => Navigator.of(context)
+              .pop(UpdateDialogResult(update: false, dontRemind: _dontRemind)),
           child: const Text('稍后'),
         ),
         TextButton(
-          onPressed: () => Navigator.of(context).pop(
-            UpdateDialogResult(update: true, dontRemind: _dontRemind),
-          ),
-          child: const Text('立即更新'),
+          onPressed: () => Navigator.of(context)
+              .pop(UpdateDialogResult(update: true, dontRemind: _dontRemind)),
+          child: Text(hoboIsIOS ? '前往发布页' : '立即更新'),
         ),
       ],
       child: ConstrainedBox(
@@ -111,9 +108,9 @@ class _UpdateDialogState extends State<_UpdateDialog> {
             if (meta.isNotEmpty)
               Text(
                 meta,
-                style: AppTextStyle.caption1.of(context).copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
+                style: AppTextStyle.caption1
+                    .of(context)
+                    .copyWith(color: scheme.onSurfaceVariant),
               ),
             const SizedBox(height: 10),
             ConstrainedBox(
@@ -122,14 +119,24 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                 child: Text(
                   notes.isNotEmpty
                       ? notes
+                      : hoboIsIOS
+                      ? '已发布新版本，请前往 GitHub 发布页查看更新说明与 iOS 安装方式。'
                       : '已发布新版本，可前往 GitHub 查看更新说明并下载最新安装包。',
-                  style: AppTextStyle.footnote.of(context).copyWith(
-                    color: scheme.onSurface,
-                    height: 1.45,
-                  ),
+                  style: AppTextStyle.footnote
+                      .of(context)
+                      .copyWith(color: scheme.onSurface, height: 1.45),
                 ),
               ),
             ),
+            if (hoboIsIOS) ...[
+              const SizedBox(height: 8),
+              Text(
+                'iOS 版不在应用内下载安装；未签名 IPA 需自行签名安装。',
+                style: AppTextStyle.caption1
+                    .of(context)
+                    .copyWith(color: scheme.onSurfaceVariant, height: 1.4),
+              ),
+            ],
             if (widget.showDontRemind) ...[
               const SizedBox(height: 12),
               GestureDetector(
@@ -147,9 +154,9 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                       const SizedBox(width: 8),
                       Text(
                         '此版本不再提醒',
-                        style: AppTextStyle.footnote.of(context).copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
+                        style: AppTextStyle.footnote
+                            .of(context)
+                            .copyWith(color: scheme.onSurfaceVariant),
                       ),
                     ],
                   ),

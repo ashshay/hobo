@@ -19,6 +19,7 @@ import 'ui/scroll_activity.dart';
 import 'ui/shell.dart';
 import 'ui/theme.dart';
 import 'ui/widgets/app_background.dart';
+import 'platform_support.dart';
 
 /// 不画拉伸回弹的滚动行为：夹边滚动 + 原生滚动条，省掉每帧的全屏滤镜。
 class _HoboScrollBehavior extends ScrollBehavior {
@@ -84,6 +85,8 @@ class _HoboAppState extends State<HoboApp> {
 
   /// Android 12+ 从壁纸取色（Monet）。取不到就继续用 prism 的默认蓝。
   Future<void> _loadMonet() async {
+    // dynamic_color 只有 Android 实现；iOS 没有系统壁纸取色，直接保持默认强调色。
+    if (!hoboRuntimeIsAndroid) return;
     try {
       final seeds = await DynamicColorPlugin.getSystemSeeds();
       if (!mounted || seeds == null) return;
@@ -145,9 +148,7 @@ class _HoboAppState extends State<HoboApp> {
         : settings.backgroundSeed;
     if (base == _imageMonetBase) return;
     _imageMonetBase = base;
-    _imageMonetSeeds = base == 0
-        ? null
-        : monetSeedsFromArgb(base);
+    _imageMonetSeeds = base == 0 ? null : monetSeedsFromArgb(base);
   }
 
   /// 只选好背景图 / 刚打开开关时种子可能还是 0：异步从图片里取一次。
@@ -212,8 +213,7 @@ class _HoboAppState extends State<HoboApp> {
     );
     // 字号与字重由 PrismApp 的独立作用域驱动，不放进 ThemeData 缓存键，
     // 避免调节滑块时触发全屏 ThemeCrossFade 截屏过渡。
-    final key =
-        '${brightness.name}-$argb-${style.index}-${backdrop ? 1 : 0}';
+    final key = '${brightness.name}-$argb-${style.index}-${backdrop ? 1 : 0}';
     if (_themes.length > 16) _themes.clear();
     return _themes.putIfAbsent(key, () => scheme);
   }
@@ -287,9 +287,8 @@ class _HoboAppState extends State<HoboApp> {
                 return ScrollActivityListener(
                   gate: _scrollGate,
                   child: MediaQuery(
-                    data: MediaQuery.of(
-                      context,
-                    ).copyWith(disableAnimations: reduceMotion),
+                    data: MediaQuery.of(context)
+                        .copyWith(disableAnimations: reduceMotion),
                     child: ScrollConfiguration(
                       // Android 的拉伸回弹会在每帧做 ImageFiltered 采样，模拟器的软件 GPU
                       // 顶不住（画面冻结）。这里统一用夹边滚动，去掉这层逐帧滤镜。

@@ -4,9 +4,9 @@
 /// `Set-Cookie` 往回调，所以不能只存一个 `Cookie` 头字符串。
 library;
 
-import 'dart:io';
-
 import 'package:flutter/services.dart';
+
+import '../platform_support.dart';
 
 const weiboCnDomain = '.weibo.cn';
 const weiboComDomain = '.weibo.com';
@@ -33,7 +33,10 @@ abstract final class CookieVault {
   static String joinHeader(Iterable<String> lines) => lines.join('; ');
 
   /// 只有一个域名的表：网页登录刚拿到的那一串先挂在 `.weibo.cn` 上。
-  static Map<String, String> seed(String header, [String domain = weiboCnDomain]) {
+  static Map<String, String> seed(
+    String header, [
+    String domain = weiboCnDomain,
+  ]) {
     final lines = parseHeader(header);
     if (lines.isEmpty) return const {};
     return {domain: lines.join('\n')};
@@ -105,7 +108,9 @@ abstract final class CookieVault {
       for (final line in (cookies[domain] ?? '').split('\n')) {
         final index = line.indexOf('=');
         if (index <= 0) continue;
-        merged[line.substring(0, index).trim()] = line.substring(index + 1).trim();
+        merged[line.substring(0, index).trim()] = line
+            .substring(index + 1)
+            .trim();
       }
     }
     return joinHeader(merged.entries.map((e) => '${e.key}=${e.value}'));
@@ -119,7 +124,9 @@ abstract final class CookieVault {
       for (final line in (cookies[domain] ?? '').split('\n')) {
         final index = line.indexOf('=');
         if (index <= 0) continue;
-        merged[line.substring(0, index).trim()] = line.substring(index + 1).trim();
+        merged[line.substring(0, index).trim()] = line
+            .substring(index + 1)
+            .trim();
       }
     }
 
@@ -130,10 +137,9 @@ abstract final class CookieVault {
     }
     for (final name in const ['SUB', 'SUBP']) {
       if ((merged[name] ?? '').isNotEmpty) continue;
-      final candidates = cookies.keys
-          .where((d) => isWeibo(d) && !matches(d, host))
-          .toList()
-        ..sort((a, b) => b.length.compareTo(a.length));
+      final candidates =
+          cookies.keys.where((d) => isWeibo(d) && !matches(d, host)).toList()
+            ..sort((a, b) => b.length.compareTo(a.length));
       for (final domain in candidates) {
         final has = (cookies[domain] ?? '').split('\n').any((line) {
           final index = line.indexOf('=');
@@ -174,10 +180,9 @@ abstract final class CookieVault {
       absorbDomain(domain);
     }
     const authKeys = {'SUB', 'SUBP', 'ALF'};
-    final others = cookies.keys
-        .where((d) => isWeibo(d) && !matches(d, host))
-        .toList()
-      ..sort((a, b) => b.length.compareTo(a.length));
+    final others =
+        cookies.keys.where((d) => isWeibo(d) && !matches(d, host)).toList()
+          ..sort((a, b) => b.length.compareTo(a.length));
     for (final domain in others) {
       absorbDomain(domain, authKeys);
     }
@@ -216,17 +221,17 @@ abstract final class CookieVault {
 
   /// 整表灌进 WebView：先清空再逐条设置（切号 / 登录 / 恢复账号态用）。
   static Future<void> inject(Map<String, String> cookies) async {
-    if (!Platform.isAndroid) return;
+    if (!hoboHasMobileNativeChannels) return;
     try {
       await _channel.invokeMethod<void>('inject', {'cookies': cookies});
     } on PlatformException {
-      // 没有原生实现（桌面调试）时静默跳过。
+      // 没有原生实现（桌面调试 / 非移动端）时静默跳过。
     }
   }
 
   /// 不动现有 cookie，只把表里的补进去：打开普通站内网页时用，避免抹掉网页自身的 SSO 态。
   static Future<void> plant(Map<String, String> cookies) async {
-    if (!Platform.isAndroid || cookies.isEmpty) return;
+    if (!hoboHasMobileNativeChannels || cookies.isEmpty) return;
     try {
       await _channel.invokeMethod<void>('plant', {'cookies': cookies});
     } on PlatformException {
@@ -236,7 +241,7 @@ abstract final class CookieVault {
 
   /// 按域名把 WebView 现有 cookie 读成表。网页登录完成时落一次。
   static Future<Map<String, String>> readDomains() async {
-    if (!Platform.isAndroid) return const {};
+    if (!hoboHasMobileNativeChannels) return const {};
     try {
       final result = await _channel.invokeMapMethod<String, String>('read');
       if (result == null) return const {};
@@ -250,7 +255,7 @@ abstract final class CookieVault {
   }
 
   static Future<void> clearWebViewCookies() async {
-    if (!Platform.isAndroid) return;
+    if (!hoboHasMobileNativeChannels) return;
     try {
       await _channel.invokeMethod<void>('clear');
     } on PlatformException {

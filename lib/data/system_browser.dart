@@ -12,16 +12,15 @@
 /// 通道里三行 `startActivity` 就够了，也省得再跟一个新包版本。
 library;
 
-import 'dart:io';
-
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+
+import '../platform_support.dart';
 
 abstract final class SystemBrowser {
   static const _channel = MethodChannel('hobo/browser');
 
-  /// 非 Android 平台（跑测试、跑桌面）直接当「打不开」处理，不抛异常。
-  static bool get _supported => !kIsWeb && Platform.isAndroid;
+  /// Android / iOS 走各自的 `hobo/browser` 原生实现；其它平台当「打不开」处理。
+  static bool get _supported => hoboHasMobileNativeChannels;
 
   /// 用系统打开 [url]。成功交出去返回 true；
   /// 设备上没有能处理它的应用（少见，但模拟器的精简镜像里会有）返回 false。

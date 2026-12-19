@@ -14,6 +14,7 @@ import '../../data/repo.dart';
 import '../../data/settings.dart';
 import '../../data/store.dart';
 import '../../data/update.dart';
+import '../../platform_support.dart';
 import '../routes.dart';
 import '../widgets/app_icon.dart';
 import '../widgets/capsule.dart';
@@ -125,7 +126,8 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               HoboRow(
                 title: '液态玻璃档位',
-                subtitle: '当前：${_liquidGlassLabel(settings.liquidGlass)}（顶栏与底栏共用）',
+                subtitle:
+                    '当前：${_liquidGlassLabel(settings.liquidGlass)}（顶栏与底栏共用）',
                 leading: const GlyphIcon(Glyphs.eye, size: 20),
                 showChevron: true,
                 onPressed: () => _pickLiquidGlass(settings),
@@ -198,13 +200,14 @@ class _SettingsPageState extends State<SettingsPage> {
                   showChevron: true,
                 ),
               ),
-              HoboRow(
-                title: '应用图标',
-                subtitle: settings.iconShape.label,
-                leading: HoboAppIcon(size: 22, shape: settings.iconShape),
-                showChevron: true,
-                onPressed: () => _pickIconShape(settings),
-              ),
+              if (hoboSupportsAppIconShape)
+                HoboRow(
+                  title: '应用图标',
+                  subtitle: settings.iconShape.label,
+                  leading: HoboAppIcon(size: 22, shape: settings.iconShape),
+                  showChevron: true,
+                  onPressed: () => _pickIconShape(settings),
+                ),
             ],
           ),
           HoboSection(
@@ -213,7 +216,8 @@ class _SettingsPageState extends State<SettingsPage> {
               _CornerScaleRow(settings: settings),
               HoboRow(
                 title: '减少界面动效',
-                subtitle: '页面转场、底栏弹簧、刷新、横幅与液态玻璃过渡改为即时切换；'
+                subtitle:
+                    '页面转场、底栏弹簧、刷新、横幅与液态玻璃过渡改为即时切换；'
                     '系统「移除动画」开启时同样生效',
                 leading: const GlyphIcon(Glyphs.eye, size: 20),
                 trailing: Switch(
@@ -365,9 +369,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     subtitle: unread > 0
                         ? '$unread 条未读 · 评论 ${center.unreadOf(NoticeKind.comment)} · '
                               '赞 ${center.unreadOf(NoticeKind.like)}'
-                        : (repo.hasSession()
-                              ? '评论与赞都集中在这里'
-                              : '登录后才会收到通知'),
+                        : (repo.hasSession() ? '评论与赞都集中在这里' : '登录后才会收到通知'),
                     leading: const GlyphIcon(HoboGlyphs.messages, size: 20),
                     showChevron: true,
                     onPressed: () => openNoticeCenter(context),
@@ -440,9 +442,9 @@ class _SettingsPageState extends State<SettingsPage> {
                   const SizedBox(height: 10),
                   Text(
                     settings.commentStyle.summary,
-                    style: AppTextStyle.caption1.of(context).copyWith(
-                      color: context.colorScheme.onSurfaceVariant,
-                    ),
+                    style: AppTextStyle.caption1
+                        .of(context)
+                        .copyWith(color: context.colorScheme.onSurfaceVariant),
                   ),
                   const SizedBox(height: 6),
                   Row(
@@ -454,9 +456,11 @@ class _SettingsPageState extends State<SettingsPage> {
                       const Spacer(),
                       Text(
                         '${(settings.commentSpacing * 100).round()}%',
-                        style: AppTextStyle.caption1.of(context).copyWith(
-                          color: context.colorScheme.onSurfaceVariant,
-                        ),
+                        style: AppTextStyle.caption1
+                            .of(context)
+                            .copyWith(
+                              color: context.colorScheme.onSurfaceVariant,
+                            ),
                       ),
                       if ((settings.commentSpacing - 1).abs() >= 0.001)
                         TextButton(
@@ -473,8 +477,8 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                     min: minCommentSpacing,
                     max: maxCommentSpacing,
-                    divisions:
-                        ((maxCommentSpacing - minCommentSpacing) * 20).round(),
+                    divisions: ((maxCommentSpacing - minCommentSpacing) * 20)
+                        .round(),
                     onChanged: settings.applyCommentSpacing,
                   ),
                 ],
@@ -499,9 +503,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               HoboRow(
                 title: '检查更新',
-                subtitle: _checkingUpdate
-                    ? '正在检查新版本…'
-                    : '当前版本 $_version',
+                subtitle: _checkingUpdate ? '正在检查新版本…' : '当前版本 $_version',
                 leading: const GlyphIcon(HoboGlyphs.download, size: 20),
                 trailing: _checkingUpdate
                     ? const ActivityIndicator(size: 18)
@@ -511,7 +513,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               HoboRow(
                 title: 'GitHub 发布页',
-                subtitle: '查看最新版本说明与安装包',
+                subtitle: hoboIsIOS ? '查看最新版本说明与 iOS 安装方式' : '查看最新版本说明与安装包',
                 leading: const GlyphIcon(HoboGlyphs.openExternal, size: 20),
                 showChevron: true,
                 onPressed: () => openReleasePage(context),
@@ -569,21 +571,22 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ],
           ),
-          HoboSection(
-            title: '退出',
-            footer: '开启后，在首页按返回键会先弹一次确认；关掉就直接退出。',
-            children: [
-              HoboRow(
-                title: '退出前二次确认',
-                subtitle: '避免误按返回键把正在看的东西关掉',
-                leading: const GlyphIcon(HoboGlyphs.logout, size: 20),
-                trailing: Switch(
-                  value: settings.confirmExit,
-                  onChanged: settings.applyConfirmExit,
+          if (hoboSupportsExitBackPrompt)
+            HoboSection(
+              title: '退出',
+              footer: '开启后，在首页按返回键会先弹一次确认；关掉就直接退出。',
+              children: [
+                HoboRow(
+                  title: '退出前二次确认',
+                  subtitle: '避免误按返回键把正在看的东西关掉',
+                  leading: const GlyphIcon(HoboGlyphs.logout, size: 20),
+                  trailing: Switch(
+                    value: settings.confirmExit,
+                    onChanged: settings.applyConfirmExit,
+                  ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
           HoboSection(
             title: '关于',
             children: [
@@ -623,9 +626,9 @@ class _SettingsPageState extends State<SettingsPage> {
                     const SizedBox(width: 8),
                     Text(
                       '退出登录',
-                      style: AppTextStyle.body.of(context).copyWith(
-                        color: context.colorScheme.error,
-                      ),
+                      style: AppTextStyle.body
+                          .of(context)
+                          .copyWith(color: context.colorScheme.error),
                     ),
                   ],
                 ),
@@ -642,9 +645,10 @@ class _SettingsPageState extends State<SettingsPage> {
   String _tabletSummary(BuildContext context, Settings settings) {
     final tablet = context.usesNavigationRail;
     return switch (settings.tabletLayout) {
-      TabletLayout.auto => tablet
-          ? '跟随屏幕 · 当前是平板形态（侧栏${context.canShowTwoPane ? ' + 双栏' : ''}）'
-          : '跟随屏幕 · 当前是手机形态（底栏 + 单栏）',
+      TabletLayout.auto =>
+        tablet
+            ? '跟随屏幕 · 当前是平板形态（侧栏${context.canShowTwoPane ? ' + 双栏' : ''}）'
+            : '跟随屏幕 · 当前是手机形态（底栏 + 单栏）',
       TabletLayout.tablet => '已强制平板：窄屏也用侧栏，宽 ≥ 720dp 才开双栏',
       TabletLayout.phone => '已强制手机：平板也用底栏 + 单栏',
     };
@@ -678,7 +682,9 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   String _accentLabel(int argb) {
-    if (argb == 0) return '跟随壁纸（Monet）';
+    if (argb == 0) {
+      return hoboSupportsSystemWallpaperMonet ? '跟随壁纸（Monet）' : '默认强调色';
+    }
     if (argb == accentHueCycle) return 'Jeb_ · 色相缓慢循环';
     for (final preset in accentPresets) {
       if (preset.argb != 0 &&
@@ -843,7 +849,8 @@ class _SettingsPageState extends State<SettingsPage> {
     if (picked == null || !mounted) return;
     // 本次没拉到的关注分组（接口失败）不要因为保存而从已选里消失。
     final known = {for (final option in options) option.key};
-    final kept = saved?.where((key) => !known.contains(key)) ?? const <String>{};
+    final kept =
+        saved?.where((key) => !known.contains(key)) ?? const <String>{};
     final keys = {...picked, ...kept};
     settings.applyVisibleFeedTabs(keys);
     if (!keys.contains(settings.feedTab.key)) {
@@ -900,11 +907,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final applied = await AppIcon.apply(picked);
     if (!mounted) return;
     if (applied == null) {
-      showHoboToast(
-        context,
-        '已记住选择，但这台设备不支持改桌面图标',
-        level: BannerLevel.warning,
-      );
+      showHoboToast(context, '已记住选择，但这台设备不支持改桌面图标', level: BannerLevel.warning);
     } else {
       showHoboToast(context, '已切换为${applied.label}，回桌面看看');
     }
@@ -1049,10 +1052,7 @@ class _AccountCard extends StatelessWidget {
         onPressed: session == null ? onLogin : onAccounts,
         child: Row(
           children: [
-            Avatar(
-              url: account?.avatar ?? '',
-              size: 48,
-            ),
+            Avatar(url: account?.avatar ?? '', size: 48),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -1064,20 +1064,24 @@ class _AccountCard extends StatelessWidget {
                         : (account?.name.isNotEmpty == true
                               ? account!.name
                               : session!.uid),
-                    style: AppTextStyle.headline.of(context).copyWith(
-                      fontSize: 17,
-                      color: context.colorScheme.onSurface,
-                    ),
+                    style: AppTextStyle.headline
+                        .of(context)
+                        .copyWith(
+                          fontSize: 17,
+                          color: context.colorScheme.onSurface,
+                        ),
                   ),
                   const SizedBox(height: 3),
                   Text(
                     session == null
                         ? '登录后可以关注、评论、发布'
                         : (session!.loggedIn ? '网页登录态' : '登录已过期'),
-                    style: AppTextStyle.footnote.of(context).copyWith(
-                      fontSize: 12,
-                      color: context.colorScheme.onSurfaceVariant,
-                    ),
+                    style: AppTextStyle.footnote
+                        .of(context)
+                        .copyWith(
+                          fontSize: 12,
+                          color: context.colorScheme.onSurfaceVariant,
+                        ),
                   ),
                 ],
               ),
@@ -1089,10 +1093,12 @@ class _AccountCard extends StatelessWidget {
                 onTap: onProfile,
                 child: Text(
                   '主页',
-                  style: AppTextStyle.footnote.of(context).copyWith(
-                    fontSize: 13,
-                    color: context.colorScheme.primary,
-                  ),
+                  style: AppTextStyle.footnote
+                      .of(context)
+                      .copyWith(
+                        fontSize: 13,
+                        color: context.colorScheme.primary,
+                      ),
                 ),
               ),
           ],
@@ -1144,9 +1150,9 @@ class _DonationDialog extends StatelessWidget {
           const SizedBox(height: 10),
           Text(
             '微信 / 支付宝扫一扫，感谢支持',
-            style: AppTextStyle.caption1.of(context).copyWith(
-              color: context.colorScheme.onSurfaceVariant,
-            ),
+            style: AppTextStyle.caption1
+                .of(context)
+                .copyWith(color: context.colorScheme.onSurfaceVariant),
           ),
         ],
       ),
@@ -1270,10 +1276,12 @@ class _HotBoardDialogState extends State<_HotBoardDialog> {
           const SizedBox(height: 4),
           Text(
             '一个都不选时，发现页不显示热搜区块',
-            style: AppTextStyle.caption1.of(context).copyWith(
-              fontSize: 11,
-              color: context.colorScheme.onSurfaceVariant,
-            ),
+            style: AppTextStyle.caption1
+                .of(context)
+                .copyWith(
+                  fontSize: 11,
+                  color: context.colorScheme.onSurfaceVariant,
+                ),
           ),
         ],
       ),
@@ -1351,9 +1359,9 @@ class _FeedTabsDialogState extends State<_FeedTabsDialog> {
                   padding: const EdgeInsets.only(top: 6),
                   child: Text(
                     '至少保留一个栏目',
-                    style: AppTextStyle.caption1.of(context).copyWith(
-                      color: context.colorScheme.error,
-                    ),
+                    style: AppTextStyle.caption1
+                        .of(context)
+                        .copyWith(color: context.colorScheme.error),
                   ),
                 ),
             ],
@@ -1443,11 +1451,15 @@ class _AccentDialogState extends State<_AccentDialog> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        preset.label,
-                        style: AppTextStyle.caption1.of(context).copyWith(
-                          fontSize: 10,
-                          color: context.colorScheme.onSurfaceVariant,
-                        ),
+                        !hoboSupportsSystemWallpaperMonet && preset.argb == 0
+                            ? '默认'
+                            : preset.label,
+                        style: AppTextStyle.caption1
+                            .of(context)
+                            .copyWith(
+                              fontSize: 10,
+                              color: context.colorScheme.onSurfaceVariant,
+                            ),
                       ),
                     ],
                   ),
@@ -1457,9 +1469,7 @@ class _AccentDialogState extends State<_AccentDialog> {
           const SizedBox(height: 12),
           TextField(
             controller: _hex,
-            decoration: const InputDecoration(
-              hintText: '自定义 #RRGGBB',
-            ),
+            decoration: const InputDecoration(hintText: '自定义 #RRGGBB'),
             onSubmitted: (_) => _applyCustom(),
           ),
         ],
@@ -1470,11 +1480,7 @@ class _AccentDialogState extends State<_AccentDialog> {
 
 /// 评论区样式预览：渲染的就是详情页那个 [CommentTile]，样例文字和博主固定。
 class CommentStylePreview extends StatelessWidget {
-  const CommentStylePreview({
-    super.key,
-    required this.style,
-    this.spacing = 1,
-  });
+  const CommentStylePreview({super.key, required this.style, this.spacing = 1});
 
   final CommentStyle style;
 

@@ -13,13 +13,15 @@ import 'data/image_disk_cache.dart';
 import 'data/repo.dart';
 import 'data/settings.dart';
 import 'data/store.dart';
+import 'platform_support.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // 适度调高内存图片缓存上限，减少多图微博信息流反复滑动时的纹理驱逐与重复解码。
+  // iOS 的 jetsam 比 Android 更早介入，iPhone 内存余量小，单独压低到 96 MB。
   PaintingBinding.instance.imageCache
     ..maximumSize = 1500
-    ..maximumSizeBytes = 150 << 20;
+    ..maximumSizeBytes = (hoboIsIOS ? 96 : 150) << 20;
   final prefs = await SharedPreferences.getInstance();
   final settings = Settings(prefs);
   final dir = await appDataDir();

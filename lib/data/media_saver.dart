@@ -1,7 +1,8 @@
 /// 保存图片 / 实况图 / 视频到系统相册，并缓存实况短视频供看图页播放。
 ///
-/// 落盘走原生 `hobo/media` 通道写 MediaStore：Android 10+ 不需要任何权限，
-/// 更老的系统在第一次保存时申请一次存储权限。Dart 这边只负责把文件下下来。
+/// 落盘走原生 `hobo/media` 通道：Android 写 MediaStore（10+ 免权限，更老的系统
+/// 第一次保存时申请一次存储权限），iOS 走 PhotoKit（首次保存时申请相册写入权限）。
+/// Dart 这边只负责把文件下下来并交给原生层。
 library;
 
 import 'dart:convert';
@@ -156,7 +157,9 @@ class MediaSaver {
     }
   }
 
-  /// 下载并保存一张实况图（Android Motion Photo：JPEG + XMP + MP4）到系统相册。
+  /// 下载并保存一张实况图到系统相册。
+  /// Android 封装为 Motion Photo（JPEG + XMP + MP4）；iOS 以 `.photo` + `.pairedVideo`
+  /// 资源写入系统原生实况照片。
   static Future<String> saveLivePhoto({
     required String imageUrl,
     required String liveUrl,
@@ -266,7 +269,8 @@ class MediaSaver {
     String? cookie,
     File? cachedVideo,
   }) async {
-    final videoFile = cachedVideo != null &&
+    final videoFile =
+        cachedVideo != null &&
             cachedVideo.existsSync() &&
             isValidVideoContainer(cachedVideo)
         ? cachedVideo
@@ -291,10 +295,7 @@ class MediaSaver {
     if (target.isEmpty) throw ApiException('视频地址为空');
     final dir = await getTemporaryDirectory();
     final file = File(
-      p.join(
-        dir.path,
-        'hobo_${DateTime.now().millisecondsSinceEpoch}.mp4',
-      ),
+      p.join(dir.path, 'hobo_${DateTime.now().millisecondsSinceEpoch}.mp4'),
     );
     final altReferer = referer == 'https://weibo.com/'
         ? 'https://m.weibo.cn/'
@@ -302,8 +303,9 @@ class MediaSaver {
     final primaryUa =
         userAgent ??
         (referer == 'https://weibo.com/' ? Api.desktopUa : Api.webUa);
-    final altUa =
-        altReferer == 'https://weibo.com/' ? Api.desktopUa : Api.webUa;
+    final altUa = altReferer == 'https://weibo.com/'
+        ? Api.desktopUa
+        : Api.webUa;
     final attempts = <(String ref, String ua, String? ck)>[
       (referer, primaryUa, cookie),
       (altReferer, altUa, cookie),
@@ -411,7 +413,9 @@ class MediaSaver {
 
     Object? lastError;
     for (final (url, referer) in attempts) {
-      final part = File('${dest.path}.${DateTime.now().microsecondsSinceEpoch}.part');
+      final part = File(
+        '${dest.path}.${DateTime.now().microsecondsSinceEpoch}.part',
+      );
       try {
         final size = await Api.downloadToFile(
           url,

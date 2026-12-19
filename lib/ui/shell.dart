@@ -11,6 +11,7 @@ import '../data/custom_images.dart';
 import '../data/repo.dart';
 import '../data/settings.dart';
 import '../data/update.dart';
+import '../platform_support.dart';
 import 'chrome.dart';
 import 'pages/feed_page.dart';
 import 'pages/messages_page.dart';
@@ -167,7 +168,9 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
         for (var i = 0; i < accounts.length; i++)
           HoboChoice(
             value: i,
-            label: accounts[i].name.isEmpty ? accounts[i].uid : accounts[i].name,
+            label: accounts[i].name.isEmpty
+                ? accounts[i].uid
+                : accounts[i].name,
             subtitle: accounts[i].uid == current ? '当前账号' : accounts[i].uid,
             leading: Avatar(url: accounts[i].avatar, size: 30),
             selected: accounts[i].uid == current,
@@ -189,6 +192,8 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
   /// 返回键在壳层没有可退的页面了：问一句再退，还是直接退，看设置。
   Future<void> _requestExit() async {
     if (_exitPrompting) return;
+    // iOS 不允许应用主动退出；壳层没有系统返回键触发这里，兜底直接不处理。
+    if (hoboIsIOS) return;
     if (!context.read<Settings>().confirmExit) {
       await SystemNavigator.pop();
       return;
@@ -227,8 +232,8 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
       :dockStyle,
       :autoHideBottomBar,
       :backdrop,
-    ) =
-        context.select<
+    ) = context
+        .select<
           Settings,
           ({
             bool profileTabAvatar,
@@ -289,7 +294,10 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
             master: tabs,
           ),
           destinations: [
-            const NavigationDockDestination(glyph: HoboGlyphs.home, label: '微博'),
+            const NavigationDockDestination(
+              glyph: HoboGlyphs.home,
+              label: '微博',
+            ),
             const NavigationDockDestination(
               glyph: HoboGlyphs.explore,
               label: '发现',
@@ -385,10 +393,9 @@ class _DetailPlaceholder extends StatelessWidget {
             const SizedBox(height: 12),
             Text(
               '点左边任意一条看详情',
-              style: AppTextStyle.subheadline.of(context).copyWith(
-                fontSize: 14,
-                color: scheme.onSurfaceVariant,
-              ),
+              style: AppTextStyle.subheadline
+                  .of(context)
+                  .copyWith(fontSize: 14, color: scheme.onSurfaceVariant),
             ),
           ],
         ),

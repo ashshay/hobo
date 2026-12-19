@@ -5,11 +5,15 @@
 /// GitHub 最新 Release 页面下载安装包。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../platform_support.dart';
+import 'native_http.dart';
 import 'settings.dart';
 
 class UpdateInfo {
@@ -33,7 +37,8 @@ class UpdateInfo {
   /// GitHub Release 详情页，例如 `https://github.com/ashshay/hobo/releases/tag/v1.09.0`。
   final String pageUrl;
 
-  /// APK 附件直链（没有 APK 附件时为空串，仍可通过 [pageUrl] 打开 Release 页）。
+  /// 当前平台的安装包附件直链（Android 为 APK，iOS 为正式发布的 IPA）；
+  /// 没有对应附件时为空串，仍可通过 [pageUrl] 打开 Release 页。
   final String downloadUrl;
   final int size;
   final bool prerelease;
@@ -127,8 +132,16 @@ abstract final class Updater {
     bool includePrerelease = false,
     String? currentVersionOverride,
     int? nowMillis,
+    bool? forIOS,
   }) async {
     final current = currentVersionOverride ?? await currentVersion();
+    final ios = forIOS ?? hoboIsIOS;
+    UpdateInfo? parse(String body) => parseLatest(
+      body,
+      current,
+      includePrerelease: includePrerelease,
+      forIOS: ios,
+    );
     if (!force && !settings.autoCheckUpdate) {
       return UpdateCheckResult(currentVersion: current);
     }
@@ -139,11 +152,7 @@ abstract final class Updater {
         now - settings.updateCheckedAt < autoCheckInterval.inMilliseconds;
 
     if (!force && withinInterval && settings.updateCache.isNotEmpty) {
-      final info = parseLatest(
-        settings.updateCache,
-        current,
-        includePrerelease: includePrerelease,
-      );
+      final info = parse(settings.updateCache);
       return UpdateCheckResult(
         currentVersion: current,
         update: info,
@@ -151,30 +160,17 @@ abstract final class Updater {
       );
     }
 
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10)
-      ..userAgent = 'Hobo';
     try {
-      final request = await client
-          .getUrl(Uri.parse(releasesUrl))
-          .timeout(const Duration(seconds: 12));
-      request.headers.set('Accept', 'application/vnd.github+json');
-      request.headers.set('User-Agent', 'Hobo');
-      if (settings.updateEtag.isNotEmpty && settings.updateCache.isNotEmpty) {
-        request.headers.set('If-None-Match', settings.updateEtag);
-      }
-      final response = await request.close().timeout(
-        const Duration(seconds: 15),
+      final response = await _fetchReleaseList(
+        ifNoneMatch:
+            settings.updateEtag.isNotEmpty && settings.updateCache.isNotEmpty
+            ? settings.updateEtag
+            : null,
       );
       if (response.statusCode == HttpStatus.notModified &&
           settings.updateCache.isNotEmpty) {
-        await response.drain<void>();
         settings.applyUpdateCheckedAt(now);
-        final info = parseLatest(
-          settings.updateCache,
-          current,
-          includePrerelease: includePrerelease,
-        );
+        final info = parse(settings.updateCache);
         return UpdateCheckResult(
           currentVersion: current,
           update: info,
@@ -182,36 +178,22 @@ abstract final class Updater {
         );
       }
       if (response.statusCode == HttpStatus.ok) {
-        final body = await response
-            .transform(utf8.decoder)
-            .join()
-            .timeout(const Duration(seconds: 15));
-        final etag = response.headers.value('etag') ?? '';
         settings
-          ..applyUpdateCache(etag, body)
+          ..applyUpdateCache(response.etag ?? '', response.body)
           ..applyUpdateCheckedAt(now);
-        final info = parseLatest(
-          body,
-          current,
-          includePrerelease: includePrerelease,
-        );
+        final info = parse(response.body);
         return UpdateCheckResult(
           currentVersion: current,
           update: info,
           skipped: info != null && settings.skippedUpdate == info.version,
         );
       }
-      await response.drain<void>();
       final message = _failureMessage(
         response.statusCode,
-        response.headers.value('x-ratelimit-reset'),
+        response.rateLimitReset,
       );
       if (!force && settings.updateCache.isNotEmpty) {
-        final info = parseLatest(
-          settings.updateCache,
-          current,
-          includePrerelease: includePrerelease,
-        );
+        final info = parse(settings.updateCache);
         return UpdateCheckResult(
           currentVersion: current,
           update: info,
@@ -221,11 +203,7 @@ abstract final class Updater {
       return UpdateCheckResult(currentVersion: current, error: message);
     } on Object {
       if (!force && settings.updateCache.isNotEmpty) {
-        final info = parseLatest(
-          settings.updateCache,
-          current,
-          includePrerelease: includePrerelease,
-        );
+        final info = parse(settings.updateCache);
         return UpdateCheckResult(
           currentVersion: current,
           update: info,
@@ -236,8 +214,6 @@ abstract final class Updater {
         currentVersion: current,
         error: '检查更新失败，请检查网络或直接访问 GitHub 发布页',
       );
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -245,8 +221,64 @@ abstract final class Updater {
   static Future<UpdateInfo?> latest(
     String current, {
     bool includePrerelease = false,
+    bool? forIOS,
   }) async {
     if (releasesUrl.isEmpty) return null;
+    try {
+      final response = await _fetchReleaseList();
+      if (response.statusCode != HttpStatus.ok) return null;
+      return parseLatest(
+        response.body,
+        current,
+        includePrerelease: includePrerelease,
+        forIOS: forIOS ?? hoboIsIOS,
+      );
+    } on Object {
+      return null;
+    }
+  }
+
+  /// 拉取 GitHub Releases JSON：
+  /// - iOS 走 `hobo/http`（原生 URLSession），与接口共用系统网络栈；
+  /// - 其它平台沿用 dart:io `HttpClient`，行为与改造前一致。
+  static Future<_ReleaseListResponse> _fetchReleaseList({
+    String? ifNoneMatch,
+  }) async {
+    const accept = 'application/vnd.github+json';
+    if (hoboIsIOS) {
+      final dio = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 10),
+          receiveTimeout: const Duration(seconds: 15),
+          sendTimeout: const Duration(seconds: 15),
+          followRedirects: true,
+          validateStatus: (_) => true,
+          responseType: ResponseType.plain,
+        ),
+      );
+      dio.httpClientAdapter = createHoboHttpAdapter(useIosNative: true);
+      try {
+        final response = await dio.get<String>(
+          releasesUrl,
+          options: Options(
+            headers: {
+              'Accept': accept,
+              'User-Agent': 'Hobo',
+              if (ifNoneMatch != null && ifNoneMatch.isNotEmpty)
+                'If-None-Match': ifNoneMatch,
+            },
+          ),
+        );
+        return _ReleaseListResponse(
+          statusCode: response.statusCode ?? 0,
+          etag: response.headers.value('etag'),
+          rateLimitReset: response.headers.value('x-ratelimit-reset'),
+          body: response.data ?? '',
+        );
+      } finally {
+        dio.close(force: true);
+      }
+    }
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 10)
       ..userAgent = 'Hobo';
@@ -254,23 +286,24 @@ abstract final class Updater {
       final request = await client
           .getUrl(Uri.parse(releasesUrl))
           .timeout(const Duration(seconds: 12));
-      request.headers.set('Accept', 'application/vnd.github+json');
+      request.headers.set('Accept', accept);
       request.headers.set('User-Agent', 'Hobo');
+      if (ifNoneMatch != null && ifNoneMatch.isNotEmpty) {
+        request.headers.set('If-None-Match', ifNoneMatch);
+      }
       final response = await request.close().timeout(
         const Duration(seconds: 15),
       );
-      if (response.statusCode != HttpStatus.ok) return null;
       final body = await response
           .transform(utf8.decoder)
           .join()
           .timeout(const Duration(seconds: 15));
-      return parseLatest(
-        body,
-        current,
-        includePrerelease: includePrerelease,
+      return _ReleaseListResponse(
+        statusCode: response.statusCode,
+        etag: response.headers.value('etag'),
+        rateLimitReset: response.headers.value('x-ratelimit-reset'),
+        body: body,
       );
-    } on Object {
-      return null;
     } finally {
       client.close(force: true);
     }
@@ -281,6 +314,7 @@ abstract final class Updater {
     String body,
     String current, {
     bool includePrerelease = false,
+    bool forIOS = false,
   }) {
     if (body.trim().isEmpty) return null;
     final Object? decoded;
@@ -302,7 +336,7 @@ abstract final class Updater {
     UpdateInfo? best;
     for (final item in items) {
       if (item is! Map) continue;
-      final info = fromRelease(item);
+      final info = fromRelease(item, forIOS: forIOS);
       if (info == null) continue;
       if (!includePrerelease && info.prerelease) continue;
       if (compareVersions(info.version, baseline) <= 0) continue;
@@ -314,7 +348,10 @@ abstract final class Updater {
   }
 
   /// 解析单条 GitHub Release JSON；跳过草稿或无有效版本号的条目。
-  static UpdateInfo? fromRelease(Map<dynamic, dynamic> release) {
+  static UpdateInfo? fromRelease(
+    Map<dynamic, dynamic> release, {
+    bool forIOS = false,
+  }) {
     if (release['draft'] == true) return null;
     final tag = release['tag_name']?.toString().trim() ?? '';
     if (tag.isEmpty) return null;
@@ -324,11 +361,12 @@ abstract final class Updater {
     var downloadUrl = '';
     var size = 0;
     final assets = release['assets'];
+    final packageSuffix = forIOS ? '.ipa' : '.apk';
     if (assets is List) {
       for (final asset in assets) {
         if (asset is! Map) continue;
         final name = asset['name']?.toString().toLowerCase() ?? '';
-        if (!name.endsWith('.apk')) continue;
+        if (!name.endsWith(packageSuffix)) continue;
         final url = asset['browser_download_url']?.toString().trim() ?? '';
         if (url.isEmpty) continue;
         downloadUrl = url;
@@ -341,8 +379,7 @@ abstract final class Updater {
     final pageUrl = rawHtmlUrl.isNotEmpty
         ? rawHtmlUrl
         : '$releasesPage/tag/$tag';
-    final prerelease =
-        release['prerelease'] == true || tag.contains('-');
+    final prerelease = release['prerelease'] == true || tag.contains('-');
 
     return UpdateInfo(
       version: version,
@@ -409,4 +446,18 @@ abstract final class Updater {
     }
     return '检查更新失败（HTTP $statusCode）';
   }
+}
+
+class _ReleaseListResponse {
+  const _ReleaseListResponse({
+    required this.statusCode,
+    required this.body,
+    this.etag,
+    this.rateLimitReset,
+  });
+
+  final int statusCode;
+  final String body;
+  final String? etag;
+  final String? rateLimitReset;
 }
