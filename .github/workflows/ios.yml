@@ -120,11 +120,11 @@ jobs:
           NOTES_FILE="docs/release-notes-${TAG}.md"
           if [ -f "$NOTES_FILE" ]; then
             gh release create "$TAG" \
-              --title "Hobo ${APP_VERSION}" \
+              --title "Hobo ${APP_VERSION%%+*}" \
               --notes-file "$NOTES_FILE"
           else
             gh release create "$TAG" \
-              --title "Hobo ${APP_VERSION}" \
+              --title "Hobo ${APP_VERSION%%+*}" \
               --notes "iOS 未签名包（用 AltStore / Sideloadly / TrollStore 自签安装）。
 
           - 版本：${APP_VERSION}

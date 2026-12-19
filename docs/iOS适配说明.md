@@ -1,7 +1,7 @@
 # Hobo iOS 适配说明
 
-> 基线：`v1.19.7+39`（`main`）。
-> 本机为 Windows，Dart 侧改动已通过 `flutter analyze` 与自动化测试；**Swift 原生代码尚未在 macOS / Xcode 上编译，也没有 iOS 真机或模拟器实测**，首次运行以 GitHub Actions 的 `iOS IPA` 工作流构建结果为准。
+> 基线：`v1.20.0+40`（已随 GitHub Release 发布）。
+> 本机为 Windows，Dart 侧改动已通过 `flutter analyze` 与自动化测试；iOS 工程与 Swift 原生代码由 GitHub Actions（macOS + Xcode）编译并打包。**没有 iOS 真机或模拟器上的交互实测**，真机表现以安装后的实际使用反馈为准。
 
 ## 1. 做了什么
 
