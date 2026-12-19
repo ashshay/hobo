@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Hobo · prism 设计语言的微博客户端</title>
-<meta name="description" content="Hobo 是一个第三方微博客户端：Cobo 的 Flutter 重写版，界面基于 FlClash 的 prism_ui 设计语言。开源、无遥测、登录态只存在本机。">
+<title>Hobo · 开源无广告的微博客户端（Android &amp; iOS · 手机 &amp; 平板双适配）</title>
+<meta name="description" content="Hobo 是一款清爽、无广告的开源微博客户端：基于 Flutter 与 FlClash prism_ui 液态玻璃设计语言，支持 Android、iOS / iPadOS 与平板双栏模式，无遥测，登录态只存在本机。">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0e120c">
 
 <meta property="og:type" content="website">
-<meta property="og:title" content="Hobo · prism 设计语言的微博客户端">
-<meta property="og:description" content="Cobo 的 Flutter 重写版。液态玻璃底栏、折叠头、九宫格、多档视频；开源、无遥测。">
+<meta property="og:title" content="Hobo · 开源无广告的微博客户端（Android &amp; iOS · 手机 &amp; 平板双适配）">
+<meta property="og:description" content="prism_ui 液态玻璃设计语言、iOS / iPadOS 支持、平板侧栏双栏联动、自定义背景与实况图；开源、无广告、无遥测。">
 <meta property="og:image" content="assets/shot-feed.webp">
 <meta property="og:url" content="https://ashshay.github.io/hobo/">
 <meta name="twitter:card" content="summary_large_image">
@@ -50,18 +50,19 @@
       <div>
         <p class="badge">
           <span class="dot" aria-hidden="true"></span>
-          最新版本 <strong>1.18.0</strong> · build 20
+          最新版本 <strong>v1.20.0</strong> · build 40
         </p>
         <h1>微博客户端，<br><span>换个做法</span>。</h1>
         <p class="hero-lead">
-          Hobo 是 Cobo 的 Flutter 重写版：同一套微博接口与容错规则，界面换成
-          FlClash 的 prism 设计语言——液态玻璃底栏、按压回弹、跟手返回转场。
-          登录态只存在本机，没有遥测，没有后台服务。
+          Hobo 站在 Cobo 的微博接口与容错经验上，换用 FlClash 的 prism 设计语言以
+          Flutter 重写——液态玻璃顶/底栏、物理弹簧胶囊、按压回弹与跟手转场。
+          现已支持 <strong>iOS / iPadOS</strong> 与<strong>平板侧栏双栏模式</strong>，
+          登录态只存在本机，没有广告，没有遥测。
         </p>
         <div class="hero-actions">
           <a class="btn btn--primary" href="https://github.com/ashshay/hobo/releases/latest">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M5 21h14"/></svg>
-            下载最新版
+            下载 v1.20.0
           </a>
           <a class="btn btn--ghost" href="https://github.com/ashshay/hobo">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12 .5C5.73.5.99 5.24.99 11.5c0 4.86 3.15 8.98 7.52 10.44.55.1.75-.24.75-.53v-1.86c-3.06.67-3.7-1.47-3.7-1.47-.5-1.27-1.23-1.61-1.23-1.61-1-.68.08-.67.08-.67 1.11.08 1.7 1.14 1.7 1.14.99 1.69 2.6 1.2 3.23.92.1-.72.39-1.2.7-1.48-2.44-.28-5.01-1.22-5.01-5.45 0-1.2.43-2.19 1.14-2.96-.12-.28-.5-1.4.1-2.92 0 0 .93-.3 3.05 1.13a10.5 10.5 0 0 1 2.77-.37c.94 0 1.89.13 2.78.37 2.11-1.43 3.04-1.13 3.04-1.13.6 1.52.22 2.64.11 2.92.71.77 1.14 1.76 1.14 2.96 0 4.24-2.58 5.17-5.03 5.44.4.34.75 1.01.75 2.04v3.02c0 .3.2.64.76.53a11.01 11.01 0 0 0 7.51-10.44C23.01 5.24 18.27.5 12 .5Z"/></svg>
@@ -71,15 +72,15 @@
         <ul class="hero-meta">
           <li>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18.5h2"/></svg>
-            Android 7.0+
+            Android 7.0+ · iOS / iPadOS 15.0+
           </li>
           <li>
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="M9 9h6v6H9z"/></svg>
-            arm64 · 约 21 MB
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M9 4v16"/></svg>
+            手机 &amp; 平板双适配
           </li>
           <li>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4" y="10.5" width="16" height="10.5" rx="2.5"/><path d="M8 10.5V7a4 4 0 0 1 8 0v3.5"/></svg>
-            无需 Google 服务
+            GPL-3.0 开源 · 凭据纯本地
           </li>
         </ul>
       </div>
@@ -95,56 +96,56 @@
       <div class="section-head">
         <p class="eyebrow">功能</p>
         <h2>该有的都在，顺手的地方更顺</h2>
-        <p>从信息流到发布，19 个页面全部走通；下面这些是这一版最常用的部分。</p>
+        <p>覆盖信息流、评论、消息、超话、发布与双端双形态适配，日常刷微博的常用路径全面打磨。</p>
       </div>
 
       <div class="features">
         <article class="card">
           <h3>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></svg>
-            prism 设计语言
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18.5h2"/></svg>
+            全新 iOS / iPadOS 支持
           </h3>
-          <p>底栏是液态玻璃镜片，按下有 98.5% 的缩放回弹，进详情走跟手返回转场。整套来自 FlClash 的 prism_ui。</p>
+          <p>原生 Swift 桥接 WKWebView Cookie、系统 URLSession 网络栈与 PhotoKit 原生 Live Photo；独立网页心跳防后台掉登录，提供 CI 自动构建的未签名 IPA。</p>
         </article>
 
         <article class="card">
           <h3>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18"/><path d="M8 4v5"/></svg>
-            多栏目信息流
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M9 4v16"/></svg>
+            平板 &amp; 折叠屏双栏模式
           </h3>
-          <p>关注、推荐、好友圈、特别关注、悄悄关注、本地关注、收藏、附近与自建分组；左右滑动切栏目，双击底栏回到最新。</p>
+          <p>大屏自动切换可展开左侧栏与左右双栏联动，分割线可拖拽调宽、右栏独立下钻、返回键三段接力；设置页支持「跟随屏幕 / 总是平板 / 总是手机」三态热切。</p>
+        </article>
+
+        <article class="card">
+          <h3>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></svg>
+            液态玻璃与外观定制
+          </h3>
+          <p>顶/底栏三档液态玻璃、悬浮胶囊与贴底通栏切换、0%–150% 全局圆角；支持自定义应用背景图（模糊 + Monet 取色）、个人页头图与五类分类字号字重微调。</p>
         </article>
 
         <article class="card">
           <h3>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.5 8.6 8.6 0 0 1-3.7-.8L4 21l1.8-4.6A8.5 8.5 0 0 1 12.5 3 8.4 8.4 0 0 1 21 11.5Z"/></svg>
-            详情与评论
+            信息流、评论与超话
           </h3>
-          <p>转发块、九宫格、投票、编辑记录；评论按热度或时间排序，楼中楼可以整页展开，评论配图同样能点开、长按保存。</p>
+          <p>物理弹簧胶囊跟手横滑、冷启动恢复「上次刷到这里」；卡片/融合双评论样式均带楼中楼预览与行距可调，支持编辑历史、通知中心与超话一键全签。</p>
         </article>
 
         <article class="card">
           <h3>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="6" y="3" width="12" height="18" rx="2.5"/><path d="M9.5 8h5"/><circle cx="12" cy="15" r="2.2"/></svg>
-            个人页折叠头
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m10 9 5 3-5 3V9Z"/></svg>
+            看图、实况图与视频
           </h3>
-          <p>封面铺满状态栏底下，头像压住封面底边；下滑时封面裁短、头像缩小挪进顶栏，名字从大标题变成顶栏标题。</p>
-        </article>
-
-        <article class="card">
-          <h3>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 20h4L20 8l-4-4L4 16v4Z"/><path d="m14 6 4 4"/></svg>
-            发布与草稿
-          </h3>
-          <p>最多 9 张图、可见范围、话题联想、上传进度；写一半可以直接丢进草稿箱，下次接着改。</p>
+          <p>Hero 圆角直达、竖长图自动铺满宽度加权拖动、一键保存全部图片/视频与实况图保存；视频支持多清晰度、记忆倍速、长按 2x/3x 与过期直链自动回源。</p>
         </article>
 
         <article class="card">
           <h3>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3 4 6.5V12c0 4.4 3.2 7.9 8 9 4.8-1.1 8-4.6 8-9V6.5L12 3Z"/><path d="m9 12 2.2 2.2L15.5 10"/></svg>
-            登录态只在本机
+            多账号与纯本地隐私
           </h3>
-          <p>Cookie 写进应用私有目录，不经过任何中转服务；不发遥测，卸载应用即清空。所有请求直接发往微博接口。</p>
+          <p>网页登录、粘贴 Cookie 或纯本地访客模式，长按底栏「我」秒切小号；收藏夹线上双向同步，所有凭据与自定义图片只存在本机，无遥测、无中转服务。</p>
         </article>
       </div>
     </div>
@@ -191,46 +192,51 @@
     <div class="wrap">
       <div class="section-head">
         <p class="eyebrow">安装</p>
-        <h2>三步装到手机上</h2>
-        <p>包是 arm64 的，覆盖现在绝大多数安卓手机。装之前请先卸载旧版本或确认签名一致。</p>
+        <h2>Android 与 iOS 都能装</h2>
+        <p>Android 提供全 ABI 通用包（arm64 / armv7 / x86_64），iPhone 与 iPad 提供由 GitHub Actions 自动构建的未签名 IPA。</p>
       </div>
 
       <div class="install">
         <ol class="steps">
           <li>
-            <strong>下载 APK</strong>
+            <strong>前往 Releases 下载对应安装包</strong>
             <p>
-              在手机浏览器里打开
-              <a href="https://github.com/ashshay/hobo/releases/latest">Releases 页面</a>，
-              点 <code>hobo-1.18.0-arm64.apk</code>。
+              打开 <a href="https://github.com/ashshay/hobo/releases/latest">Releases 页面</a>：
+              Android 选择 <code>hobo-1.20.0-universal.apk</code>（手机、平板与模拟器通用），
+              iPhone / iPad 选择 <code>Hobo-1.20.0-40-unsigned.ipa</code>。
             </p>
           </li>
           <li>
-            <strong>允许安装未知来源应用</strong>
-            <p>系统会拦一次，按提示给浏览器（或文件管理器）放开「安装未知应用」权限即可。</p>
+            <strong>Android 直接安装 / iOS 自签侧载</strong>
+            <p>
+              Android 允许安装未知来源应用即可安装，旧版测试包可直接覆盖升级（登录态与设置保留）。
+              iOS 未签名 IPA 可通过 <strong>TrollStore</strong>（系统支持时）直接安装，
+              或使用 <strong>Sideloadly / AltStore / SideStore</strong> 自签安装。
+            </p>
           </li>
           <li>
             <strong>装完打开，登录或访客模式</strong>
-            <p>登录走网页授权，也可以粘贴 Cookie；不想登录就选纯本地模式，信息流照样能看。</p>
+            <p>登录走网页授权，也可以直接粘贴 Cookie；不想登录就选纯本地模式，信息流照样能看。</p>
           </li>
         </ol>
 
         <aside class="panel">
-          <h3>这一版的包</h3>
+          <h3>这一版的包（v1.20.0）</h3>
           <dl class="spec">
-            <dt>版本</dt><dd>1.18.0（versionCode 20）</dd>
-            <dt>ABI</dt><dd>arm64-v8a</dd>
-            <dt>大小</dt><dd>约 21 MB</dd>
-            <dt>minSdk</dt><dd>24（Android 7.0）</dd>
-            <dt>targetSdk</dt><dd>36</dd>
-            <dt>签名</dt><dd>debug keystore</dd>
+            <dt>版本</dt><dd>1.20.0（build 40）</dd>
+            <dt>Android</dt><dd><code>hobo-1.20.0-universal.apk</code> · 全 ABI · 约 59 MB · Android 7.0+</dd>
+            <dt>iOS / iPadOS</dt><dd><code>Hobo-1.20.0-40-unsigned.ipa</code> · arm64 · iOS 15.0+（未签名）</dd>
+            <dt>包名 / Bundle ID</dt><dd><code>com.hobo.app</code></dd>
+            <dt>Android 签名</dt><dd>debug keystore（仅供测试与自装）</dd>
           </dl>
           <p class="note">
-            签名用的是 SDK 默认的 debug key，自用足够；换签名后新包盖不上旧包，需要先卸载。
+            作者手上没有 iOS 实机，本版 iOS 应用是借助开源项目
+            <a href="https://github.com/tiann/iDroid">iDroid</a>（在安卓手机上原生运行 iOS）完成的实测验证，
+            特别感谢 iDroid！欢迎 iPhone / iPad 真机用户安装体验并在 Issues 反馈。
           </p>
-          <h3>用 adb 装</h3>
-          <pre class="code"><code><span class="c"># 下载后</span>
-adb install -r hobo-1.18.0-arm64.apk</code></pre>
+          <h3>Android 用 adb 安装</h3>
+          <pre class="code"><code><span class="c"># 下载后直接覆盖安装</span>
+adb install -r hobo-1.20.0-universal.apk</code></pre>
         </aside>
       </div>
     </div>
@@ -246,6 +252,61 @@ adb install -r hobo-1.18.0-arm64.apk</code></pre>
 
       <ol class="log">
         <li>
+          <h3>1.20.0 <time>2026-12-19</time></h3>
+          <ul>
+            <li>新增<strong>首个 iOS / iPadOS 版本</strong>（iOS 15.0+，支持 iPhone 与 iPad）：原生 Swift 桥接 <code>WKWebView</code> Cookie 同步（<code>hobo/cookies</code>）、系统 <code>URLSession</code> 网络栈（<code>hobo/http</code>）、PhotoKit 相册保存（含原生 Live Photo，<code>hobo/media</code>）与系统外链拉起（<code>hobo/browser</code>）；GitHub Actions 自动构建未签名 IPA（<code>Hobo-1.20.0-40-unsigned.ipa</code>）。</li>
+            <li>修复<strong>放一段时间后掉登录（Android / iOS）</strong>：新增独立持久化 <code>heartbeatAt</code>，不再受短期滚动 Cookie 干扰；冷启动、回到前台与前台期间自动按需心跳续期并合并并发请求，后台挂久了回来也不再无故退出登录。</li>
+            <li>特别致谢 <a href="https://github.com/tiann/iDroid">iDroid</a> 项目：借助它在安卓手机上原生运行 iOS 的能力，完成了 Hobo iOS 版的实测验证。</li>
+          </ul>
+        </li>
+        <li>
+          <h3>1.19.7 <time>2026-12-19</time></h3>
+          <ul>
+            <li>新增<strong>自定义应用背景图</strong>（设置 → 外观 → 自定义背景）：支持 0–30 实时模糊与「从背景图 Monet 取色」，背景图模式下页面与卡片表面自动转半透明，图片仅存本机不上传。</li>
+            <li>新增<strong>个人页本地头图</strong>、<strong>本地用户备注</strong>、昵称后<strong>性别标识</strong>与主页点头像查看大图。</li>
+            <li>同步外观体系：底栏<strong>悬浮胶囊 / 贴底通栏</strong>切换、顶栏液态玻璃与独立描边开关、三档液态玻璃 + 四种配色风格、<strong>全局界面圆角（0%–150%）</strong>、减少界面动效、顶/底栏下滑隐藏独立开关与自定义 HSV 调色盘。</li>
+            <li>改为全 ABI <strong>universal APK</strong>（arm64 / armv7 / x86_64），恢复 release Impeller 硬件加速，修复旧版偏好类型异常导致卡启动页与滚动隐藏顶栏红屏。</li>
+          </ul>
+        </li>
+        <li>
+          <h3>1.19.4 <time>2026-12-15</time></h3>
+          <ul>
+            <li>修复<strong>视频播放与下载</strong>：过期快照视频直链自动回源秒开，下载遇 403/404 自动刷新重试并校验 MP4 容器头。</li>
+            <li>升级<strong>关注等人机验证</strong>为内嵌交互验证 WebView（支持易盾 / 极验），修复同城翻页与城市切换、修正 Android <strong>实况图（Motion Photo）</strong>导出格式。</li>
+            <li>修复特别关注与部分主页翻页不全、优化双击回顶体验、切号与退出同步 WebView 凭据、修复草稿箱发布与纯图草稿、修复按时间排序楼中楼，新增<strong>铁粉 / 金粉 / 钻粉</strong>头衔标识。</li>
+          </ul>
+        </li>
+        <li>
+          <h3>1.19.3 <time>2026-12-14</time></h3>
+          <ul>
+            <li>升级<strong>信息流续看</strong>：按「账号 + 栏目」保存列表快照与游标，冷启动先铺回上次列表并插入「上次刷到这里」分隔条。</li>
+            <li>升级全新<strong>扁平化应用图标</strong>（红底白色眼形 + 右上浅粉信号弧），同步更新桌面多形态图标与站点图标。</li>
+            <li>优化评论按时间排序整体重排与防旧响应覆盖、修复楼中楼整页重复排版、修复九宫格 Hero 过渡圆角并新增关注验证码链路。</li>
+          </ul>
+        </li>
+        <li>
+          <h3>1.19.2 <time>2026-12-08</time></h3>
+          <ul>
+            <li>新增<strong>平板 &amp; 折叠屏双栏适配</strong>：短边 ≥ 600dp 切左侧可展开导航栏（48dp / 220dp），宽 ≥ 720dp 开左右双栏联动，支持拖拽分割线、右栏独立嵌套栈与返回键三段接力；设置 → 外观新增<strong>平板模式</strong>三态热切开关（跟随屏幕 / 总是平板 / 总是手机）。</li>
+            <li><strong>融合评论样式</strong>补齐楼中楼预览与缺省首屏回复自动补拉，新增评论区<strong>行距与留白调节（70%–160%）</strong>与操作按钮固定位对齐。</li>
+            <li>内置浏览器新增<strong>第三方 App 外链协议拦截</strong>与 <code>intent://</code> fallback；修复冷启动偶发红屏。</li>
+          </ul>
+        </li>
+        <li>
+          <h3>1.18.2 <time>2026-12-02</time></h3>
+          <ul>
+            <li>修复收藏翻页，新增相册看图正文框、热搜返回、退出前二次确认与无描边弹窗。</li>
+            <li><code>prism_ui</code> 与 <code>dynamic_color</code> 源码内联进仓库 <code>packages/</code>，clone 后无需外部检出即可直接构建。</li>
+          </ul>
+        </li>
+        <li>
+          <h3>1.18.1 <time>2026-12-01</time></h3>
+          <ul>
+            <li>支持多视频与图文混排微博、播放列表连播与一键保存全部视频。</li>
+            <li>真机 release 启用 Impeller，新增异步缓存、图片磁盘缓存与滑动重建优化。</li>
+          </ul>
+        </li>
+        <li>
           <h3>1.18.0 <time>2026-11-30</time></h3>
           <ul>
             <li>新增<strong>通知中心</strong>：评论与赞不再只在消息页分栏里看——设置 →「通知」→「通知中心」把两类合成一条时间线，新的在前、未读带圆点、顶部胶囊筛「全部 / 评论 / 赞」、右上角「全部已读」，点一条直达被评论 / 被赞的那条微博。未读按账号存在本机（<code>notices.json</code>），冷启动先铺上次那一屏再回源，换号自动换成那个号的那一份，退出登录清空。</li>
@@ -253,7 +314,7 @@ adb install -r hobo-1.18.0-arm64.apk</code></pre>
             <li>新增<strong>长图自动放大</strong>：高宽比 ≥ 2 的竖长图（截图、聊天记录）打开即放大到“宽度铺满”的可读比例，并从图片最上面看起；放大后上下拖动按 <strong>1.6 倍权重</strong>平移、松手按速度再滑一小段，一屏一屏挪长图不用来回搓。平移边界按图片自己的尺寸算（<code>InteractiveViewer</code> 自带的边界按整块视口算，长图放大后滚不到底部）；按宽度铺满这一档仍然可以左右翻页，再放大才锁页。9:16 的普通竖图不会被误判。</li>
             <li>修复<strong>滑动列表时卡片一缩一缩</strong>：卡片、图片、视频的“按下缩小”改为在滚动区域里<strong>延迟 60ms 才缩</strong>，这期间手指移动超过 10px 或列表真的滚起来就立刻放弃，连第一帧都不缩；滚动区域外的按钮照旧按下即缩。长按仍有按住态，点按的即时反馈交给 prism 按压面原有的墨水与星点。</li>
             <li>修复<strong>评论区 / 私信头像加载时「抽搐」一下</strong>：加载占位只铺了一层底色，在松约束里会缩成 0×0，图片解码完那一帧又撑到目标尺寸，于是头像（以及整行排布）会从「无」瞬间跳到全尺寸；现在占位与失败态都按目标宽高撑住，失败时图标也跟着头像尺寸缩。</li>
-            <li>修复<strong>私信里表情不显示、满屏 HTML 源码</strong>：私信正文是微博的富文本（`<img alt="[害羞]">` 是表情、`<a href>` 是链接），之前当纯文本贴出来，一屏都是标签。现在走正文同一套解析：表情按行高内联成图片、链接只留文字并可点、`<br>` 换行照旧；会话列表的预览也改成纯文本摘要。</li>
+            <li>修复<strong>私信里表情不显示、满屏 HTML 源码</strong>：私信正文是微博的富文本（<code>&lt;img alt="[害羞]"&gt;</code> 是表情、<code>&lt;a href&gt;</code> 是链接），之前当纯文本贴出来，一屏都是标签。现在走正文同一套解析：表情按行高内联成图片、链接只留文字并可点、<code>&lt;br&gt;</code> 换行照旧；会话列表的预览也改成纯文本摘要。</li>
             <li>修复<strong>消息页顶栏四格胶囊整体偏左</strong>：<code>@我 / 评论 / 赞 / 私信</code> 原来塞在顶栏的“中间空档”里，右边被刷新键占掉一块，看上去偏左半个按钮；现在给 <code>HoboAppBar</code> 加了 <code>centerTitle</code>，胶囊按整条顶栏居中（实测轨道中心与屏幕中心重合）。</li>
           </ul>
         </li>
@@ -415,7 +476,8 @@ adb install -r hobo-1.18.0-arm64.apk</code></pre>
   <div class="wrap">
     <p class="footer-line">
       Hobo · GPL-3.0 · 界面基于 FlClash 的
-      <a href="https://github.com/chen08209/FlClash">prism_ui</a>
+      <a href="https://github.com/chen08209/FlClash">prism_ui</a> ·
+      感谢 <a href="https://github.com/tiann/iDroid">iDroid</a> 助力安卓端实测 iOS 版
     </p>
     <nav aria-label="页脚导航">
       <a href="https://github.com/ashshay/hobo">GitHub</a>
