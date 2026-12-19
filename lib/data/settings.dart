@@ -424,12 +424,79 @@ class Settings extends ChangeNotifier {
   String _updateEtag = '';
   String _updateCache = '';
 
+  // 旧版本可能在同一键名下存过别的类型（例如升级前遗留的 bool/string）。
+  // SharedPreferences 的 getX 遇到类型不符会抛 TypeError，而这里在 runApp 之前跑，
+  // 抛出去就是「卡在启动页」。统一按默认值兜底，坏键不再挡住启动。
+  bool _readBool(String key, bool fallback) {
+    try {
+      return _prefs.getBool(key) ?? fallback;
+    } on Object {
+      return fallback;
+    }
+  }
+
+  int _readInt(String key, int fallback) {
+    try {
+      return _prefs.getInt(key) ?? fallback;
+    } on Object {
+      return fallback;
+    }
+  }
+
+  int? _readIntOrNull(String key) {
+    try {
+      return _prefs.getInt(key);
+    } on Object {
+      return null;
+    }
+  }
+
+  double _readDouble(String key, double fallback) {
+    try {
+      return _prefs.getDouble(key) ?? fallback;
+    } on Object {
+      return fallback;
+    }
+  }
+
+  double? _readDoubleOrNull(String key) {
+    try {
+      return _prefs.getDouble(key);
+    } on Object {
+      return null;
+    }
+  }
+
+  String _readString(String key, String fallback) {
+    try {
+      return _prefs.getString(key) ?? fallback;
+    } on Object {
+      return fallback;
+    }
+  }
+
+  String? _readStringOrNull(String key) {
+    try {
+      return _prefs.getString(key);
+    } on Object {
+      return null;
+    }
+  }
+
+  List<String>? _readStringList(String key) {
+    try {
+      return _prefs.getStringList(key);
+    } on Object {
+      return null;
+    }
+  }
+
   void _load() {
-    final rawHistory = _prefs.getString('search_history');
+    final rawHistory = _readStringOrNull('search_history');
     if (rawHistory != null) {
       _searchHistory = parseSearchHistoryJson(rawHistory);
     }
-    final rawRemarks = _prefs.getString('user_remarks');
+    final rawRemarks = _readStringOrNull('user_remarks');
     if (rawRemarks != null && rawRemarks.isNotEmpty) {
       try {
         final decoded = jsonDecode(rawRemarks);
@@ -446,82 +513,82 @@ class Settings extends ChangeNotifier {
       }
     }
     if (_prefs.containsKey('dark_mode')) {
-      _darkMode = _prefs.getInt('dark_mode') ?? 0;
+      _darkMode = _readInt('dark_mode', 0);
     } else if (_prefs.containsKey('dark')) {
-      _darkMode = (_prefs.getBool('dark') ?? false) ? 2 : 1;
+      _darkMode = _readBool('dark', false) ? 2 : 1;
     }
-    _fontScale = normalizeFontScale(_prefs.getDouble('font_scale') ?? 1);
+    _fontScale = normalizeFontScale(_readDouble('font_scale', 1));
     _fontWeightDelta = normalizeFontWeightDelta(
-      _prefs.getInt('font_weight_delta') ?? 0,
+      _readInt('font_weight_delta', 0),
     );
-    _fontTuning = decodeFontTuning(_prefs.getString('font_tuning'));
-    _accentColor = _prefs.getInt('accent_color') ?? 0;
-    _mainTab = _prefs.getInt('main_tab') ?? 0;
+    _fontTuning = decodeFontTuning(_readStringOrNull('font_tuning'));
+    _accentColor = _readInt('accent_color', 0);
+    _mainTab = _readInt('main_tab', 0);
     final item = FeedTabItem.fromKey(
-      _prefs.getString('feed_tab'),
+      _readStringOrNull('feed_tab'),
       FeedTabItem.follow,
     );
     if (item == FeedTabItem.group) {
-      final gid = _prefs.getString('feed_group_gid') ?? '';
-      final title = _prefs.getString('feed_group_title') ?? '';
+      final gid = _readString('feed_group_gid', '');
+      final title = _readString('feed_group_title', '');
       _feedTab = gid.isEmpty
           ? const FeedTabSelection(FeedTabItem.follow)
           : FeedTabSelection(FeedTabItem.group, FollowGroup(gid, title));
     } else {
       _feedTab = FeedTabSelection(item);
     }
-    _feedTabKey = _prefs.getString('feed_tab_key') ?? 'follow';
-    final storedTabs = _prefs.getStringList('feed_tabs_visible');
+    _feedTabKey = _readString('feed_tab_key', 'follow');
+    final storedTabs = _readStringList('feed_tabs_visible');
     if (storedTabs != null) _visibleFeedTabs = storedTabs.toSet();
-    _localFollowUid = _prefs.getString('local_follow_uid') ?? '';
-    _localMode = _prefs.getBool('local_mode') ?? false;
-    _nearbyCustom = _prefs.getBool('nearby_custom') ?? false;
-    _nearbyPlaceName = _prefs.getString('nearby_place_name') ?? '';
-    _nearbyPlaceLat = _prefs.getDouble('nearby_place_lat') ?? 0;
-    _nearbyPlaceLon = _prefs.getDouble('nearby_place_lon') ?? 0;
-    _blurEffects = _prefs.getBool('blur_effects') ?? true;
-    final storedPalette = _prefs.getStringList('accent_palette');
+    _localFollowUid = _readString('local_follow_uid', '');
+    _localMode = _readBool('local_mode', false);
+    _nearbyCustom = _readBool('nearby_custom', false);
+    _nearbyPlaceName = _readString('nearby_place_name', '');
+    _nearbyPlaceLat = _readDouble('nearby_place_lat', 0);
+    _nearbyPlaceLon = _readDouble('nearby_place_lon', 0);
+    _blurEffects = _readBool('blur_effects', true);
+    final storedPalette = _readStringList('accent_palette');
     _accentPalette = storedPalette == null
         ? const []
         : normalizeAccentPalette(storedPalette.map(int.tryParse).nonNulls);
-    final styleIdx = _prefs.getInt('color_style');
+    final styleIdx = _readIntOrNull('color_style');
     if (styleIdx != null) {
       _colorStyle =
           ColorStyle.values[styleIdx.clamp(0, ColorStyle.values.length - 1)];
-    } else if (_prefs.getBool('monet_cards') ?? false) {
+    } else if (_readBool('monet_cards', false)) {
       // 旧版只有「卡片跟随壁纸取色」一个开关，读到 true 迁移成 tinted。
       _colorStyle = ColorStyle.tinted;
     }
-    final glassIdx = _prefs.getInt('liquid_glass');
+    final glassIdx = _readIntOrNull('liquid_glass');
     _liquidGlass = glassIdx == null
         ? LiquidGlassLevel.standard
         : LiquidGlassLevel.values[glassIdx.clamp(
             0,
             LiquidGlassLevel.values.length - 1,
           )];
-    _cornerScale = (_prefs.getDouble('corner_scale') ?? 1.0).clamp(
+    _cornerScale = _readDouble('corner_scale', 1.0).clamp(
       AppCorners.minScale,
       AppCorners.maxScale,
     );
-    _reduceMotion = _prefs.getBool('reduce_motion') ?? false;
-    _topBarGlassEdge = _prefs.getBool('top_bar_glass_edge') ?? false;
-    final dockLayoutIdx = _prefs.getInt('dock_layout');
+    _reduceMotion = _readBool('reduce_motion', false);
+    _topBarGlassEdge = _readBool('top_bar_glass_edge', false);
+    final dockLayoutIdx = _readIntOrNull('dock_layout');
     _dockLayout =
         dockLayoutIdx == null ||
             dockLayoutIdx < 0 ||
             dockLayoutIdx >= DockLayout.values.length
         ? DockLayout.floating
         : DockLayout.values[dockLayoutIdx];
-    _autoHideBars = _prefs.getBool('auto_hide_bars') ?? true;
-    _autoHideBottomBar = _prefs.getBool('auto_hide_bottom_bar') ?? true;
-    _keepTopBar = _prefs.getBool('keep_top_bar') ?? false;
-    _backgroundImagePath = _prefs.getString('background_image_path') ?? '';
+    _autoHideBars = _readBool('auto_hide_bars', true);
+    _autoHideBottomBar = _readBool('auto_hide_bottom_bar', true);
+    _keepTopBar = _readBool('keep_top_bar', false);
+    _backgroundImagePath = _readString('background_image_path', '');
     _backgroundBlur = normalizeBackgroundBlur(
-      _prefs.getInt('background_blur') ?? defaultBackgroundBlur,
+      _readInt('background_blur', defaultBackgroundBlur),
     );
-    _backgroundMonet = _prefs.getBool('background_monet') ?? false;
-    _backgroundSeed = _prefs.getInt('background_seed') ?? 0;
-    final rawCovers = _prefs.getString('profile_covers');
+    _backgroundMonet = _readBool('background_monet', false);
+    _backgroundSeed = _readInt('background_seed', 0);
+    final rawCovers = _readStringOrNull('profile_covers');
     if (rawCovers != null && rawCovers.isNotEmpty) {
       try {
         final decoded = jsonDecode(rawCovers);
@@ -537,42 +604,43 @@ class Settings extends ChangeNotifier {
         _profileCovers = {};
       }
     }
-    final dockIdx =
-        _prefs.getInt('dock_glass_style') ?? DockGlassPreset.prism.index;
+    final dockIdx = _readInt('dock_glass_style', DockGlassPreset.prism.index);
     _dockGlassStyle = DockGlassPreset
         .values[dockIdx.clamp(0, DockGlassPreset.values.length - 1)];
     _dockFrostAmount = normalizeDockGlassAmount(
-      _prefs.getDouble('dock_frost_amount') ?? defaultDockFrostAmount,
+      _readDouble('dock_frost_amount', defaultDockFrostAmount),
     );
     _dockRefractionAmount = normalizeDockGlassAmount(
-      _prefs.getDouble('dock_refraction_amount') ?? defaultDockRefractionAmount,
+      _readDouble('dock_refraction_amount', defaultDockRefractionAmount),
     );
-    _confirmLike = _prefs.getBool('confirm_like') ?? false;
-    _commentStyle = CommentStyle.fromKey(_prefs.getString('comment_style'));
-    _commentSpacing = normalizeCommentSpacing(_prefs.getDouble('comment_spacing'));
-    _tabletLayout = TabletLayout.fromIndex(_prefs.getInt('tablet_layout'));
-    _favoriteSync = _prefs.getBool('favorite_sync') ?? true;
-    _confirmExit = _prefs.getBool('confirm_exit') ?? true;
-    _quickSwitchAccount = _prefs.getBool('quick_switch_account') ?? true;
-    _profileTabAvatar = _prefs.getBool('profile_tab_avatar') ?? true;
-    _notifyComments = _prefs.getBool('notify_comments') ?? true;
-    _notifyLikes = _prefs.getBool('notify_likes') ?? true;
-    _notifyBanner = _prefs.getBool('notify_banner') ?? true;
+    _confirmLike = _readBool('confirm_like', false);
+    _commentStyle = CommentStyle.fromKey(_readStringOrNull('comment_style'));
+    _commentSpacing = normalizeCommentSpacing(
+      _readDouble('comment_spacing', 1),
+    );
+    _tabletLayout = TabletLayout.fromIndex(_readIntOrNull('tablet_layout'));
+    _favoriteSync = _readBool('favorite_sync', true);
+    _confirmExit = _readBool('confirm_exit', true);
+    _quickSwitchAccount = _readBool('quick_switch_account', true);
+    _profileTabAvatar = _readBool('profile_tab_avatar', true);
+    _notifyComments = _readBool('notify_comments', true);
+    _notifyLikes = _readBool('notify_likes', true);
+    _notifyBanner = _readBool('notify_banner', true);
     _notifyInterval = NotifyInterval.fromMinutes(
-      _prefs.getInt('notify_interval'),
+      _readIntOrNull('notify_interval'),
     );
-    _reverseBrowse = _prefs.getBool('reverse_browse') ?? false;
+    _reverseBrowse = _readBool('reverse_browse', false);
     _imageBrowseQuality = ImageBrowseQuality.fromKey(
-      _prefs.getString('image_browse_quality'),
+      _readStringOrNull('image_browse_quality'),
     );
-    _videoSpeed = VideoSpeed.fromRate(_prefs.getDouble('video_speed'));
-    _iconShape = AppIconShape.fromKey(_prefs.getString('icon_shape'));
-    _hotBoards = parseHotBoards(_prefs.getString('hot_boards'));
-    _updateCheckedAt = _prefs.getInt('update_checked_at') ?? 0;
-    _skippedUpdate = _prefs.getString('skipped_update') ?? '';
-    _autoCheckUpdate = _prefs.getBool('auto_check_update') ?? true;
-    _updateEtag = _prefs.getString('update_etag') ?? '';
-    _updateCache = _prefs.getString('update_cache') ?? '';
+    _videoSpeed = VideoSpeed.fromRate(_readDoubleOrNull('video_speed'));
+    _iconShape = AppIconShape.fromKey(_readStringOrNull('icon_shape'));
+    _hotBoards = parseHotBoards(_readStringOrNull('hot_boards'));
+    _updateCheckedAt = _readInt('update_checked_at', 0);
+    _skippedUpdate = _readString('skipped_update', '');
+    _autoCheckUpdate = _readBool('auto_check_update', true);
+    _updateEtag = _readString('update_etag', '');
+    _updateCache = _readString('update_cache', '');
   }
 
   List<String> get searchHistory => List.unmodifiable(_searchHistory);
@@ -769,7 +837,7 @@ class Settings extends ChangeNotifier {
   ///
   /// 冷启动时先按 id 找回那一条，找不到（比如已经删了）再退回下标。
   ({String id, int index, int offset})? feedAnchor(String owner, String key) {
-    final raw = _prefs.getString(_scopedScrollKey(owner, key));
+    final raw = _readStringOrNull(_scopedScrollKey(owner, key));
     if (raw == null) return null;
     final parts = raw.split(',');
     if (parts.length != 3) return null;

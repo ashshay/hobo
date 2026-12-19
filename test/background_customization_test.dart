@@ -79,6 +79,39 @@ void main() {
       expect(s.backgroundBlur, maxBackgroundBlur);
       expect(s.profileCoverFor('42'), isEmpty);
     });
+
+    test('旧版本遗留的错误类型偏好项按默认值兜底，不挡启动', () async {
+      SharedPreferences.setMockInitialValues({
+        'dark_mode': 'legacy',
+        'font_scale': 'legacy',
+        'font_tuning': '{"body":{"scale":"legacy"}}',
+        'accent_color': true,
+        'color_style': 'legacy',
+        'liquid_glass': 'legacy',
+        'corner_scale': true,
+        'dock_layout': 'legacy',
+        'feed_tabs_visible': 'legacy',
+        'accent_palette': 'legacy',
+        'monet_cards': 'legacy',
+        'profile_covers': 123,
+        'background_blur': 'legacy',
+        'background_seed': 'legacy',
+        'notify_interval': 'legacy',
+      });
+      final s = Settings(await SharedPreferences.getInstance());
+      expect(s.darkMode, 0);
+      expect(s.fontScale, 1.0);
+      expect(s.accentColor, 0);
+      expect(s.colorStyle, ColorStyle.soft);
+      expect(s.liquidGlass, LiquidGlassLevel.standard);
+      expect(s.cornerScale, 1.0);
+      expect(s.dockLayout, DockLayout.floating);
+      expect(s.visibleFeedTabs, isNull);
+      expect(s.accentPalette, isEmpty);
+      expect(s.backgroundBlur, defaultBackgroundBlur);
+      expect(s.backgroundSeed, 0);
+      expect(s.notifyInterval, NotifyInterval.fifteen);
+    });
   });
 
   group('从背景图 Monet 取色', () {

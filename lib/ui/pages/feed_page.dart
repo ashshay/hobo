@@ -566,7 +566,11 @@ class _FeedPageState extends State<FeedPage>
         >(
           (s) => (
             feedTabKey: s.feedTab.key,
-            visibleSignature: s.visibleFeedTabs?.join('\x00') ?? '*',
+            // 带上数量前缀：即使旧数据把可见栏目存成空集合，签名也不会是空串
+            //（否则 debug 的 assert(visibleSignature.isNotEmpty) 会红屏）。
+            visibleSignature: s.visibleFeedTabs == null
+                ? '*'
+                : '${s.visibleFeedTabs!.length}:${s.visibleFeedTabs!.join('\x00')}',
             nearbySignature:
                 '${s.nearbyCustom}|${s.nearbyPlaceName}|${s.nearbyPlaceLat}|${s.nearbyPlaceLon}',
             nearbyLabel: s.nearbyCustom && s.nearbyPlaceName.isNotEmpty
@@ -589,6 +593,12 @@ class _FeedPageState extends State<FeedPage>
     }
     _nearbySignature = nearbySignature;
     final hasSession = context.select<Repo, bool>((r) => r.hasSession());
+    // 必须在这里（build 内）订阅：下面 Selector.builder 里的 context 还是本 state
+    // 的 context，等 ChromeController 变化触发 Selector 重建时再调 context.select
+    // 就不在 build 方法里了，debug 会直接触发 provider 的断言红屏。
+    final topBarHidesOnScroll = context.select<Settings, bool>(
+      (settings) => settings.topBarHidesOnScroll,
+    );
     final tabs = _tabsFor();
     var selected = tabs.firstWhere(
       (tab) => tab.key == feedTabKey,
@@ -768,11 +778,7 @@ class _FeedPageState extends State<FeedPage>
               selector: (_, chrome) => chrome.hidden,
               child: headerBar,
               builder: (_, hidden, child) => HoboSlideHidden(
-                hidden:
-                    hidden &&
-                    context.select<Settings, bool>(
-                      (settings) => settings.topBarHidesOnScroll,
-                    ),
+                hidden: hidden && topBarHidesOnScroll,
                 child: child!,
               ),
             ),

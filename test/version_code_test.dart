@@ -6,7 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 ///
 /// Android 安装器只认 versionCode：新包的 code 比已安装的小，就当成降级安装
 /// 直接拒掉。发版后记得把本版的构建号写进来。
-const int highestShippedBuildNumber = 34;
+const int highestShippedBuildNumber = 38;
 
 RegExp _versionLine = RegExp(
   r'^version:\s*(\d+)\.(\d+)\.(\d+)\+(\d+)\s*$',
@@ -28,12 +28,12 @@ RegExp _versionLine = RegExp(
 
 void main() {
   test('解析 pubspec 的 version 行', () {
-    final parsed = parsePubspecVersion('name: app\nversion: 1.19.5+34\n');
+    final parsed = parsePubspecVersion('name: app\nversion: 1.19.7+39\n');
     expect(parsed, isNotNull);
     expect(parsed!.major, 1);
     expect(parsed.minor, 19);
-    expect(parsed.patch, 5);
-    expect(parsed.build, 34);
+    expect(parsed.patch, 7);
+    expect(parsed.build, 39);
     expect(parsePubspecVersion('name: app\n'), isNull);
   });
 
