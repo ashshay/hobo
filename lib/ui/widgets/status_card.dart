@@ -3,6 +3,7 @@ import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
 import '../../data/font_scale.dart';
+import '../../data/html_text.dart';
 import '../../data/links.dart';
 import '../../data/models.dart';
 import '../font_tuning.dart';
@@ -93,6 +94,7 @@ class StatusCard extends StatelessWidget {
     this.showActions = true,
     this.detail = false,
     this.selected = false,
+    this.quotedBlocked = false,
   });
 
   final Status status;
@@ -126,6 +128,9 @@ class StatusCard extends StatelessWidget {
   /// 平板双栏里右栏正在显示这一条时描一圈主色边，列表和详情对得上。
   final bool selected;
 
+  /// 被转发的原微博是否命中屏蔽规则（为真时折叠原博内容为低调占位）。
+  final bool quotedBlocked;
+
   @override
   Widget build(BuildContext context) {
     final user = status.user;
@@ -143,8 +148,9 @@ class StatusCard extends StatelessWidget {
             onEditHistory: onEditHistory,
           ),
           const SizedBox(height: 8),
-          WeiboText(
+          _CollapsibleWeiboText(
             html: status.textHtml,
+            plainText: status.plainText,
             style: context.tuneText(
               AppTextStyle.body,
               FontCategory.body,
@@ -152,7 +158,8 @@ class StatusCard extends StatelessWidget {
               height: 1.42,
               color: context.colorScheme.onSurface,
             ),
-            maxLines: detail ? 400 : 10,
+            collapsedMaxLines: detail ? 400 : 10,
+            collapsible: !detail,
             onLink: onLink,
             onLinkSegment: onLink == null
                 ? null
@@ -197,21 +204,43 @@ class StatusCard extends StatelessWidget {
           ],
           if (status.retweeted != null) ...[
             const SizedBox(height: 10),
-            RetweetBlock(
-              status: status.retweeted!,
-              heroScope: 'rt:${status.id}:${status.retweeted!.id}',
-              onOpen: onOpenQuoted == null
-                  ? null
-                  : () => onOpenQuoted!(status.retweeted!),
-              onUser: onUser,
-              onImage: onImage,
-              onLongPressImage: onLongPressImage,
-              onVideo: onVideo,
-              onLink: onLink,
-              onEditHistory: onQuotedEditHistory == null
-                  ? null
-                  : () => onQuotedEditHistory!(status.retweeted!),
-            ),
+            if (quotedBlocked)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: ShapeDecoration(
+                  color: context.colorScheme.surfaceContainerHigh.withValues(
+                    alpha: 0.45,
+                  ),
+                  shape: AppShape.all(context.corner(AppCorner.md)),
+                ),
+                child: Text(
+                  '原微博已被屏蔽规则隐藏',
+                  style: AppTextStyle.caption1.of(context).copyWith(
+                    color: context.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              )
+            else
+              RetweetBlock(
+                status: status.retweeted!,
+                heroScope: 'rt:${status.id}:${status.retweeted!.id}',
+                collapsible: !detail,
+                onOpen: onOpenQuoted == null
+                    ? null
+                    : () => onOpenQuoted!(status.retweeted!),
+                onUser: onUser,
+                onImage: onImage,
+                onLongPressImage: onLongPressImage,
+                onVideo: onVideo,
+                onLink: onLink,
+                onEditHistory: onQuotedEditHistory == null
+                    ? null
+                    : () => onQuotedEditHistory!(status.retweeted!),
+              ),
           ],
           if (showActions) ...[
             const SizedBox(height: 12),
@@ -228,6 +257,109 @@ class StatusCard extends StatelessWidget {
           if (user == null) const SizedBox.shrink(),
         ],
       ),
+    );
+  }
+}
+
+/// 超长正文折叠 / 展开容器：只在列表态启用，真实测量文字是否超过 [collapsedMaxLines]。
+class _CollapsibleWeiboText extends StatefulWidget {
+  const _CollapsibleWeiboText({
+    required this.html,
+    required this.plainText,
+    required this.style,
+    required this.collapsedMaxLines,
+    required this.collapsible,
+    this.onLink,
+    this.onLinkSegment,
+  });
+
+  final String html;
+  final String plainText;
+  final TextStyle style;
+  final int collapsedMaxLines;
+  final bool collapsible;
+  final ValueChanged<String>? onLink;
+  final void Function(String url, String text)? onLinkSegment;
+
+  @override
+  State<_CollapsibleWeiboText> createState() => _CollapsibleWeiboTextState();
+}
+
+class _CollapsibleWeiboTextState extends State<_CollapsibleWeiboText> {
+  bool _expanded = false;
+
+  String _measureText() {
+    if (widget.plainText.isNotEmpty) return widget.plainText;
+    final segments = parseWeiboHtml(widget.html);
+    final buffer = StringBuffer();
+    for (final seg in segments) {
+      switch (seg) {
+        case WeiboTextSegment(:final text):
+          buffer.write(text);
+        case WeiboLinkSegment(:final text):
+          buffer.write(text);
+        case WeiboEmojiSegment(:final alt):
+          buffer.write(alt.isEmpty ? '图' : alt);
+      }
+    }
+    return buffer.toString();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.collapsible) {
+      return WeiboText(
+        html: widget.html,
+        style: widget.style,
+        maxLines: widget.collapsedMaxLines,
+        onLink: widget.onLink,
+        onLinkSegment: widget.onLinkSegment,
+      );
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxWidth = constraints.maxWidth;
+        var overflows = false;
+        if (maxWidth.isFinite && maxWidth > 0) {
+          final text = _measureText();
+          if (text.length > 60) {
+            final painter = TextPainter(
+              text: TextSpan(text: text, style: widget.style),
+              textDirection: Directionality.of(context),
+              textScaler: MediaQuery.textScalerOf(context),
+              maxLines: widget.collapsedMaxLines,
+            )..layout(maxWidth: maxWidth);
+            overflows = painter.didExceedMaxLines;
+            painter.dispose();
+          }
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            WeiboText(
+              html: widget.html,
+              style: widget.style,
+              maxLines: _expanded ? 400 : widget.collapsedMaxLines,
+              onLink: widget.onLink,
+              onLinkSegment: widget.onLinkSegment,
+            ),
+            if (overflows || _expanded)
+              GestureDetector(
+                onTap: () => setState(() => _expanded = !_expanded),
+                behavior: HitTestBehavior.opaque,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 5, bottom: 2, right: 12),
+                  child: Text(
+                    _expanded ? '收起' : '展开全文',
+                    style: AppTextStyle.footnote
+                        .of(context, emphasized: true)
+                        .copyWith(color: context.colorScheme.primary),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 }
@@ -1124,6 +1256,7 @@ class RetweetBlock extends StatelessWidget {
     this.onVideo,
     this.onLink,
     this.onEditHistory,
+    this.collapsible = true,
   });
 
   final Status status;
@@ -1137,6 +1270,7 @@ class RetweetBlock extends StatelessWidget {
   final void Function(List<VideoInfo> videos, int index)? onVideo;
   final ValueChanged<String>? onLink;
   final VoidCallback? onEditHistory;
+  final bool collapsible;
 
   @override
   Widget build(BuildContext context) {
@@ -1181,8 +1315,9 @@ class RetweetBlock extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 4),
-            WeiboText(
+            _CollapsibleWeiboText(
               html: status.textHtml,
+              plainText: status.plainText,
               style: context.tuneText(
                 AppTextStyle.body,
                 FontCategory.retweet,
@@ -1190,7 +1325,8 @@ class RetweetBlock extends StatelessWidget {
                 height: 1.4,
                 color: context.colorScheme.onSurfaceVariant,
               ),
-              maxLines: 6,
+              collapsedMaxLines: collapsible ? 6 : 400,
+              collapsible: collapsible,
               onLink: onLink,
               onLinkSegment: onLink == null
                   ? null

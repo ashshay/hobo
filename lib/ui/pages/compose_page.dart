@@ -12,9 +12,12 @@ import '../../data/composer_models.dart';
 import '../../data/repo.dart';
 import '../../data/store.dart';
 import '../widgets/common.dart';
+import '../widgets/emoji_panel.dart';
 import '../widgets/glyphs.dart';
+import '../widgets/mention_topic_picker.dart';
+import '../widgets/press_scale.dart';
 
-/// 发布微博：文字 + 最多 9 张图 + 可见范围，退出时存草稿。
+/// 发布微博：文字 + 最多 9 张图（支持左右调序与原图上传）+ 表情面板 + @提及 + #话题# 联想 + 可见范围，退出时存草稿。
 class ComposePage extends StatefulWidget {
   const ComposePage({
     super.key,
@@ -33,22 +36,51 @@ class ComposePage extends StatefulWidget {
   State<ComposePage> createState() => _ComposePageState();
 }
 
-class _ComposePageState extends State<ComposePage> {
+class _ComposePageState extends State<ComposePage>
+    with SingleTickerProviderStateMixin {
   late final TextEditingController _text = TextEditingController(
     text: widget.initialText,
   );
+  final FocusNode _focus = FocusNode();
   final List<XFile> _images = [];
   final List<Uint8List> _previews = [];
   final List<String> _loadedInitialPaths = [];
   WeiboVisibility _visibility = WeiboVisibility.public;
   bool _publishing = false;
+  bool _originalImage = false;
+  bool _showEmoji = false;
+  InlineTrigger? _trigger;
+
+  late final AnimationController _emojiAnim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 260),
+    reverseDuration: const Duration(milliseconds: 190),
+  );
+  late final CurvedAnimation _emojiCurve = CurvedAnimation(
+    parent: _emojiAnim,
+    curve: Curves.easeOutCubic,
+    reverseCurve: Curves.easeInCubic,
+  );
 
   @override
   void initState() {
     super.initState();
-    _text.addListener(() => setState(() {}));
+    _text.addListener(_onTextChanged);
+    _focus.addListener(_onFocusChanged);
     if (widget.initialImages.isNotEmpty) {
       unawaited(_restoreDraftImages());
+    }
+  }
+
+  void _onTextChanged() {
+    setState(() {
+      _trigger = detectInlineTrigger(_text.value);
+    });
+  }
+
+  void _onFocusChanged() {
+    if (_focus.hasFocus && _showEmoji) {
+      _setEmoji(false, focusAfterClose: false);
     }
   }
 
@@ -95,18 +127,60 @@ class _ComposePageState extends State<ComposePage> {
 
   @override
   void dispose() {
+    _text.removeListener(_onTextChanged);
+    _focus.removeListener(_onFocusChanged);
+    _emojiCurve.dispose();
+    _emojiAnim.dispose();
+    _focus.dispose();
     _text.dispose();
     super.dispose();
+  }
+
+  void _setEmoji(bool show, {bool focusAfterClose = true}) {
+    if (_showEmoji == show) return;
+    final disabled = context.disableAnimations;
+    setState(() => _showEmoji = show);
+    if (show) {
+      _focus.unfocus();
+      if (disabled) {
+        _emojiAnim.value = 1.0;
+      } else {
+        _emojiAnim.forward();
+      }
+    } else {
+      if (disabled) {
+        _emojiAnim.value = 0.0;
+      } else {
+        _emojiAnim.reverse();
+      }
+      if (focusAfterClose) _focus.requestFocus();
+    }
+  }
+
+  Future<void> _pickMention() async {
+    final name = await showMentionPicker(context);
+    if (name == null || name.isEmpty || !mounted) return;
+    insertTextAtCursor(_text, '@$name ');
+    if (!_showEmoji) _focus.requestFocus();
+  }
+
+  Future<void> _pickTopic() async {
+    final topic = await showTopicPicker(context);
+    if (topic == null || topic.isEmpty || !mounted) return;
+    insertTextAtCursor(_text, '#$topic# ');
+    if (!_showEmoji) _focus.requestFocus();
   }
 
   Future<void> _pickImages() async {
     if (_images.length >= 9) return;
     try {
-      final picked = await ImagePicker().pickMultiImage(
-        imageQuality: 88,
-        maxWidth: 2048,
-        limit: 9 - _images.length,
-      );
+      final picked = _originalImage
+          ? await ImagePicker().pickMultiImage(limit: 9 - _images.length)
+          : await ImagePicker().pickMultiImage(
+              imageQuality: 88,
+              maxWidth: 2048,
+              limit: 9 - _images.length,
+            );
       for (final file in picked) {
         if (_images.length >= 9) break;
         final bytes = await file.readAsBytes();
@@ -119,6 +193,17 @@ class _ComposePageState extends State<ComposePage> {
         showHoboToast(context, e.toString(), level: BannerLevel.error);
       }
     }
+  }
+
+  void _moveImage(int index, int delta) {
+    final target = index + delta;
+    if (target < 0 || target >= _images.length) return;
+    setState(() {
+      final file = _images.removeAt(index);
+      final bytes = _previews.removeAt(index);
+      _images.insert(target, file);
+      _previews.insert(target, bytes);
+    });
   }
 
   Future<void> _publish() async {
@@ -139,13 +224,13 @@ class _ComposePageState extends State<ComposePage> {
         if (mounted) {
           showHoboToast(
             context,
-            '正在上传图片 ${i + 1}/${_images.length}…',
+            '正在上传图片 ${i + 1}/${_images.length}${_originalImage ? '（原图）' : ''}…',
           );
         }
         picIds.add(
           await repo.uploadImage(
             _previews[i],
-            mime: _images[i].mimeType ?? 'image/jpeg',
+            mime: _images[i].mimeType ?? _mimeOfPath(_images[i].path),
           ),
         );
       }
@@ -233,6 +318,8 @@ class _ComposePageState extends State<ComposePage> {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final bottomPad = MediaQuery.paddingOf(context).bottom;
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) async {
@@ -257,97 +344,224 @@ class _ComposePageState extends State<ComposePage> {
                 : const GlyphIcon(HoboGlyphs.send, size: 22),
           ),
         ],
-        body: ListView(
-          padding: EdgeInsets.fromLTRB(16, pageTopInset(context), 16, 24),
+        body: Column(
           children: [
-            HoboCard(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+            Expanded(
+              child: ListView(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  pageTopInset(context),
+                  16,
+                  16,
+                ),
                 children: [
-                  TextField(
-                    controller: _text,
-                    autofocus: true,
-                    minLines: 6,
-                    maxLines: 20,
-                    decoration: const InputDecoration.collapsed(
-                      hintText: '分享新鲜事…',
-                    ),
-                    style: AppTextStyle.body.of(context).copyWith(
-                      fontSize: 16,
-                      height: 1.5,
-                      color: context.colorScheme.onSurface,
+                  HoboCard(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        TextField(
+                          controller: _text,
+                          focusNode: _focus,
+                          autofocus: true,
+                          minLines: 6,
+                          maxLines: 20,
+                          decoration: const InputDecoration.collapsed(
+                            hintText: '分享新鲜事…（输入 @ 提及用户，# 插入话题）',
+                          ),
+                          style: AppTextStyle.body.of(context).copyWith(
+                            fontSize: 16,
+                            height: 1.5,
+                            color: scheme.onSurface,
+                          ),
+                        ),
+                        if (_previews.isNotEmpty) ...[
+                          const SizedBox(height: 12),
+                          _ImageGrid(
+                            previews: _previews,
+                            onRemove: (index) {
+                              setState(() {
+                                _images.removeAt(index);
+                                _previews.removeAt(index);
+                              });
+                            },
+                            onMove: _moveImage,
+                          ),
+                        ],
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Text(
+                              '${_images.length}/9 张图片',
+                              style: AppTextStyle.caption1.of(context).copyWith(
+                                fontSize: 12,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                            const Spacer(),
+                            PressScale(
+                              scale: 0.94,
+                              child: GestureDetector(
+                                onTap: () => setState(
+                                  () => _originalImage = !_originalImage,
+                                ),
+                                behavior: HitTestBehavior.opaque,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 4,
+                                  ),
+                                  decoration: ShapeDecoration(
+                                    color: _originalImage
+                                        ? scheme.primary.withValues(alpha: 0.14)
+                                        : scheme.surfaceContainerHighest
+                                              .withValues(alpha: 0.6),
+                                    shape: AppShape.full,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (_originalImage) ...[
+                                        GlyphIcon(
+                                          HoboGlyphs.check,
+                                          size: 12,
+                                          color: scheme.primary,
+                                        ),
+                                        const SizedBox(width: 3),
+                                      ],
+                                      Text(
+                                        '原图',
+                                        style: AppTextStyle.caption1
+                                            .of(context)
+                                            .copyWith(
+                                              fontSize: 11.5,
+                                              fontWeight: _originalImage
+                                                  ? FontWeight.w600
+                                                  : FontWeight.w400,
+                                              color: _originalImage
+                                                  ? scheme.primary
+                                                  : scheme.onSurfaceVariant,
+                                            ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Text(
+                              '${_text.text.length}',
+                              style: AppTextStyle.caption1.of(context).copyWith(
+                                fontSize: 12,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
                   ),
-                  if (_previews.isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    _ImageGrid(
-                      previews: _previews,
-                      onRemove: (index) {
-                        setState(() {
-                          _images.removeAt(index);
-                          _previews.removeAt(index);
-                        });
-                      },
-                    ),
-                  ],
-                  const SizedBox(height: 12),
-                  Row(
+                  const SizedBox(height: 16),
+                  HoboSection(
+                    title: '谁能看',
                     children: [
-                      IconButton(
-                        onPressed: _pickImages,
-                        tooltip: '添加图片',
-                        icon: const GlyphIcon(HoboGlyphs.image, size: 22),
-                      ),
-                      Text(
-                        '${_images.length}/9',
-                        style: AppTextStyle.caption1.of(context).copyWith(
-                          fontSize: 12,
-                          color: context.colorScheme.onSurfaceVariant,
+                      for (final visibility in WeiboVisibility.values)
+                        HoboRow(
+                          title: visibility.label,
+                          subtitle: visibility.summary,
+                          trailing: visibility == _visibility
+                              ? GlyphIcon(
+                                  HoboGlyphs.check,
+                                  size: 20,
+                                  color: scheme.primary,
+                                )
+                              : null,
+                          onPressed: () =>
+                              setState(() => _visibility = visibility),
                         ),
-                      ),
-                      const Spacer(),
-                      Text(
-                        '${_text.text.length}',
-                        style: AppTextStyle.caption1.of(context).copyWith(
-                          fontSize: 12,
-                          color: context.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
                     ],
+                  ),
+                  const SizedBox(height: 16),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Text(
+                      '发表即表示同意微博社区公约。图片会先上传到微博图床再随正文提交。',
+                      style: AppTextStyle.caption1.of(context).copyWith(
+                        fontSize: 11,
+                        height: 1.5,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 16),
-            HoboSection(
-              title: '谁能看',
-              children: [
-                for (final visibility in WeiboVisibility.values)
-                  HoboRow(
-                    title: visibility.label,
-                    subtitle: visibility.summary,
-                    trailing: visibility == _visibility
-                        ? GlyphIcon(
-                            HoboGlyphs.check,
-                            size: 20,
-                            color: context.colorScheme.primary,
-                          )
-                        : null,
-                    onPressed: () => setState(() => _visibility = visibility),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Text(
-                '发表即表示同意微博社区公约。图片会先上传到微博图床再随正文提交。',
-                style: AppTextStyle.caption1.of(context).copyWith(
-                  fontSize: 11,
-                  height: 1.5,
-                  color: context.colorScheme.onSurfaceVariant,
+            if (_trigger != null)
+              Container(
+                width: double.infinity,
+                color: SurfaceLevel.card.colorOf(scheme),
+                padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+                child: InlineSuggestionStrip(
+                  trigger: _trigger!,
+                  onPick: (insert) =>
+                      replaceTriggerRange(_text, _trigger!, insert),
                 ),
+              ),
+            Container(
+              color: SurfaceLevel.card.colorOf(scheme),
+              padding: EdgeInsets.fromLTRB(
+                8,
+                4,
+                12,
+                _showEmoji ? 4 : bottomPad + 6,
+              ),
+              child: Row(
+                children: [
+                  IconButton(
+                    onPressed: _pickImages,
+                    tooltip: '添加图片',
+                    icon: const GlyphIcon(HoboGlyphs.image, size: 22),
+                  ),
+                  IconButton(
+                    onPressed: () => _setEmoji(!_showEmoji),
+                    tooltip: '表情',
+                    icon: GlyphIcon(
+                      HoboGlyphs.emoji,
+                      size: 22,
+                      color: _showEmoji
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: _pickMention,
+                    tooltip: '提及用户',
+                    icon: const GlyphIcon(HoboGlyphs.at, size: 21),
+                  ),
+                  IconButton(
+                    onPressed: _pickTopic,
+                    tooltip: '插入话题',
+                    icon: const GlyphIcon(HoboGlyphs.hash, size: 21),
+                  ),
+                  const Spacer(),
+                  Text(
+                    _originalImage ? '原图上传' : '高清压缩',
+                    style: AppTextStyle.caption2.of(context).copyWith(
+                      color: _originalImage
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            SizeTransition(
+              sizeFactor: _emojiCurve,
+              alignment: Alignment.topCenter,
+              child: WeiboEmojiPanel(
+                height: 240,
+                bottomPadding: bottomPad,
+                onSelect: (phrase) => insertTextAtCursor(_text, phrase),
               ),
             ),
           ],
@@ -357,18 +571,22 @@ class _ComposePageState extends State<ComposePage> {
   }
 }
 
-/// 选中的图片：三列预览，右上角可以删。
+/// 选中的图片：自适应列数预览，右上角删、底部左右箭头调序。
 class _ImageGrid extends StatelessWidget {
-  const _ImageGrid({required this.previews, required this.onRemove});
+  const _ImageGrid({
+    required this.previews,
+    required this.onRemove,
+    required this.onMove,
+  });
 
   final List<Uint8List> previews;
   final ValueChanged<int> onRemove;
+  final void Function(int index, int delta) onMove;
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        // 手机上仍是三列；平板（单栏 840 / 双栏右半边）多摊几列，别把预览拉成大方块。
         final columns = gridColumnsFor(
           constraints.maxWidth,
           minTile: 96,
@@ -379,8 +597,8 @@ class _ImageGrid extends StatelessWidget {
           physics: const NeverScrollableScrollPhysics(),
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: columns,
-            mainAxisSpacing: 4,
-            crossAxisSpacing: 4,
+            mainAxisSpacing: 6,
+            crossAxisSpacing: 6,
           ),
           itemCount: previews.length,
           itemBuilder: (context, index) {
@@ -388,17 +606,19 @@ class _ImageGrid extends StatelessWidget {
               fit: StackFit.expand,
               children: [
                 ClipRSuperellipse(
-                  borderRadius: BorderRadius.circular(context.corner(AppCorner.sm)),
+                  borderRadius: BorderRadius.circular(
+                    context.corner(AppCorner.sm),
+                  ),
                   child: Image.memory(previews[index], fit: BoxFit.cover),
                 ),
                 Positioned(
-                  right: 2,
-                  top: 2,
+                  right: 3,
+                  top: 3,
                   child: GestureDetector(
                     onTap: () => onRemove(index),
                     child: Container(
-                      width: 20,
-                      height: 20,
+                      width: 22,
+                      height: 22,
                       alignment: Alignment.center,
                       decoration: const ShapeDecoration(
                         color: Color(0xB3000000),
@@ -412,11 +632,71 @@ class _ImageGrid extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (previews.length > 1)
+                  Positioned(
+                    left: 3,
+                    right: 3,
+                    bottom: 3,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        if (index > 0)
+                          _MiniMoveBtn(
+                            glyph: HoboGlyphs.arrowLeft,
+                            tooltip: '左移',
+                            onTap: () => onMove(index, -1),
+                          )
+                        else
+                          const SizedBox(width: 22),
+                        if (index < previews.length - 1)
+                          _MiniMoveBtn(
+                            glyph: HoboGlyphs.arrowRight,
+                            tooltip: '右移',
+                            onTap: () => onMove(index, 1),
+                          )
+                        else
+                          const SizedBox(width: 22),
+                      ],
+                    ),
+                  ),
               ],
             );
           },
         );
       },
+    );
+  }
+}
+
+class _MiniMoveBtn extends StatelessWidget {
+  const _MiniMoveBtn({
+    required this.glyph,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final Glyph glyph;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: tooltip,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          width: 22,
+          height: 22,
+          alignment: Alignment.center,
+          decoration: const ShapeDecoration(
+            color: Color(0x9E000000),
+            shape: AppShape.full,
+          ),
+          child: GlyphIcon(glyph, size: 13, color: const Color(0xFFFFFFFF)),
+        ),
+      ),
     );
   }
 }

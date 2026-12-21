@@ -6,6 +6,7 @@ import '../../data/font_scale.dart';
 import '../../data/models.dart';
 import '../../data/settings.dart';
 import '../font_tuning.dart';
+import '../theme.dart';
 import 'author_remark.dart';
 import 'common.dart';
 import 'glyphs.dart';
@@ -95,6 +96,12 @@ class CommentTile extends StatelessWidget {
     return Padding(
       padding: EdgeInsets.only(bottom: (nested ? 8 : 10) * spacing),
       child: HoboCard(
+        fill: nested
+            ? monetSubPostSurface(
+                context.colorScheme,
+                context.surfaceLevel.next,
+              )
+            : null,
         padding: EdgeInsets.fromLTRB(
           nested ? 12 : 14,
           (nested ? 10 : 12) * spacing,
@@ -570,31 +577,19 @@ class _CommentAction extends StatelessWidget {
   }
 }
 
-/// 楼中楼卡片的底色：半透明中性灰。
+/// 楼中楼卡片的底色：跟随 TiebaFrosted v1.5.1 的灰调 Monet 取色。
 ///
-/// 关键在**半透明**：它直接和身后那层混色，不预先算成某个具体的 surface 值。
-/// 之前用「surface 叠一档不透明灰」，而 `surface` 比页面底色还亮，算出来的颜色
-/// 和页面只差几个色阶——块看着就像没有背景，而「查看全部」那条横条用的是另一套
-/// 取色反而看得见，于是出现"展开后底色没了"。半透明灰压在页面、卡面或 Monet 染过
-/// 的面上，都稳定地深一档（深色主题亮一档）。
-Color neutralBlockFill(ColorScheme scheme, {Color? behind}) {
-  final base = behind ?? scheme.surface;
-  // 半透明中性灰叠在「身后那一层的真实底色」上：浅色压暗一成、深色提亮一成。
-  // 不预先算成某个 surface 值，所以压在页面、卡面、Monet 染过的面上都不会隐形。
-  return Color.alphaBlend(
-    scheme.brightness == Brightness.dark
-        ? const Color(0x1FFFFFFF)
-        : const Color(0x1A000000),
-    base,
-  );
-}
+/// 在抬升一级的底色上叠一层低彩度 `secondaryContainer`（浅色 0.42、深色 0.36），
+/// 壁纸 Monet、自定义强调色与色相循环都会自动反映进来。
+Color subPostMonetFill(ColorScheme scheme, {SurfaceLevel level = SurfaceLevel.card}) =>
+    monetSubPostSurface(scheme, level.next);
 
-/// 楼中楼卡片的形状：圆角 + 主色描边。横条与展开后的块共用，保证是同一个面。
+/// 楼中楼卡片的形状：圆角 + 主色微描边。横条与展开后的块共用，保证是同一个面。
 OutlinedBorder replyCardShape(ColorScheme scheme) => AppShape.all(AppCorner.md)
     .copyWith(
       side: BorderSide(
-        color: scheme.primary.withValues(alpha: 0.45),
-        width: 1.1,
+        color: scheme.primary.withValues(alpha: 0.24),
+        width: 0.9,
       ),
     );
 
@@ -627,8 +622,8 @@ class _ReplyBlock extends StatelessWidget {
       child: Builder(
         builder: (context) {
           final scheme = context.colorScheme;
-          // 按「身后那一层的真实底色」算半透明中性灰：浅色压暗一成、深色提亮一成。
-          final fill = neutralBlockFill(scheme, behind: level.colorOf(scheme));
+          // 与 TiebaFrosted 一致：在抬升一级的底色上叠低彩度 Monet 容器色。
+          final fill = subPostMonetFill(scheme, level: level);
           final shape = replyCardShape(scheme);
           final bodyStyle = context.tuneText(
             AppTextStyle.subheadline,
@@ -897,7 +892,7 @@ class _RepliesBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
-    final fill = neutralBlockFill(scheme, behind: level.colorOf(scheme));
+    final fill = subPostMonetFill(scheme, level: level);
     final shape = replyCardShape(scheme);
     return SizedBox(
       width: double.infinity,

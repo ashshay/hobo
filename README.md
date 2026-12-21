@@ -8,7 +8,7 @@
 
 采用 `prism_ui` 液态玻璃设计语言，Flutter 编写，无遥测、无中转，所有账号凭据只存在你自己的设备本地。
 
-[🌐 项目主页](https://ashshay.github.io/hobo/) · [📦 下载最新版 v1.20.0](https://github.com/ashshay/hobo/releases/latest) · [📝 更新日志](docs/release-notes-v1.20.0.md)
+[🌐 项目主页](https://ashshay.github.io/hobo/) · [📦 下载最新版 v1.21.0](https://github.com/ashshay/hobo/releases/latest) · [📝 更新日志](docs/release-notes-v1.21.0.md)
 
 </div>
 
@@ -91,13 +91,13 @@
 
 **Android**
 
-- **通用包** `hobo-1.20.0-universal.apk`：包含 `arm64-v8a` / `armeabi-v7a` / `x86_64` 三套 ABI 与完整 Dart AOT，手机、平板、32 位设备与模拟器都能直接装（约 59 MB）。
+- **通用包** `hobo-1.21.0-universal.apk`：包含 `arm64-v8a` / `armeabi-v7a` / `x86_64` 三套 ABI 与完整 Dart AOT，手机、平板、32 位设备与模拟器都能直接装。
 - 系统要求：Android 7.0（API 24）及以上，包名 `com.hobo.app`，可与官方微博、Cobo 等客户端并存。
 - 说明：发布包目前使用 debug 签名仅供测试与自装，正式分发请自行换签名；旧版测试包可直接覆盖升级，登录态与设置保留。
 
-**iOS / iPadOS（v1.20.0 新增）**
+**iOS / iPadOS（未签名 IPA）**
 
-- **未签名安装包** `Hobo-1.20.0-40-unsigned.ipa`：支持 iPhone 与 iPad（arm64，iOS 15.0+），Bundle ID `com.hobo.app`，由 GitHub Actions（macOS + Xcode 26）自动构建，附带 `.sha256` 校验文件，未上架 App Store。
+- **未签名安装包** `Hobo-1.21.0-41-unsigned.ipa`：支持 iPhone 与 iPad（arm64，iOS 15.0+），Bundle ID `com.hobo.app`，由 GitHub Actions（macOS + Xcode 26）自动构建，附带 `.sha256` 校验文件，未上架 App Store。
 - 安装方式（需自签或侧载）：
   - **TrollStore**（系统版本支持时）：直接导入安装，无有效期限制；
   - **Sideloadly / AltStore / SideStore**：使用免费 Apple ID 签名安装（7 天续签）；

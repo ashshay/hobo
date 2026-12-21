@@ -386,6 +386,7 @@ class HoboPage extends StatelessWidget {
     required this.body,
     this.actions = const [],
     this.leading,
+    this.titleWidget,
     this.titleTextStyle,
     this.foot,
     this.footActions,
@@ -398,6 +399,7 @@ class HoboPage extends StatelessWidget {
   final Widget body;
   final List<Widget> actions;
   final Widget? leading;
+  final Widget? titleWidget;
   final TextStyle? titleTextStyle;
   final Widget? foot;
   final Widget? footActions;
@@ -414,7 +416,7 @@ class HoboPage extends StatelessWidget {
       resizeToAvoidBottomInset: resizeToAvoidBottomInset,
       bar: HoboAppBar(
         leading: leading,
-        title: Text(title),
+        title: titleWidget ?? Text(title),
         titleTextStyle:
             titleTextStyle ??
             AppTextStyle.title3

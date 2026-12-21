@@ -50,7 +50,7 @@
       <div>
         <p class="badge">
           <span class="dot" aria-hidden="true"></span>
-          最新版本 <strong>v1.20.0</strong> · build 40
+          最新版本 <strong>v1.21.0</strong> · build 41
         </p>
         <h1>微博客户端，<br><span>换个做法</span>。</h1>
         <p class="hero-lead">
@@ -62,7 +62,7 @@
         <div class="hero-actions">
           <a class="btn btn--primary" href="https://github.com/ashshay/hobo/releases/latest">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M5 21h14"/></svg>
-            下载 v1.20.0
+            下载 v1.21.0
           </a>
           <a class="btn btn--ghost" href="https://github.com/ashshay/hobo">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12 .5C5.73.5.99 5.24.99 11.5c0 4.86 3.15 8.98 7.52 10.44.55.1.75-.24.75-.53v-1.86c-3.06.67-3.7-1.47-3.7-1.47-.5-1.27-1.23-1.61-1.23-1.61-1-.68.08-.67.08-.67 1.11.08 1.7 1.14 1.7 1.14.99 1.69 2.6 1.2 3.23.92.1-.72.39-1.2.7-1.48-2.44-.28-5.01-1.22-5.01-5.45 0-1.2.43-2.19 1.14-2.96-.12-.28-.5-1.4.1-2.92 0 0 .93-.3 3.05 1.13a10.5 10.5 0 0 1 2.77-.37c.94 0 1.89.13 2.78.37 2.11-1.43 3.04-1.13 3.04-1.13.6 1.52.22 2.64.11 2.92.71.77 1.14 1.76 1.14 2.96 0 4.24-2.58 5.17-5.03 5.44.4.34.75 1.01.75 2.04v3.02c0 .3.2.64.76.53a11.01 11.01 0 0 0 7.51-10.44C23.01 5.24 18.27.5 12 .5Z"/></svg>
@@ -202,8 +202,8 @@
             <strong>前往 Releases 下载对应安装包</strong>
             <p>
               打开 <a href="https://github.com/ashshay/hobo/releases/latest">Releases 页面</a>：
-              Android 选择 <code>hobo-1.20.0-universal.apk</code>（手机、平板与模拟器通用），
-              iPhone / iPad 选择 <code>Hobo-1.20.0-40-unsigned.ipa</code>。
+              Android 选择 <code>hobo-1.21.0-universal.apk</code>（手机、平板与模拟器通用），
+              iPhone / iPad 选择 <code>Hobo-1.21.0-41-unsigned.ipa</code>。
             </p>
           </li>
           <li>
@@ -221,11 +221,11 @@
         </ol>
 
         <aside class="panel">
-          <h3>这一版的包（v1.20.0）</h3>
+          <h3>这一版的包（v1.21.0）</h3>
           <dl class="spec">
-            <dt>版本</dt><dd>1.20.0（build 40）</dd>
-            <dt>Android</dt><dd><code>hobo-1.20.0-universal.apk</code> · 全 ABI · 约 59 MB · Android 7.0+</dd>
-            <dt>iOS / iPadOS</dt><dd><code>Hobo-1.20.0-40-unsigned.ipa</code> · arm64 · iOS 15.0+（未签名）</dd>
+            <dt>版本</dt><dd>1.21.0（build 41）</dd>
+            <dt>Android</dt><dd><code>hobo-1.21.0-universal.apk</code> · 全 ABI · 约 60 MB · Android 7.0+</dd>
+            <dt>iOS / iPadOS</dt><dd><code>Hobo-1.21.0-41-unsigned.ipa</code> · arm64 · iOS 15.0+（未签名）</dd>
             <dt>包名 / Bundle ID</dt><dd><code>com.hobo.app</code></dd>
             <dt>Android 签名</dt><dd>debug keystore（仅供测试与自装）</dd>
           </dl>
@@ -236,7 +236,7 @@
           </p>
           <h3>Android 用 adb 安装</h3>
           <pre class="code"><code><span class="c"># 下载后直接覆盖安装</span>
-adb install -r hobo-1.20.0-universal.apk</code></pre>
+adb install -r hobo-1.21.0-universal.apk</code></pre>
         </aside>
       </div>
     </div>
@@ -251,6 +251,15 @@ adb install -r hobo-1.20.0-universal.apk</code></pre>
       </div>
 
       <ol class="log">
+        <li>
+          <h3>1.21.0 <time>2026-12-21</time></h3>
+          <ul>
+            <li>升级<strong>共享编辑器与半屏回复面板</strong>：接通微博表情（含最近常用）、<code>@提及</code> 与 <code>#话题#</code> 联想及实时行内联想条；发博页支持图片调序与原图上传开关；评论/回复/转发切换为物理驱动半屏面板（支持同时转发/评论与自动存草稿）。</li>
+            <li>新增<strong>屏蔽与白名单体系</strong>（设置 → 屏蔽与白名单）：支持关键词、正则（带校验）、按 UID 屏蔽用户、话题与屏蔽视频微博，白名单优先放行；作用于信息流、转发块、评论、楼中楼与热搜榜。</li>
+            <li>新增<strong>微博「生成长图」</strong>（官方样式）：完整展开正文、竖排大图 / 九宫格切换、视频封面、转发原博卡片、互动统计与原微博矢量二维码，支持纸白 / 跟随 / 深色三种样式保存高清 PNG。</li>
+            <li>同步<strong>楼中楼 Monet 取色</strong>（与 TiebaFrosted v1.5.1 一致）与<strong>视频清晰度记忆</strong>；新增超长正文折叠/展开、他人主页发私信/关注分组/拉黑、私信多图/表情/搜索/免打扰、统一多类型草稿箱、收藏与历史搜索筛选，以及个人资料编辑页。</li>
+          </ul>
+        </li>
         <li>
           <h3>1.20.0 <time>2026-12-19</time></h3>
           <ul>

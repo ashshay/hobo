@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
+import 'data/block_rules.dart';
 import 'data/follow_tags.dart';
 import 'data/custom_images.dart';
 import 'data/monet_color.dart';
@@ -240,6 +241,9 @@ class _HoboAppState extends State<HoboApp> {
         Provider<Store>.value(value: widget.store),
         ChangeNotifierProvider<Settings>.value(value: widget.settings),
         ChangeNotifierProvider<FollowTags>.value(value: widget.followTags),
+        ChangeNotifierProvider<BlockList>(
+          create: (_) => BlockList(widget.store, widget.settings),
+        ),
         ChangeNotifierProvider<Repo>.value(value: widget.repo),
         // 通知中心：评论 / 赞的未读、定时拉取与横幅都归它管；懒创建，第一次读它时才起。
         ChangeNotifierProvider<NoticeCenter>(

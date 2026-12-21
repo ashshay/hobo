@@ -2999,10 +2999,22 @@ class Repo extends ChangeNotifier {
   /// 微博的图片验证码：拿当前登录态去取，界面上显示后让用户输入。
   Future<List<int>> captchaImage() => Api.captchaImage(_loginCookie());
 
-  Future<bool> comment(String id, String mid, String text) async {
+  Future<bool> comment(
+    String id,
+    String mid,
+    String text, {
+    bool alsoRepost = false,
+    bool commentOriginal = false,
+  }) async {
     final ok = await _postOk(
       'https://m.weibo.cn/api/comments/create',
-      {'id': id, 'mid': mid.isEmpty ? id : mid, 'content': text},
+      {
+        'id': id,
+        'mid': mid.isEmpty ? id : mid,
+        'content': text,
+        if (alsoRepost) 'is_repost': '1',
+        if (commentOriginal) 'comment_ori': '1',
+      },
     );
     Api.cache?.clear();
     return ok;
@@ -3012,8 +3024,9 @@ class Repo extends ChangeNotifier {
     String id,
     String mid,
     String cid,
-    String text,
-  ) async {
+    String text, {
+    bool alsoRepost = false,
+  }) async {
     final root = await _postJson(
       'https://m.weibo.cn/api/comments/reply',
       {
@@ -3021,6 +3034,7 @@ class Repo extends ChangeNotifier {
         'mid': mid.isEmpty ? id : mid,
         'cid': cid,
         'content': text,
+        if (alsoRepost) 'is_repost': '1',
       },
     );
     if (root.intOf('ok', 0) != 1) {
@@ -3037,16 +3051,150 @@ class Repo extends ChangeNotifier {
     String mid,
     String text, {
     int visible = 0,
+    bool alsoComment = false,
+    bool commentOriginal = false,
   }) async {
+    final isComment = (alsoComment ? 1 : 0) + (commentOriginal ? 2 : 0);
     final form = <String, String>{
       'id': id,
       'mid': mid.isEmpty ? id : mid,
       'content': text,
       if (visible != 0) 'visible': '$visible',
+      if (isComment > 0) 'is_comment': '$isComment',
     };
     final ok = await _postOk('https://m.weibo.cn/api/statuses/repost', form);
     Api.cache?.clear();
     return ok;
+  }
+
+  /// 在微博线上拉黑 / 取消拉黑用户。
+  ///
+  /// 走桌面端 `weibo.com/ajax/profile/createBlock|destroyBlock`；若服务端返回
+  /// 风控/验证错误，如实抛出由界面提示用户。
+  Future<bool> setUserBlock(String uid, {required bool block}) async {
+    _loginCookie();
+    final cleanUid = uid.trim();
+    if (cleanUid.isEmpty) throw ApiException('用户 ID 为空');
+    await _warmDesktopXsrf(_desktopCookie());
+    final url = block
+        ? 'https://weibo.com/ajax/profile/createBlock'
+        : 'https://weibo.com/ajax/profile/destroyBlock';
+    final root = await Api.postDesktopJson(
+      url,
+      jsonEncode({'uid': cleanUid}),
+      cookie: _desktopCookie(),
+      xsrfToken: _desktopXsrf().isEmpty ? null : _desktopXsrf(),
+      referer: 'https://weibo.com/u/$cleanUid',
+    );
+    if (root.intOf('ok', 0) == 1 || root.boolean('result')) return true;
+    final verify = parseVerificationRequired(root);
+    if (verify != null) throw verify;
+    throw ApiException(root.str('msg', block ? '拉黑失败' : '取消拉黑失败'));
+  }
+
+  /// 把已关注的用户加入 / 移出指定的关注分组。
+  Future<bool> assignFollowGroup(
+    String uid,
+    String gid, {
+    required bool add,
+  }) async {
+    final cleanUid = uid.trim();
+    final cleanGid = gid.trim();
+    if (cleanUid.isEmpty || cleanGid.isEmpty) {
+      throw ApiException('用户或分组信息为空');
+    }
+    final url = add
+        ? 'https://m.weibo.cn/api/friendships/groups/members/add'
+        : 'https://m.weibo.cn/api/friendships/groups/members/destroy';
+    try {
+      final ok = await _postOk(url, {'uid': cleanUid, 'list_id': cleanGid});
+      if (ok) return true;
+    } on ApiHttpException {
+      // 回退到桌面端 setGroup 试一次。
+    } on ApiException catch (e) {
+      if (e is VerificationRequired) rethrow;
+    }
+    _loginCookie();
+    await _warmDesktopXsrf(_desktopCookie());
+    final root = await Api.postDesktopJson(
+      'https://weibo.com/ajax/profile/setGroup',
+      jsonEncode({
+        'uid': cleanUid,
+        'list_ids': add ? [cleanGid] : <String>[],
+      }),
+      cookie: _desktopCookie(),
+      xsrfToken: _desktopXsrf().isEmpty ? null : _desktopXsrf(),
+      referer: 'https://weibo.com/u/$cleanUid',
+    );
+    if (root.intOf('ok', 0) == 1) return true;
+    throw ApiException(root.str('msg', '更新分组失败，可前往微博网页版调整'));
+  }
+
+  /// 尝试通过微博网页接口修改个人资料（昵称 / 简介 / 性别）。
+  ///
+  /// 微博对改昵称/资料的风控很严（可能要求年度会员、手机验证或特定网页令牌）；
+  /// 服务端拒绝时会直接抛出真实原因，不会伪造成功。
+  Future<bool> updateProfile({
+    String? name,
+    String? description,
+    String? gender,
+  }) async {
+    _loginCookie();
+    await _warmDesktopXsrf(_desktopCookie());
+    final payload = <String, dynamic>{
+      if (name != null) 'screen_name': name.trim(),
+      if (description != null) 'description': description.trim(),
+      if (gender != null && gender.isNotEmpty) 'gender': gender,
+    };
+    if (payload.isEmpty) return true;
+    final root = await Api.postDesktopJson(
+      'https://weibo.com/ajax/profile/edit',
+      jsonEncode(payload),
+      cookie: _desktopCookie(),
+      xsrfToken: _desktopXsrf().isEmpty ? null : _desktopXsrf(),
+      referer: 'https://weibo.com/',
+    );
+    if (root.intOf('ok', 0) == 1) {
+      Api.cache?.clear();
+      _avatarCacheKey = null;
+      _notify();
+      return true;
+    }
+    final verify = parseVerificationRequired(root);
+    if (verify != null) throw verify;
+    throw ApiException(
+      root.str('msg', '微博网页接口暂不支持直接修改此项，请在网页版账号设置中完成'),
+    );
+  }
+
+  /// 尝试通过微博图床 + 网页接口更换在线头像。
+  ///
+  /// 先复用已有 [uploadImage] 上传得到 `pid`，再提交给网页资料接口；
+  /// 若微博网页端风控拦截，抛出清晰提示引导用户在内置网页里完成裁剪与保存。
+  Future<bool> uploadAvatar(
+    List<int> bytes, {
+    String mime = 'image/jpeg',
+  }) async {
+    _loginCookie();
+    final pid = await uploadImage(bytes, mime: mime);
+    if (pid.isEmpty) throw ApiException('头像上传失败');
+    await _warmDesktopXsrf(_desktopCookie());
+    final root = await Api.postDesktopJson(
+      'https://weibo.com/ajax/profile/uploadAvatar',
+      jsonEncode({'pid': pid}),
+      cookie: _desktopCookie(),
+      xsrfToken: _desktopXsrf().isEmpty ? null : _desktopXsrf(),
+      referer: 'https://weibo.com/',
+    );
+    if (root.intOf('ok', 0) == 1) {
+      Api.cache?.clear();
+      _avatarCacheKey = null;
+      _notify();
+      return true;
+    }
+    throw ApiException(
+      root.str('msg', '图片已上传，但微博网页接口拒绝直接更换头像，请在网页版账号设置中完成'),
+    );
   }
 
   Future<bool> publish(

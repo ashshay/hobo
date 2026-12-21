@@ -5,6 +5,7 @@ import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../data/block_rules.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
@@ -16,6 +17,7 @@ import '../widgets/copy_dialog.dart';
 import '../widgets/glyphs.dart';
 import '../widgets/image_actions.dart';
 import '../widgets/refresh.dart';
+import '../widgets/reply_sheet.dart';
 import '../widgets/status_card.dart';
 
 /// 微博详情：正文 + 评论（热门 / 按时间两套排序）。
@@ -25,6 +27,7 @@ class DetailPage extends StatefulWidget {
     required this.statusId,
     this.mid = '',
     this.status,
+    this.initialDraft,
   });
 
   final String statusId;
@@ -32,6 +35,9 @@ class DetailPage extends StatefulWidget {
 
   /// 列表里已经有的那一条：先铺出来再回源，平板分栏点开右栏不会是白的。
   final Status? status;
+
+  /// 从草稿箱点进来继续编辑的评论 / 回复 / 转发草稿。
+  final Draft? initialDraft;
 
   @override
   State<DetailPage> createState() => _DetailPageState();
@@ -57,6 +63,7 @@ class _DetailPageState extends State<DetailPage> {
   /// 评论区请求序号：切排序 / 下拉刷新会开新请求，旧请求晚回来时整包丢掉，
   /// 不能拿「按热度」的结果盖到「按时间」的列表上。
   int _commentsRequest = 0;
+  bool _draftOpened = false;
 
   @override
   void initState() {
@@ -72,6 +79,54 @@ class _DetailPageState extends State<DetailPage> {
 
   Future<void> _loadAll() async {
     await Future.wait([_loadStatus(), _loadComments()]);
+    _maybeOpenInitialDraft();
+  }
+
+  void _maybeOpenInitialDraft() {
+    final draft = widget.initialDraft;
+    if (draft == null || _draftOpened || !mounted) return;
+    final status = _status;
+    if (status == null) return;
+    _draftOpened = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      switch (draft.kind) {
+        case DraftKind.comment:
+          unawaited(
+            _openCommentSheet(
+              initialText: draft.text,
+              alsoToggle: draft.alsoForwardOrComment,
+            ),
+          );
+        case DraftKind.repost:
+          unawaited(
+            _openRepostSheet(
+              initialText: draft.text,
+              alsoToggle: draft.alsoForwardOrComment,
+            ),
+          );
+        case DraftKind.reply:
+          final cid = draft.targetParentId;
+          final target = Comment(
+            id: cid,
+            textHtml: draft.targetSnippet,
+            createdAt: '',
+            likes: 0,
+            liked: false,
+            user: User(id: '', name: draft.targetName, avatar: ''),
+          );
+          unawaited(
+            _openReplySheet(
+              target,
+              initialText: draft.text,
+              alsoToggle: draft.alsoForwardOrComment,
+            ),
+          );
+        case DraftKind.compose:
+        case DraftKind.chat:
+          break;
+      }
+    });
   }
 
   Future<void> _loadStatus() async {
@@ -285,65 +340,66 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  Future<void> _comment() async {
+  Future<void> _comment() => _openCommentSheet();
+
+  Future<void> _openCommentSheet({
+    String initialText = '',
+    bool? alsoToggle,
+  }) async {
     final status = _status;
     if (status == null) return;
-    final text = await showHoboInputDialog(
+    final result = await showReplySheet(
       context,
-      title: '评论',
-      hint: '说点什么…',
-      multiline: true,
-      confirmText: '发送',
+      mode: ReplySheetMode.comment,
+      status: status,
+      initialText: initialText,
+      initialAlsoToggle: alsoToggle,
     );
-    if (text == null || text.isEmpty || !mounted) return;
-    final repo = context.read<Repo>();
-    await runGuarded(context, () async {
-      await repo.comment(status.id, status.mid, text);
-      if (!mounted) return;
-      showHoboToast(context, '评论已发送');
-      _loadComments();
-    });
+    if (result == null || !mounted) return;
+    showHoboToast(context, result.alsoReposted ? '评论已发送并转发' : '评论已发送');
+    _loadComments();
   }
 
-  Future<void> _reply(Comment comment) async {
+  Future<void> _reply(Comment comment) => _openReplySheet(comment);
+
+  Future<void> _openReplySheet(
+    Comment comment, {
+    String initialText = '',
+    bool? alsoToggle,
+  }) async {
     final status = _status;
     if (status == null) return;
-    final text = await showHoboInputDialog(
+    final result = await showReplySheet(
       context,
-      title: '回复 @${comment.user?.name ?? ''}',
-      hint: '回复…',
-      multiline: true,
-      confirmText: '发送',
+      mode: ReplySheetMode.reply,
+      status: status,
+      targetComment: comment,
+      initialText: initialText,
+      initialAlsoToggle: alsoToggle,
     );
-    if (text == null || text.isEmpty || !mounted) return;
-    final repo = context.read<Repo>();
-    await runGuarded(context, () async {
-      await repo.replyComment(status.id, status.mid, comment.id, text);
-      if (!mounted) return;
-      showHoboToast(context, '回复已发送');
-      _loadComments();
-    });
+    if (result == null || !mounted) return;
+    showHoboToast(context, result.alsoReposted ? '回复已发送并转发' : '回复已发送');
+    _loadComments();
   }
 
-  Future<void> _repost() async {
+  Future<void> _repost() => _openRepostSheet();
+
+  Future<void> _openRepostSheet({
+    String initialText = '',
+    bool? alsoToggle,
+  }) async {
     final status = _status;
     if (status == null) return;
-    final text = await showHoboInputDialog(
+    final result = await showReplySheet(
       context,
-      title: '转发',
-      initial: '',
-      hint: '说点什么（可留空）',
-      multiline: true,
-      confirmText: '转发',
+      mode: ReplySheetMode.repost,
+      status: status,
+      initialText: initialText,
+      initialAlsoToggle: alsoToggle,
     );
-    if (text == null || !mounted) return;
-    final repo = context.read<Repo>();
-    await runGuarded(context, () async {
-      await repo.repost(status.id, status.mid, text);
-      if (!mounted) return;
-      showHoboToast(context, '已转发');
-      _loadStatus();
-    });
+    if (result == null || !mounted) return;
+    showHoboToast(context, result.alsoCommented ? '已转发并评论' : '已转发');
+    _loadStatus();
   }
 
   @override
@@ -353,12 +409,18 @@ class _DetailPageState extends State<DetailPage> {
       title: '微博',
       leading: const HoboBackButton(),
       actions: [
-        if (status != null)
+        if (status != null) ...[
+          IconButton(
+            onPressed: () => openLongImage(context, status),
+            tooltip: '生成长图',
+            icon: const GlyphIcon(HoboGlyphs.longImage, size: 20),
+          ),
           IconButton(
             onPressed: () => showStatusActions(context, status),
             tooltip: '更多',
             icon: const GlyphIcon(HoboGlyphs.more, size: 22),
           ),
+        ],
       ],
       body: _buildBody(status),
     );
@@ -383,6 +445,24 @@ class _DetailPageState extends State<DetailPage> {
       Settings,
       ({CommentStyle commentStyle, double commentSpacing})
     >((s) => (commentStyle: s.commentStyle, commentSpacing: s.commentSpacing));
+    BlockMatcher matcher = BlockMatcher.empty;
+    try {
+      matcher = context.watch<BlockList>().matcher;
+    } on Object {
+      matcher = BlockMatcher.empty;
+    }
+    final visibleComments = matcher.isActive
+        ? [
+            for (final c in _comments)
+              if (!matcher.shouldBlockComment(c))
+                c.copyWith(
+                  replies: [
+                    for (final r in c.replies)
+                      if (!matcher.shouldBlockComment(r)) r,
+                  ],
+                ),
+          ]
+        : _comments;
     final headerWidgets = <Widget>[
       StatusCard(
         status: status,
@@ -533,20 +613,20 @@ class _DetailPageState extends State<DetailPage> {
             ),
             sliver: SliverList(delegate: SliverChildListDelegate(headerWidgets)),
           ),
-          if (_loadingComments && _comments.isEmpty)
+          if (_loadingComments && visibleComments.isEmpty)
             const SliverToBoxAdapter(
               child: Padding(
                 padding: EdgeInsets.symmetric(vertical: 24),
                 child: Center(child: ActivityIndicator(size: 22)),
               ),
             )
-          else if (_comments.isEmpty)
+          else if (visibleComments.isEmpty)
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 28),
                 child: Center(
                   child: Text(
-                    '还没有评论',
+                    _comments.isEmpty ? '还没有评论' : '评论已被屏蔽规则隐藏',
                     style: AppTextStyle.footnote.of(context).copyWith(
                       color: context.colorScheme.onSurfaceVariant,
                     ),
@@ -558,9 +638,9 @@ class _DetailPageState extends State<DetailPage> {
             SliverPadding(
               padding: EdgeInsets.symmetric(horizontal: padding.left),
               sliver: SliverList.builder(
-                itemCount: _comments.length,
+                itemCount: visibleComments.length,
                 itemBuilder: (context, i) {
-                  final comment = _comments[i];
+                  final comment = visibleComments[i];
                   return CommentTile(
                     key: ValueKey(comment.id.isEmpty ? 'c$i' : comment.id),
                     comment: comment,

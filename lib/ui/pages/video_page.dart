@@ -262,8 +262,10 @@ class _VideoPageState extends State<VideoPage> {
   @override
   void initState() {
     super.initState();
-    // 倍速跟着设置走：上一篇调过的档，下一篇打开还是它。
-    _speed = context.read<Settings>().videoSpeed;
+    // 倍速与清晰度跟着设置走：上一篇调过的档，下一篇打开还是它。
+    final settings = context.read<Settings>();
+    _speed = settings.videoSpeed;
+    _quality = selectPreferredVideoQuality(_video, settings.videoQualityPref);
     WidgetsBinding.instance.addPostFrameCallback((_) => _init());
   }
 
@@ -358,7 +360,10 @@ class _VideoPageState extends State<VideoPage> {
       _activeUrl = null;
       _activeQualityUrl = null;
       _index = index;
-      _quality = _video.current;
+      _quality = selectPreferredVideoQuality(
+        _video,
+        context.read<Settings>().videoQualityPref,
+      );
       _error = null;
       _loading = true;
       _boostRate = null;
@@ -393,11 +398,12 @@ class _VideoPageState extends State<VideoPage> {
       final fresh = await _refreshVideoInfo();
       if (!mounted || epoch != _initEpoch) return false;
       if (fresh != null && fresh.url.isNotEmpty) {
+        final pref = context.read<Settings>().videoQualityPref;
         setState(() {
           _videos[_index] = fresh;
           _quality = switching
               ? matchQualityAfterRefresh(fresh, preferred)
-              : fresh.current;
+              : selectPreferredVideoQuality(fresh, pref);
         });
         return _init(startAt: startAt, play: play, allowRefresh: false);
       }
@@ -541,11 +547,12 @@ class _VideoPageState extends State<VideoPage> {
       final fresh = await _refreshVideoInfo();
       if (!mounted || epoch != _initEpoch) return false;
       if (fresh != null && fresh.url.isNotEmpty) {
+        final pref = context.read<Settings>().videoQualityPref;
         setState(() {
           _videos[_index] = fresh;
           _quality = switching
               ? matchQualityAfterRefresh(fresh, preferred)
-              : fresh.current;
+              : selectPreferredVideoQuality(fresh, pref);
         });
         return _init(startAt: startAt, play: play, allowRefresh: false);
       }
@@ -682,7 +689,16 @@ class _VideoPageState extends State<VideoPage> {
       _loading = true;
     });
     final ok = await _init(startAt: position, play: wasPlaying);
-    if (!ok && mounted) setState(() => _quality = previous);
+    if (!ok) {
+      if (mounted) setState(() => _quality = previous);
+      return;
+    }
+    if (mounted) {
+      // 记住用户手动选中的清晰度，下一个视频打开时自动匹配。
+      context.read<Settings>().applyVideoQualityPref(
+        videoQualityPrefKey(picked),
+      );
+    }
   }
 
   /// 播放列表：把这条微博的几段视频按序号列出来，直接跳到某一段。

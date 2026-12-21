@@ -10,9 +10,12 @@ import 'package:provider/provider.dart';
 import '../../data/html_text.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
+import '../../data/store.dart';
 import '../routes.dart';
 import '../widgets/common.dart';
+import '../widgets/emoji_panel.dart';
 import '../widgets/glyphs.dart';
+import '../widgets/mention_topic_picker.dart';
 import '../widgets/remote_image.dart';
 import '../widgets/weibo_text.dart';
 
@@ -24,6 +27,7 @@ class ChatPage extends StatefulWidget {
     this.gid = '',
     required this.name,
     this.avatar = '',
+    this.initialDraft = '',
   });
 
   final String uid;
@@ -31,39 +35,144 @@ class ChatPage extends StatefulWidget {
   final String name;
   final String avatar;
 
+  /// 从草稿箱点进来恢复的未发送草稿文本。
+  final String initialDraft;
+
   @override
   State<ChatPage> createState() => _ChatPageState();
 }
 
-class _ChatPageState extends State<ChatPage> {
+class _ChatPageState extends State<ChatPage>
+    with SingleTickerProviderStateMixin {
   final List<ChatMessage> _messages = [];
   final TextEditingController _input = TextEditingController();
+  final FocusNode _inputFocus = FocusNode();
+  final TextEditingController _searchController = TextEditingController();
+  late final AnimationController _emojiAnim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 240),
+    reverseDuration: const Duration(milliseconds: 180),
+  );
+  late final CurvedAnimation _emojiCurve = CurvedAnimation(
+    parent: _emojiAnim,
+    curve: Curves.easeOutCubic,
+    reverseCurve: Curves.easeInCubic,
+  );
+  Store? _store;
   Timer? _poll;
   bool _loading = true;
   bool _loadingMore = false;
   bool _loadMoreQueued = false;
   bool _atStart = false;
   bool _sending = false;
+  bool _showEmoji = false;
+  bool _searching = false;
+  bool _muted = false;
+  String _searchQuery = '';
   String? _error;
   String _myUid = '';
 
   bool get _isGroup => widget.gid.isNotEmpty;
+  String get _convKey => _isGroup ? widget.gid : widget.uid;
+  String get _draftKey => 'chat:$_convKey';
 
   @override
   void initState() {
     super.initState();
+    _inputFocus.addListener(_onFocusChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _init());
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _store = context.read<Store>();
+  }
+
+  @override
   void dispose() {
+    _saveDraftSync();
     _poll?.cancel();
+    _inputFocus.removeListener(_onFocusChanged);
+    _emojiCurve.dispose();
+    _emojiAnim.dispose();
+    _searchController.dispose();
+    _inputFocus.dispose();
     _input.dispose();
     super.dispose();
   }
 
+  void _onFocusChanged() {
+    if (_inputFocus.hasFocus && _showEmoji) {
+      _setEmoji(false, focusAfterClose: false);
+    }
+  }
+
+  void _saveDraftSync() {
+    final store = _store;
+    if (store == null || _convKey.isEmpty) return;
+    final text = _input.text.trim();
+    if (text.isEmpty) {
+      store.removeDraftByKey(_draftKey);
+      return;
+    }
+    store.addDraft(
+      text,
+      kind: DraftKind.chat,
+      draftKey: _draftKey,
+      targetId: widget.uid,
+      targetGid: widget.gid,
+      targetName: widget.name,
+      targetAvatar: widget.avatar,
+    );
+  }
+
+  void _setEmoji(bool show, {bool focusAfterClose = true}) {
+    if (_showEmoji == show) return;
+    final disabled = context.disableAnimations;
+    setState(() => _showEmoji = show);
+    if (show) {
+      _inputFocus.unfocus();
+      if (disabled) {
+        _emojiAnim.value = 1.0;
+      } else {
+        _emojiAnim.forward();
+      }
+    } else {
+      if (disabled) {
+        _emojiAnim.value = 0.0;
+      } else {
+        _emojiAnim.reverse();
+      }
+      if (focusAfterClose) _inputFocus.requestFocus();
+    }
+  }
+
   Future<void> _init() async {
     final repo = context.read<Repo>();
+    final store = _store;
+    if (store != null) {
+      _muted = store.isChatMuted(_convKey);
+      final cached = store.cachedChatMessages(_convKey);
+      if (cached.isNotEmpty && _messages.isEmpty) {
+        _messages.addAll(cached);
+      }
+      if (widget.initialDraft.isNotEmpty) {
+        _input.value = TextEditingValue(
+          text: widget.initialDraft,
+          selection: TextSelection.collapsed(offset: widget.initialDraft.length),
+        );
+      } else {
+        final draft = store.draftForKey(_draftKey);
+        if (draft != null && draft.text.isNotEmpty) {
+          _input.value = TextEditingValue(
+            text: draft.text,
+            selection: TextSelection.collapsed(offset: draft.text.length),
+          );
+        }
+      }
+      if (mounted) setState(() {});
+    }
     try {
       _myUid = await repo.ownUid();
     } on Object {
@@ -93,6 +202,7 @@ class _ChatPageState extends State<ChatPage> {
         _loading = false;
         _atStart = page.messages.length < 20;
       });
+      _store?.saveChatMessages(_convKey, _messages);
       _markSeen();
     } on Object catch (e) {
       if (!mounted) return;
@@ -143,6 +253,7 @@ class _ChatPageState extends State<ChatPage> {
       ];
       if (fresh.isEmpty) return;
       setState(() => _messages.insertAll(0, fresh));
+      _store?.saveChatMessages(_convKey, _messages);
       _markSeen();
     } on Object {
       // 轮询失败下一轮再试。
@@ -167,6 +278,7 @@ class _ChatPageState extends State<ChatPage> {
         _loadingMore = false;
         _atStart = page.messages.isEmpty;
       });
+      _store?.saveChatMessages(_convKey, _messages);
     } on Object {
       if (mounted) setState(() => _loadingMore = false);
     }
@@ -177,6 +289,7 @@ class _ChatPageState extends State<ChatPage> {
     if (text.isEmpty || _sending) return;
     final repo = context.read<Repo>();
     _input.clear();
+    _store?.removeDraftByKey(_draftKey);
     final local = ChatMessage(
       id: 'local-${DateTime.now().microsecondsSinceEpoch}',
       text: text,
@@ -214,49 +327,105 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
-  Future<void> _sendImage() async {
+  Future<void> _sendImages() async {
     final repo = context.read<Repo>();
     try {
-      final picked = await ImagePicker().pickImage(
-        source: ImageSource.gallery,
+      final picked = await ImagePicker().pickMultiImage(
         maxWidth: 1600,
         imageQuality: 88,
+        limit: 9,
       );
-      if (picked == null) return;
-      final bytes = await picked.readAsBytes();
-      if (!mounted) return;
-      showHoboToast(context, '正在上传图片…');
-      final fids = await repo.uploadChatImage(
-        widget.uid,
-        bytes,
-        gid: widget.gid,
-        mime: picked.mimeType ?? 'image/jpeg',
-      );
-      final sent = await repo.sendChatImage(
-        widget.uid,
-        fids,
-        gid: widget.gid,
-      );
-      if (!mounted) return;
-      if (sent != null) setState(() => _messages.insert(0, sent));
+      if (picked.isEmpty || !mounted) return;
+      for (var i = 0; i < picked.length; i++) {
+        final file = picked[i];
+        final bytes = await file.readAsBytes();
+        if (!mounted) return;
+        showHoboToast(
+          context,
+          picked.length == 1
+              ? '正在上传图片…'
+              : '正在发送图片 ${i + 1}/${picked.length}…',
+        );
+        final fids = await repo.uploadChatImage(
+          widget.uid,
+          bytes,
+          gid: widget.gid,
+          mime: file.mimeType ?? 'image/jpeg',
+        );
+        final sent = await repo.sendChatImage(
+          widget.uid,
+          fids,
+          gid: widget.gid,
+        );
+        if (!mounted) return;
+        if (sent != null) {
+          setState(() => _messages.insert(0, sent));
+          _store?.saveChatMessages(_convKey, _messages);
+        }
+      }
     } on Object catch (e) {
       if (!mounted) return;
       showHoboToast(context, e.toString(), level: BannerLevel.error);
     }
   }
 
+  void _toggleMute() {
+    final next = !_muted;
+    setState(() => _muted = next);
+    _store?.setChatMuted(_convKey, next);
+    showHoboToast(context, next ? '已开启该会话免打扰' : '已关闭免打扰');
+  }
+
   @override
   Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
     return HoboPage(
-      title: widget.name,
+      title: _searching ? '' : widget.name,
+      titleWidget: _searching
+          ? SearchField(
+              controller: _searchController,
+              autofocus: true,
+              hintText: '搜索聊天记录',
+              onChanged: (v) => setState(() => _searchQuery = v),
+              onSubmitted: () =>
+                  setState(() => _searchQuery = _searchController.text),
+            )
+          : null,
       leading: const HoboBackButton(),
-      actions: [
-        IconButton(
-          onPressed: _loadInitial,
-          tooltip: '刷新',
-          icon: const GlyphIcon(HoboGlyphs.refresh, size: 20),
-        ),
-      ],
+      actions: _searching
+          ? [
+              TextButton(
+                onPressed: () {
+                  _searchController.clear();
+                  setState(() {
+                    _searching = false;
+                    _searchQuery = '';
+                  });
+                },
+                child: const Text('取消'),
+              ),
+            ]
+          : [
+              IconButton(
+                onPressed: () => setState(() => _searching = true),
+                tooltip: '搜索聊天记录',
+                icon: const GlyphIcon(Glyphs.search, size: 19),
+              ),
+              IconButton(
+                onPressed: _toggleMute,
+                tooltip: _muted ? '关闭免打扰' : '会话免打扰',
+                icon: GlyphIcon(
+                  HoboGlyphs.bellOff,
+                  size: 19,
+                  color: _muted ? scheme.primary : scheme.onSurfaceVariant,
+                ),
+              ),
+              IconButton(
+                onPressed: _loadInitial,
+                tooltip: '刷新',
+                icon: const GlyphIcon(HoboGlyphs.refresh, size: 19),
+              ),
+            ],
       body: Column(
         children: [
           Expanded(child: _buildMessages()),
@@ -276,19 +445,35 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Widget _buildMessages() {
-    if (_loading) return const HoboLoading(label: '正在加载聊天记录…');
-    if (_messages.isEmpty) {
+    final query = _searchQuery.trim().toLowerCase();
+    final visible = query.isEmpty
+        ? _messages
+        : [
+            for (final m in _messages)
+              if (chatPlainText(m.text).toLowerCase().contains(query)) m,
+          ];
+    if (_loading && _messages.isEmpty) {
+      return const HoboLoading(label: '正在加载聊天记录…');
+    }
+    if (visible.isEmpty) {
       return HoboEmpty(
-        title: _error ?? '还没有消息',
-        message: _error == null ? '打个招呼吧' : '稍后再试',
-        action: TextButton(onPressed: _loadInitial, child: const Text('重试')),
+        title: query.isNotEmpty
+            ? '没有找到匹配的消息'
+            : (_error ?? '还没有消息'),
+        message: query.isNotEmpty
+            ? '已搜索本地缓存与已加载的 ${_messages.length} 条记录'
+            : (_error == null ? '打个招呼吧' : '稍后再试'),
+        action: query.isNotEmpty
+            ? null
+            : TextButton(onPressed: _loadInitial, child: const Text('重试')),
       );
     }
     final ownAvatar = context.read<Repo>().ownAvatar();
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         // 反过来铺的列表：滚到「最大 extent 之外」就是翻到了更早的消息。
-        if (notification.metrics.axis == Axis.vertical &&
+        if (query.isEmpty &&
+            notification.metrics.axis == Axis.vertical &&
             notification.metrics.pixels >
                 notification.metrics.maxScrollExtent - 200) {
           _scheduleLoadMore();
@@ -303,10 +488,10 @@ class _ChatPageState extends State<ChatPage> {
           16,
           12,
         ),
-        itemCount: _messages.length + 1,
+        itemCount: visible.length + 1,
         itemBuilder: (context, index) {
-          if (index >= _messages.length) {
-            return _loadingMore
+          if (index >= visible.length) {
+            return _loadingMore && query.isEmpty
                 ? const Padding(
                     padding: EdgeInsets.symmetric(vertical: 12),
                     child: Center(child: ActivityIndicator(size: 16)),
@@ -315,7 +500,7 @@ class _ChatPageState extends State<ChatPage> {
                 ? const SizedBox(height: 8)
                 : const SizedBox.shrink();
           }
-          final message = _messages[index];
+          final message = visible[index];
           final mine = message.senderId == _myUid;
           // 群聊里每条消息的发送者不同，头像跟着这条消息走；拿不到就退回会话对象。
           final peerUid = !mine && message.senderId.isNotEmpty
@@ -358,45 +543,81 @@ class _ChatPageState extends State<ChatPage> {
 
   Widget _buildComposer() {
     final bottom = MediaQuery.paddingOf(context).bottom;
-    return Container(
-      padding: EdgeInsets.fromLTRB(12, 8, 12, 8 + bottom),
-      color: context.colorScheme.surface,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          IconButton(
-            onPressed: _sendImage,
-            tooltip: '发送图片',
-            icon: const GlyphIcon(HoboGlyphs.image, size: 22),
+    final scheme = context.colorScheme;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: EdgeInsets.fromLTRB(
+            8,
+            8,
+            8,
+            _showEmoji ? 6 : 8 + bottom,
           ),
-          Expanded(
-            child: Container(
-              constraints: const BoxConstraints(maxHeight: 120, minHeight: 40),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              decoration: ShapeDecoration(
-                color: context.colorScheme.surfaceContainerHigh,
-                shape: AppShape.all(context.corner(AppCorner.lg)),
+          color: scheme.surface,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              IconButton(
+                onPressed: _sendImages,
+                tooltip: '发送图片（可多选）',
+                icon: const GlyphIcon(HoboGlyphs.image, size: 22),
               ),
-              child: TextField(
-                controller: _input,
-                minLines: 1,
-                maxLines: 5,
-                textInputAction: TextInputAction.send,
-                onSubmitted: (_) => _sendText(),
-                decoration: const InputDecoration.collapsed(
-                  hintText: '发消息…',
+              IconButton(
+                onPressed: () => _setEmoji(!_showEmoji),
+                tooltip: '表情',
+                icon: GlyphIcon(
+                  HoboGlyphs.emoji,
+                  size: 22,
+                  color: _showEmoji ? scheme.primary : scheme.onSurfaceVariant,
                 ),
               ),
-            ),
+              Expanded(
+                child: Container(
+                  constraints: const BoxConstraints(
+                    maxHeight: 120,
+                    minHeight: 40,
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
+                  decoration: ShapeDecoration(
+                    color: scheme.surfaceContainerHigh,
+                    shape: AppShape.all(context.corner(AppCorner.lg)),
+                  ),
+                  child: TextField(
+                    controller: _input,
+                    focusNode: _inputFocus,
+                    minLines: 1,
+                    maxLines: 5,
+                    textInputAction: TextInputAction.send,
+                    onSubmitted: (_) => _sendText(),
+                    decoration: const InputDecoration.collapsed(
+                      hintText: '发消息…',
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              IconButton(
+                onPressed: _sendText,
+                tooltip: '发送',
+                icon: const GlyphIcon(HoboGlyphs.send, size: 22),
+              ),
+            ],
           ),
-          const SizedBox(width: 6),
-          IconButton(
-            onPressed: _sendText,
-            tooltip: '发送',
-            icon: const GlyphIcon(HoboGlyphs.send, size: 22),
+        ),
+        SizeTransition(
+          sizeFactor: _emojiCurve,
+          alignment: Alignment.topCenter,
+          child: WeiboEmojiPanel(
+            height: 228,
+            bottomPadding: bottom,
+            onSelect: (phrase) => insertTextAtCursor(_input, phrase),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }

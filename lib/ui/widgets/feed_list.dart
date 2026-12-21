@@ -3,12 +3,14 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../data/block_rules.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
 import 'common.dart';
 import 'image_actions.dart';
 import 'refresh.dart';
+import 'reply_sheet.dart';
 import 'status_card.dart';
 
 /// 一条可以一直往下翻的微博流。分页游标就是接口回的那个 `since_id` / `max_id`；
@@ -206,27 +208,20 @@ Future<void> toggleStatusLike(
   }
 }
 
-/// 转发：弹输入框，成功后把卡片上的转发数 +1。
+/// 转发：打开半屏转发面板，成功后把卡片上的转发数 +1。
 Future<void> repostStatus(
   BuildContext context,
   FeedController controller,
   Status status,
 ) async {
-  final text = await showHoboInputDialog(
+  final result = await showReplySheet(
     context,
-    title: '转发',
-    hint: '说点什么（可留空）',
-    multiline: true,
-    confirmText: '转发',
+    mode: ReplySheetMode.repost,
+    status: status,
   );
-  if (text == null || !context.mounted) return;
-  final repo = context.read<Repo>();
-  await runGuarded(context, () async {
-    await repo.repost(status.id, status.mid, text);
-    if (!context.mounted) return;
-    controller.replace(status.copyWith(reposts: status.reposts + 1));
-    showHoboToast(context, '已转发');
-  });
+  if (result == null || !context.mounted) return;
+  controller.replace(status.copyWith(reposts: status.reposts + 1));
+  showHoboToast(context, result.alsoCommented ? '已转发并评论' : '已转发');
 }
 
 /// 微博列表：滚动到底自动翻页，空态与错误态统一。
@@ -254,6 +249,7 @@ class StatusList extends StatefulWidget {
     this.onRefresh,
     this.refreshInset,
     this.lastReadBeforeId,
+    this.applyBlockFilter = true,
   });
 
   final FeedController controller;
@@ -295,6 +291,9 @@ class StatusList extends StatefulWidget {
   /// 在指定微博前面插一行「上次刷到这里」。值为那条微博的 id；
   /// 刷新到最新后由列表页清空。
   final String? lastReadBeforeId;
+
+  /// 是否应用屏蔽与白名单过滤（自己的主页等场景可关闭）。
+  final bool applyBlockFilter;
 
   @override
   State<StatusList> createState() => _StatusListState();
@@ -384,6 +383,20 @@ class _StatusListState extends State<StatusList> {
   Widget build(BuildContext context) {
     final controller = widget.controller;
     final hasHeader = widget.headerSliver != null;
+    BlockMatcher matcher = BlockMatcher.empty;
+    if (widget.applyBlockFilter) {
+      try {
+        matcher = context.watch<BlockList>().matcher;
+      } on Object {
+        matcher = BlockMatcher.empty;
+      }
+    }
+    final visibleItems = matcher.isActive
+        ? [
+            for (final status in controller.items)
+              if (!matcher.shouldBlockStatus(status)) status,
+          ]
+        : controller.items;
     if (controller.loading && controller.items.isEmpty && !hasHeader) {
       return const HoboLoading(label: '正在加载…');
     }
@@ -407,13 +420,13 @@ class _StatusListState extends State<StatusList> {
               ? pageTopInset(context)
               : padding.top),
       child: hasHeader
-          ? _buildWithHeader(controller, padding, selection)
-          : controller.items.isEmpty
+          ? _buildWithHeader(controller, visibleItems, padding, selection, matcher)
+          : visibleItems.isEmpty
           ? _EmptyScrollable(
               padding: padding,
               child: _empty(controller),
             )
-          : _buildList(controller, padding, selection),
+          : _buildList(controller, visibleItems, padding, selection, matcher),
     );
   }
 
@@ -430,8 +443,10 @@ class _StatusListState extends State<StatusList> {
   /// 折叠头是 pinned sliver，头部之外的内容全走 sliver，空态也要能下拉。
   Widget _buildWithHeader(
     FeedController controller,
+    List<Status> visibleItems,
     EdgeInsets padding,
     Object? selection,
+    BlockMatcher matcher,
   ) {
     final header = widget.headerSliver!;
     final sliver = controller.loading && controller.items.isEmpty
@@ -439,7 +454,7 @@ class _StatusListState extends State<StatusList> {
             hasScrollBody: false,
             child: HoboLoading(label: '正在加载…'),
           )
-        : controller.items.isEmpty
+        : visibleItems.isEmpty
         ? SliverFillRemaining(
             hasScrollBody: false,
             child: Padding(padding: padding, child: _empty(controller)),
@@ -447,9 +462,9 @@ class _StatusListState extends State<StatusList> {
         : SliverPadding(
             padding: padding,
             sliver: SliverList.builder(
-              itemCount: widget.leading.length + controller.items.length + 1,
+              itemCount: widget.leading.length + visibleItems.length + 1,
               itemBuilder: (context, index) =>
-                  _itemAt(controller, index, selection),
+                  _itemAt(controller, visibleItems, index, selection, matcher),
             ),
           );
     return NotificationListener<ScrollNotification>(
@@ -466,20 +481,28 @@ class _StatusListState extends State<StatusList> {
   }
 
   /// 下标 → 列表项：先是 [StatusList.leading]，再是微博，最后是底部状态。
-  Widget _itemAt(FeedController controller, int index, Object? selection) {
+  Widget _itemAt(
+    FeedController controller,
+    List<Status> visibleItems,
+    int index,
+    Object? selection,
+    BlockMatcher matcher,
+  ) {
     final leadingCount = widget.leading.length;
     if (index < leadingCount) return widget.leading[index];
     final itemIndex = index - leadingCount;
-    if (itemIndex >= controller.items.length) {
+    if (itemIndex >= visibleItems.length) {
       return HoboListFooter(
         loading: controller.loadingMore,
         atEnd: controller.atEnd,
       );
     }
-    final status = controller.items[itemIndex];
+    final status = visibleItems[itemIndex];
     final showLastRead =
         widget.lastReadBeforeId != null &&
         widget.lastReadBeforeId == status.id;
+    final quotedBlocked =
+        status.retweeted != null && matcher.shouldBlockQuoted(status.retweeted!);
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       // 按 id 复用 State：刷新后按位置复用会把按压态、图片、动画串到别的微博上。
@@ -491,8 +514,9 @@ class _StatusListState extends State<StatusList> {
           StatusCard(
             status: status,
             selected: selection != null && selection == status.id,
+            quotedBlocked: quotedBlocked,
             onOpen: () => widget.onOpenStatus?.call(status),
-            onOpenQuoted: widget.onOpenStatus,
+            onOpenQuoted: quotedBlocked ? null : widget.onOpenStatus,
             onUser: widget.onOpenUser,
             onImage: widget.onOpenImage,
             onLongPressImage: _longPressImage,
@@ -516,8 +540,10 @@ class _StatusListState extends State<StatusList> {
 
   Widget _buildList(
     FeedController controller,
+    List<Status> visibleItems,
     EdgeInsets padding,
     Object? selection,
+    BlockMatcher matcher,
   ) {
     return NotificationListener<ScrollNotification>(
       onNotification: _onScroll,
@@ -529,8 +555,9 @@ class _StatusListState extends State<StatusList> {
         physics: const AlwaysScrollableScrollPhysics(
           parent: ClampingScrollPhysics(),
         ),
-        itemCount: widget.leading.length + controller.items.length + 1,
-        itemBuilder: (context, index) => _itemAt(controller, index, selection),
+        itemCount: widget.leading.length + visibleItems.length + 1,
+        itemBuilder: (context, index) =>
+            _itemAt(controller, visibleItems, index, selection, matcher),
       ),
     );
   }

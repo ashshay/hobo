@@ -151,6 +151,21 @@ ThemeData hoboTheme({
   );
 }
 
+/// 楼中楼背景的 Monet 取色：在当前表面层级的底色上叠一层由主题种子色生成的
+/// 灰调容器（[ColorScheme.secondaryContainer]）。
+///
+/// 与 TiebaFrosted v1.5.1（build 2037）保持同一套算法：
+/// 主色容器彩度过高，大块铺底会抢眼；这里改用同一种子色里彩度更低的
+/// `secondaryContainer` 并压低叠加比例（浅色 0.42、深色 0.36），只留一点主题色调。
+Color monetSubPostSurface(ColorScheme scheme, SurfaceLevel level) {
+  final base = level.colorOf(scheme);
+  final dark = scheme.brightness == Brightness.dark;
+  return Color.alphaBlend(
+    scheme.secondaryContainer.withValues(alpha: dark ? 0.36 : 0.42),
+    base,
+  );
+}
+
 /// 背景图模式下的半透明表面：页 < 卡片 < 浮层依次更实，文字对比度不靠纯色硬撑。
 ColorScheme _withBackdropSurfaces(ColorScheme scheme) {
   Color a(Color color, double alpha) =>

@@ -7,6 +7,7 @@ import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../data/block_rules.dart';
 import '../../data/custom_images.dart';
 import '../../data/follow_tags.dart';
 import '../../data/models.dart';
@@ -683,6 +684,15 @@ class _ProfilePageState extends State<ProfilePage>
             following: _following,
             onOpenRelations: _openRelations,
             onFollow: _toggleFollow,
+            onMessage: _isSelf || user.id.isEmpty
+                ? null
+                : () => openChat(
+                    context,
+                    uid: user.id,
+                    gid: '',
+                    name: user.name,
+                    avatar: user.avatar,
+                  ),
           ),
           if (user.description.isNotEmpty) ...[
             const SizedBox(height: 10),
@@ -962,6 +972,17 @@ class _ProfilePageState extends State<ProfilePage>
     final self = _isSelf;
     if (!self && user.id.isNotEmpty) {
       actions.add(('关注', () => _toggleFollow()));
+      actions.add((
+        '发私信',
+        () => openChat(
+          context,
+          uid: user.id,
+          gid: '',
+          name: user.name,
+          avatar: user.avatar,
+        ),
+      ));
+      actions.add(('设置关注分组', () => _pickFollowGroup(user)));
       actions.add(('设置备注', () => _editRemark(user)));
       for (final tag in FollowTag.values) {
         actions.add((
@@ -977,8 +998,26 @@ class _ProfilePageState extends State<ProfilePage>
           },
         ));
       }
+      final blockList = context.read<BlockList>();
+      final localBlocked = blockList.isUserBlocked(user.id);
+      actions.add((
+        localBlocked ? '取消本地屏蔽' : '屏蔽该用户（本地）',
+        () {
+          final nowBlocked = blockList.toggleBlockUser(user);
+          showHoboToast(context, nowBlocked ? '已屏蔽 @${user.name}' : '已取消屏蔽');
+        },
+      ));
+      actions.add(('在微博拉黑', () => _setOnlineBlock(user, block: true)));
+      actions.add(('取消微博拉黑', () => _setOnlineBlock(user, block: false)));
     }
     if (self && user.id.isNotEmpty) {
+      actions.add((
+        '编辑资料',
+        () async {
+          final updated = await openEditProfile(context, user);
+          if (updated == true && mounted) unawaited(_refresh());
+        },
+      ));
       final hasCustomCover = storedImageExists(
         settings.profileCoverFor(user.id),
       );
@@ -999,6 +1038,66 @@ class _ProfilePageState extends State<ProfilePage>
     }
     actions.addAll([('复制主页链接', _copyLink), ('刷新主页', _refresh)]);
     await showHoboActionSheet(context, title: user.name, actions: actions);
+  }
+
+  Future<void> _pickFollowGroup(User user) async {
+    final repo = context.read<Repo>();
+    if (!repo.hasSession()) {
+      showHoboToast(context, '请先登录后管理关注分组', level: BannerLevel.warning);
+      return;
+    }
+    List<FollowGroup> groups;
+    try {
+      groups = await repo.followGroups(force: true);
+    } on Object catch (e) {
+      if (mounted) showHoboToast(context, e.toString(), level: BannerLevel.error);
+      return;
+    }
+    if (!mounted) return;
+    if (groups.isEmpty) {
+      showHoboToast(context, '暂无可用的关注分组');
+      return;
+    }
+    final picked = await showHoboChoices<FollowGroup>(
+      context,
+      title: '加入关注分组',
+      choices: [
+        for (final g in groups) HoboChoice(value: g, label: g.title),
+      ],
+    );
+    if (picked == null || !mounted) return;
+    try {
+      await repo.assignFollowGroup(user.id, picked.gid, add: true);
+      if (mounted) showHoboToast(context, '已加入「${picked.title}」');
+    } on Object catch (e) {
+      if (mounted) showHoboToast(context, e.toString(), level: BannerLevel.warning);
+    }
+  }
+
+  Future<void> _setOnlineBlock(User user, {required bool block}) async {
+    final repo = context.read<Repo>();
+    if (!repo.hasSession()) {
+      showHoboToast(context, '请先登录后操作', level: BannerLevel.warning);
+      return;
+    }
+    if (block) {
+      final ok = await showHoboConfirm(
+        context,
+        title: '在微博拉黑 @${user.name}？',
+        message: '对方将无法关注或私信你，也可在微博黑名单中取消。',
+        confirmText: '拉黑',
+        destructive: true,
+      );
+      if (ok != true || !mounted) return;
+    }
+    try {
+      await repo.setUserBlock(user.id, block: block);
+      if (mounted) {
+        showHoboToast(context, block ? '已在微博拉黑 @${user.name}' : '已取消拉黑');
+      }
+    } on Object catch (e) {
+      if (mounted) showHoboToast(context, e.toString(), level: BannerLevel.warning);
+    }
   }
 
   /// 本地备注：留空输入框即清除；只存本机，不写回微博。
@@ -1035,6 +1134,7 @@ class _StatsRow extends StatelessWidget {
     required this.following,
     required this.onOpenRelations,
     required this.onFollow,
+    this.onMessage,
   });
 
   final User user;
@@ -1042,9 +1142,11 @@ class _StatsRow extends StatelessWidget {
   final bool following;
   final ValueChanged<RelationKind> onOpenRelations;
   final VoidCallback onFollow;
+  final VoidCallback? onMessage;
 
   @override
   Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
     return Row(
       children: [
         _Stat(
@@ -1061,7 +1163,23 @@ class _StatsRow extends StatelessWidget {
         const SizedBox(width: 22),
         _Stat(value: formatCount(user.statuses), label: '微博'),
         const Spacer(),
-        if (!isSelf) _FollowButton(following: following, onPressed: onFollow),
+        if (!isSelf) ...[
+          if (onMessage != null) ...[
+            PressSurface(
+              fill: scheme.surfaceContainerHigh,
+              shape: AppShape.full,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              onPressed: onMessage,
+              child: GlyphIcon(
+                HoboGlyphs.messages,
+                size: 16,
+                color: scheme.onSurface,
+              ),
+            ),
+            const SizedBox(width: 8),
+          ],
+          _FollowButton(following: following, onPressed: onFollow),
+        ],
       ],
     );
   }

@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../data/block_rules.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
@@ -9,6 +10,7 @@ import '../routes.dart';
 import '../widgets/comment_tile.dart';
 import '../widgets/common.dart';
 import '../widgets/image_actions.dart';
+import '../widgets/reply_sheet.dart';
 
 /// 楼中楼：一层评论下的全部回复。
 class RepliesPage extends StatefulWidget {
@@ -100,29 +102,31 @@ class _RepliesPageState extends State<RepliesPage> {
   }
 
   Future<void> _replyTo(Comment target) async {
-    final text = await showHoboInputDialog(
-      context,
-      title: '回复 @${target.user?.name ?? ''}',
-      hint: '回复…',
-      multiline: true,
-      confirmText: '发送',
+    final pseudoStatus = Status(
+      id: widget.statusId,
+      mid: widget.mid,
+      textHtml: widget.comment.textHtml,
+      createdAt: '',
+      source: '',
+      user: widget.comment.user,
     );
-    if (text == null || text.isEmpty || !mounted) return;
-    final repo = context.read<Repo>();
-    await runGuarded(context, () async {
-      final created = await repo.replyComment(
-        widget.statusId,
-        widget.mid,
-        widget.comment.id,
-        text,
-      );
-      if (!mounted) return;
+    final result = await showReplySheet(
+      context,
+      mode: ReplySheetMode.reply,
+      status: pseudoStatus,
+      targetComment: target.id == widget.comment.id ? target : widget.comment,
+    );
+    if (result == null || !mounted) return;
+    final created = result.comment;
+    if (created != null) {
       setState(() {
         _replies.insert(0, created);
         _total = _replies.length;
       });
-      showHoboToast(context, '回复已发送');
-    });
+    } else {
+      _load();
+    }
+    showHoboToast(context, result.alsoReposted ? '回复已发送并转发' : '回复已发送');
   }
 
   @override
@@ -132,6 +136,18 @@ class _RepliesPageState extends State<RepliesPage> {
       Settings,
       ({CommentStyle commentStyle, double commentSpacing})
     >((s) => (commentStyle: s.commentStyle, commentSpacing: s.commentSpacing));
+    BlockMatcher matcher = BlockMatcher.empty;
+    try {
+      matcher = context.watch<BlockList>().matcher;
+    } on Object {
+      matcher = BlockMatcher.empty;
+    }
+    final visibleReplies = matcher.isActive
+        ? [
+            for (final r in _replies)
+              if (!matcher.shouldBlockComment(r)) r,
+          ]
+        : _replies;
     return HoboPage(
       title: '共 $total 条回复',
       leading: const HoboBackButton(),
@@ -189,13 +205,13 @@ class _RepliesPageState extends State<RepliesPage> {
                 child: Center(child: ActivityIndicator(size: 22)),
               ),
             )
-          else if (_replies.isEmpty)
+          else if (visibleReplies.isEmpty)
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 24),
                 child: Center(
                   child: Text(
-                    _error ?? '还没有回复',
+                    _error ?? (_replies.isEmpty ? '还没有回复' : '回复已被屏蔽规则隐藏'),
                     style: AppTextStyle.footnote.of(context).copyWith(
                       color: context.colorScheme.onSurfaceVariant,
                     ),
@@ -207,9 +223,9 @@ class _RepliesPageState extends State<RepliesPage> {
             SliverPadding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               sliver: SliverList.builder(
-                itemCount: _replies.length,
+                itemCount: visibleReplies.length,
                 itemBuilder: (context, index) {
-                  final reply = _replies[index];
+                  final reply = visibleReplies[index];
                   return CommentTile(
                     key: ValueKey(reply.id.isEmpty ? 'r$index' : reply.id),
                     comment: reply,

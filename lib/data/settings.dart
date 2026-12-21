@@ -416,6 +416,10 @@ class Settings extends ChangeNotifier {
   bool _reverseBrowse = false;
   ImageBrowseQuality _imageBrowseQuality = ImageBrowseQuality.standard;
   VideoSpeed _videoSpeed = VideoSpeed.normal;
+  String _videoQualityPref = '';
+  bool _enableBlock = true;
+  bool _blockVideoStatus = false;
+  List<String> _recentEmoticons = const [];
   AppIconShape _iconShape = AppIconShape.rounded;
   Set<HotBoard> _hotBoards = HotBoard.values.toSet();
   int _updateCheckedAt = 0;
@@ -634,6 +638,16 @@ class Settings extends ChangeNotifier {
       _readStringOrNull('image_browse_quality'),
     );
     _videoSpeed = VideoSpeed.fromRate(_readDoubleOrNull('video_speed'));
+    _videoQualityPref = _readString('video_quality_pref', '');
+    _enableBlock = _readBool('enable_block', true);
+    _blockVideoStatus = _readBool('block_video_status', false);
+    final rawRecentEmotions = _readStringList('recent_emoticons');
+    if (rawRecentEmotions != null) {
+      _recentEmoticons = [
+        for (final item in rawRecentEmotions)
+          if (item.trim().isNotEmpty) item.trim(),
+      ].take(24).toList();
+    }
     _iconShape = AppIconShape.fromKey(_readStringOrNull('icon_shape'));
     _hotBoards = parseHotBoards(_readStringOrNull('hot_boards'));
     _updateCheckedAt = _readInt('update_checked_at', 0);
@@ -765,6 +779,11 @@ class Settings extends ChangeNotifier {
   bool get reverseBrowse => _reverseBrowse;
   ImageBrowseQuality get imageBrowseQuality => _imageBrowseQuality;
   VideoSpeed get videoSpeed => _videoSpeed;
+  /// 记忆的上一次视频清晰度偏好（例如 `1080`、`720`、`480` 或标签名）；空串为自动。
+  String get videoQualityPref => _videoQualityPref;
+  bool get enableBlock => _enableBlock;
+  bool get blockVideoStatus => _blockVideoStatus;
+  List<String> get recentEmoticons => List.unmodifiable(_recentEmoticons);
   AppIconShape get iconShape => _iconShape;
   Set<HotBoard> get hotBoards => _hotBoards;
   int get updateCheckedAt => _updateCheckedAt;
@@ -1256,6 +1275,44 @@ class Settings extends ChangeNotifier {
     _prefs
       ..setString('update_etag', etag)
       ..setString('update_cache', body);
+  }
+
+  void applyVideoQualityPref(String value) {
+    final clean = value.trim();
+    if (_videoQualityPref == clean) return;
+    _videoQualityPref = clean;
+    if (clean.isEmpty) {
+      _prefs.remove('video_quality_pref');
+    } else {
+      _prefs.setString('video_quality_pref', clean);
+    }
+    notifyListeners();
+  }
+
+  void applyEnableBlock(bool value) {
+    if (_enableBlock == value) return;
+    _enableBlock = value;
+    _prefs.setBool('enable_block', value);
+    notifyListeners();
+  }
+
+  void applyBlockVideoStatus(bool value) {
+    if (_blockVideoStatus == value) return;
+    _blockVideoStatus = value;
+    _prefs.setBool('block_video_status', value);
+    notifyListeners();
+  }
+
+  void recordRecentEmoticon(String phrase) {
+    final clean = phrase.trim();
+    if (clean.isEmpty) return;
+    final next = [
+      clean,
+      ..._recentEmoticons.where((item) => item != clean),
+    ].take(24).toList();
+    _recentEmoticons = next;
+    _prefs.setStringList('recent_emoticons', next);
+    notifyListeners();
   }
 
   void applyDarkMode(int value) {

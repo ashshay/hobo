@@ -267,6 +267,15 @@ class _SettingsPageState extends State<SettingsPage> {
                 onPressed: () => _pickHotBoards(settings),
               ),
               HoboRow(
+                title: '屏蔽与白名单',
+                subtitle: settings.enableBlock
+                    ? '关键词 / 正则 / 用户 / 话题过滤（白名单优先）'
+                    : '已关闭',
+                leading: const GlyphIcon(HoboGlyphs.shield, size: 20),
+                showChevron: true,
+                onPressed: () => openBlockSettings(context),
+              ),
+              HoboRow(
                 title: '看图默认画质',
                 subtitle: settings.imageBrowseQuality.label,
                 leading: const GlyphIcon(HoboGlyphs.image, size: 20),
@@ -281,6 +290,13 @@ class _SettingsPageState extends State<SettingsPage> {
                 leading: const GlyphIcon(HoboGlyphs.play, size: 20),
                 showChevron: true,
                 onPressed: () => _pickVideoSpeed(settings),
+              ),
+              HoboRow(
+                title: '视频默认清晰度',
+                subtitle: videoQualityPrefLabel(settings.videoQualityPref),
+                leading: const GlyphIcon(HoboGlyphs.hd, size: 20),
+                showChevron: true,
+                onPressed: () => _pickVideoQualityPref(settings),
               ),
             ],
           ),
@@ -950,6 +966,29 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
       ],
     );
+  }
+
+  Future<void> _pickVideoQualityPref(Settings settings) async {
+    const options = <(String, String)>[
+      ('', '自动（默认最高）'),
+      ('1080', '1080P 超清'),
+      ('720', '720P 高清'),
+      ('480', '480P 标清'),
+      ('360', '360P 流畅'),
+    ];
+    final picked = await showHoboChoices<String>(
+      context,
+      title: '视频默认清晰度',
+      choices: [
+        for (final (value, label) in options)
+          HoboChoice(
+            value: value,
+            label: label,
+            selected: settings.videoQualityPref == value,
+          ),
+      ],
+    );
+    if (picked != null) settings.applyVideoQualityPref(picked);
   }
 
   /// 选屏幕形态：跟随屏幕 / 总是平板 / 总是手机。

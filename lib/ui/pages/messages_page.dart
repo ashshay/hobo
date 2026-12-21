@@ -503,7 +503,8 @@ class _DmTabState extends State<_DmTab> {
           final user = item.user;
           final key = user?.id ?? item.gid;
           final seen = store.chatSeen(key);
-          final unread = item.unread > 0 && seen != item.id;
+          final muted = store.isChatMuted(key);
+          final unread = !muted && item.unread > 0 && seen != item.id;
           return HoboCard(
             key: ValueKey(item.id),
             padding: const EdgeInsets.all(12),
@@ -572,6 +573,14 @@ class _DmTabState extends State<_DmTab> {
                               color: context.colorScheme.onSurfaceVariant,
                             ),
                           ),
+                          if (muted) ...[
+                            const SizedBox(width: 4),
+                            GlyphIcon(
+                              HoboGlyphs.bellOff,
+                              size: 13,
+                              color: context.colorScheme.onSurfaceVariant,
+                            ),
+                          ],
                         ],
                       ),
                       const SizedBox(height: 3),

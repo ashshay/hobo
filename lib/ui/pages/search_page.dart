@@ -5,6 +5,7 @@ import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../data/block_rules.dart';
 import '../../data/follow_tags.dart';
 import '../../data/followed_search.dart';
 import '../../data/font_scale.dart';
@@ -636,12 +637,24 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
           ),
         );
       } else {
+        BlockMatcher matcher = BlockMatcher.empty;
+        try {
+          matcher = context.watch<BlockList>().matcher;
+        } on Object {
+          matcher = BlockMatcher.empty;
+        }
+        final visibleHot = matcher.isActive
+            ? [
+                for (final item in _hot)
+                  if (!matcher.shouldBlockHotItem(item)) item,
+              ]
+            : _hot;
         children.add(
           HoboCard(
             padding: EdgeInsets.zero,
             child: Column(
               children: [
-                for (final item in _hot.take(30))
+                for (final item in visibleHot.take(30))
                   HoboRow(
                     title: '${item.rank}. ${item.title}',
                     subtitle: item.label.isEmpty ? null : item.label,

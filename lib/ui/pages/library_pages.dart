@@ -14,6 +14,7 @@ import '../../data/store.dart';
 import '../../data/update.dart';
 import '../routes.dart';
 import '../widgets/app_icon.dart';
+import '../widgets/capsule.dart';
 import '../widgets/common.dart';
 import '../widgets/glyphs.dart';
 import '../widgets/image_actions.dart';
@@ -31,13 +32,57 @@ class FavoritesPage extends StatefulWidget {
   State<FavoritesPage> createState() => _FavoritesPageState();
 }
 
+enum _LibraryMediaFilter {
+  all('全部'),
+  pics('图文'),
+  video('视频'),
+  original('原创');
+
+  const _LibraryMediaFilter(this.label);
+
+  final String label;
+}
+
 class _FavoritesPageState extends State<FavoritesPage> {
+  final TextEditingController _search = TextEditingController();
+  bool _searching = false;
+  String _query = '';
+  _LibraryMediaFilter _filter = _LibraryMediaFilter.all;
+
   /// 光标还在就说明后面还有一页，列表末尾给「加载更多」。
   List<Status> _items = const [];
   bool _online = false;
   bool _loading = false;
   String? _cursor;
   String? _error;
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  List<Status> get _visibleItems {
+    final q = _query.trim().toLowerCase();
+    return [
+      for (final s in _items)
+        if (_matchesFilter(s) &&
+            (q.isEmpty ||
+                s.plainText.toLowerCase().contains(q) ||
+                (s.user?.name.toLowerCase().contains(q) ?? false) ||
+                (s.retweeted?.plainText.toLowerCase().contains(q) ?? false)))
+          s,
+    ];
+  }
+
+  bool _matchesFilter(Status s) => switch (_filter) {
+    _LibraryMediaFilter.all => true,
+    _LibraryMediaFilter.pics =>
+      s.pics.isNotEmpty || s.retweeted?.pics.isNotEmpty == true,
+    _LibraryMediaFilter.video =>
+      s.videos.isNotEmpty || s.retweeted?.videos.isNotEmpty == true,
+    _LibraryMediaFilter.original => s.retweeted == null,
+  };
 
   /// 翻页停下来的原因：true = 服务端把同一页又回了一遍（深页被截断），
   /// false = 真的没有更旧的收藏了。两者的提示不能混着说。
@@ -137,15 +182,43 @@ class _FavoritesPageState extends State<FavoritesPage> {
   @override
   Widget build(BuildContext context) {
     return HoboPage(
-      title: '收藏',
+      title: _searching ? '' : '收藏',
+      titleWidget: _searching
+          ? SearchField(
+              controller: _search,
+              autofocus: true,
+              hintText: '搜索收藏的正文或博主',
+              onChanged: (v) => setState(() => _query = v),
+              onSubmitted: () => setState(() => _query = _search.text),
+            )
+          : null,
       leading: const HoboBackButton(),
-      actions: [
-        if (_online)
-          HoboBarAction(
-            label: '刷新',
-            onPressed: () => unawaited(_refresh()),
-          ),
-      ],
+      actions: _searching
+          ? [
+              TextButton(
+                onPressed: () {
+                  _search.clear();
+                  setState(() {
+                    _searching = false;
+                    _query = '';
+                  });
+                },
+                child: const Text('取消'),
+              ),
+            ]
+          : [
+              if (_items.isNotEmpty)
+                IconButton(
+                  tooltip: '搜索收藏',
+                  onPressed: () => setState(() => _searching = true),
+                  icon: const GlyphIcon(Glyphs.search, size: 19),
+                ),
+              if (_online)
+                HoboBarAction(
+                  label: '刷新',
+                  onPressed: () => unawaited(_refresh()),
+                ),
+            ],
       body: _buildBody(context),
     );
   }
@@ -161,44 +234,67 @@ class _FavoritesPageState extends State<FavoritesPage> {
         icon: HoboGlyphs.star,
       );
     }
+    final visible = _visibleItems;
     return HoboRefresh(
       onRefresh: _refresh,
       topInset: context.appBarInset,
       child: Column(
         children: [
           if (_error != null) _noticeStrip(context),
-          Expanded(
-            child: ListView.separated(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                _error == null ? pageTopInset(context) : 8,
-                16,
-                pageBottomInset(context),
-              ),
-              itemCount: _items.length + 1,
-              separatorBuilder: (_, _) => const SizedBox(height: 10),
-              itemBuilder: (context, index) {
-                if (index >= _items.length) return _footer(context);
-                final status = _items[index];
-                return StatusCard(
-                  status: status,
-                  onOpen: () => openStatus(context, status),
-                  onOpenQuoted: (quoted) => openStatus(context, quoted),
-                  onUser: (user) => openUser(context, user),
-                  onLink: (url) => handleLink(context, url),
-                  onImage: (pics, i) => openImages(context, pics: pics, index: i),
-                  onLongPressImage: (pics, i) =>
-                      showImageActions(context, pics: pics, index: i),
-                  onVideo: (videos, index) =>
-                      openVideos(context, videos, index: index),
-                  onEditHistory: () => openStatusEditHistory(context, status),
-                  onQuotedEditHistory: (quoted) =>
-                      openStatusEditHistory(context, quoted),
-                  onLongPress: () => _remove(status),
-                  onFavorite: () => _remove(status),
-                );
-              },
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              _error == null ? pageTopInset(context) : 8,
+              16,
+              8,
             ),
+            child: HoboCapsule<_LibraryMediaFilter>(
+              value: _filter,
+              onChanged: (v) => setState(() => _filter = v),
+              segments: [
+                for (final f in _LibraryMediaFilter.values) (f, f.label),
+              ],
+            ),
+          ),
+          Expanded(
+            child: visible.isEmpty
+                ? const HoboEmpty(
+                    title: '没有匹配的收藏',
+                    message: '换个关键词或筛选类型试试',
+                    icon: HoboGlyphs.star,
+                  )
+                : ListView.separated(
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      4,
+                      16,
+                      pageBottomInset(context),
+                    ),
+                    itemCount: visible.length + 1,
+                    separatorBuilder: (_, _) => const SizedBox(height: 10),
+                    itemBuilder: (context, index) {
+                      if (index >= visible.length) return _footer(context);
+                      final status = visible[index];
+                      return StatusCard(
+                        status: status,
+                        onOpen: () => openStatus(context, status),
+                        onOpenQuoted: (quoted) => openStatus(context, quoted),
+                        onUser: (user) => openUser(context, user),
+                        onLink: (url) => handleLink(context, url),
+                        onImage: (pics, i) =>
+                            openImages(context, pics: pics, index: i),
+                        onLongPressImage: (pics, i) =>
+                            showImageActions(context, pics: pics, index: i),
+                        onVideo: (videos, index) =>
+                            openVideos(context, videos, index: index),
+                        onEditHistory: () => openStatusEditHistory(context, status),
+                        onQuotedEditHistory: (quoted) =>
+                            openStatusEditHistory(context, quoted),
+                        onLongPress: () => _remove(status),
+                        onFavorite: () => _remove(status),
+                      );
+                    },
+                  ),
           ),
         ],
       ),
@@ -322,6 +418,10 @@ class HistoryPage extends StatefulWidget {
 }
 
 class _HistoryPageState extends State<HistoryPage> {
+  final TextEditingController _search = TextEditingController();
+  bool _searching = false;
+  String _query = '';
+  _LibraryMediaFilter _filter = _LibraryMediaFilter.all;
   List<HistoryItem> _items = const [];
 
   @override
@@ -330,106 +430,231 @@ class _HistoryPageState extends State<HistoryPage> {
     _load();
   }
 
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
   void _load() {
     setState(() => _items = context.read<Store>().history());
   }
 
+  List<HistoryItem> get _visibleItems {
+    final q = _query.trim().toLowerCase();
+    return [
+      for (final item in _items)
+        if (_matchesFilter(item) &&
+            (q.isEmpty ||
+                item.text.toLowerCase().contains(q) ||
+                item.user.toLowerCase().contains(q)))
+          item,
+    ];
+  }
+
+  bool _matchesFilter(HistoryItem item) => switch (_filter) {
+    _LibraryMediaFilter.all => true,
+    _LibraryMediaFilter.pics => item.hasPics,
+    _LibraryMediaFilter.video => item.hasVideo,
+    _LibraryMediaFilter.original => !item.isRetweet,
+  };
+
   @override
   Widget build(BuildContext context) {
+    final visible = _visibleItems;
     return HoboPage(
-      title: '浏览历史',
+      title: _searching ? '' : '浏览历史',
+      titleWidget: _searching
+          ? SearchField(
+              controller: _search,
+              autofocus: true,
+              hintText: '搜索历史正文或博主',
+              onChanged: (v) => setState(() => _query = v),
+              onSubmitted: () => setState(() => _query = _search.text),
+            )
+          : null,
       leading: const HoboBackButton(),
-      actions: [
-        if (_items.isNotEmpty)
-          HoboBarAction(
-            label: '清空',
-            onPressed: () async {
-              final ok = await showHoboConfirm(
-                context,
-                title: '清空浏览历史？',
-                destructive: true,
-              );
-              if (ok == true) {
-                context.read<Store>().clearHistory();
-                _load();
-              }
-            },
-          ),
-      ],
+      actions: _searching
+          ? [
+              TextButton(
+                onPressed: () {
+                  _search.clear();
+                  setState(() {
+                    _searching = false;
+                    _query = '';
+                  });
+                },
+                child: const Text('取消'),
+              ),
+            ]
+          : [
+              if (_items.isNotEmpty) ...[
+                IconButton(
+                  tooltip: '搜索历史',
+                  onPressed: () => setState(() => _searching = true),
+                  icon: const GlyphIcon(Glyphs.search, size: 19),
+                ),
+                HoboBarAction(
+                  label: '清空',
+                  onPressed: () async {
+                    final ok = await showHoboConfirm(
+                      context,
+                      title: '清空浏览历史？',
+                      destructive: true,
+                    );
+                    if (ok == true && context.mounted) {
+                      context.read<Store>().clearHistory();
+                      _load();
+                    }
+                  },
+                ),
+              ],
+            ],
       body: _items.isEmpty
           ? const HoboEmpty(
               title: '还没有浏览记录',
               message: '看过的微博会出现在这里',
               icon: HoboGlyphs.clock,
             )
-          : ListView.separated(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                pageTopInset(context),
-                16,
-                pageBottomInset(context),
-              ),
-              itemCount: _items.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 8),
-              itemBuilder: (context, index) {
-                final item = _items[index];
-                return HoboCard(
-                  onPressed: () => openStatusById(context, item.id, item.mid),
-                  onLongPress: () {
-                    context.read<Store>().removeHistory(item.id);
-                    _load();
-                  },
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              item.user.isEmpty ? '微博' : item.user,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppTextStyle.subheadline.of(context)
-                                  .copyWith(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    color: context.colorScheme.onSurface,
-                                  ),
-                            ),
-                          ),
-                          if (item.time > 0) ...[
-                            const SizedBox(width: 8),
-                            Text(
-                              formatWeiboTime('${item.time}'),
-                              style: AppTextStyle.caption1.of(context).copyWith(
-                                fontSize: 11,
-                                color: context.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        item.text,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTextStyle.footnote.of(context).copyWith(
-                          fontSize: 12.5,
-                          color: context.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
+          : Column(
+              children: [
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    pageTopInset(context),
+                    16,
+                    8,
+                  ),
+                  child: HoboCapsule<_LibraryMediaFilter>(
+                    value: _filter,
+                    onChanged: (v) => setState(() => _filter = v),
+                    segments: [
+                      for (final f in _LibraryMediaFilter.values) (f, f.label),
                     ],
                   ),
-                );
-              },
+                ),
+                Expanded(
+                  child: visible.isEmpty
+                      ? const HoboEmpty(
+                          title: '没有匹配的历史记录',
+                          message: '换个关键词或筛选类型试试',
+                          icon: HoboGlyphs.clock,
+                        )
+                      : ListView.separated(
+                          padding: EdgeInsets.fromLTRB(
+                            16,
+                            4,
+                            16,
+                            pageBottomInset(context),
+                          ),
+                          itemCount: visible.length,
+                          separatorBuilder: (_, _) => const SizedBox(height: 8),
+                          itemBuilder: (context, index) {
+                            final item = visible[index];
+                            return HoboCard(
+                              onPressed: () =>
+                                  openStatusById(context, item.id, item.mid),
+                              onLongPress: () {
+                                context.read<Store>().removeHistory(item.id);
+                                _load();
+                              },
+                              padding: const EdgeInsets.all(12),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          item.user.isEmpty ? '微博' : item.user,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: AppTextStyle.subheadline
+                                              .of(context)
+                                              .copyWith(
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w600,
+                                                color: context
+                                                    .colorScheme
+                                                    .onSurface,
+                                              ),
+                                        ),
+                                      ),
+                                      if (item.hasPics)
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            left: 6,
+                                          ),
+                                          child: Text(
+                                            '图',
+                                            style: AppTextStyle.caption2
+                                                .of(context)
+                                                .copyWith(
+                                                  color: context
+                                                      .colorScheme
+                                                      .primary,
+                                                ),
+                                          ),
+                                        ),
+                                      if (item.hasVideo)
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            left: 6,
+                                          ),
+                                          child: Text(
+                                            '视频',
+                                            style: AppTextStyle.caption2
+                                                .of(context)
+                                                .copyWith(
+                                                  color: context
+                                                      .colorScheme
+                                                      .primary,
+                                                ),
+                                          ),
+                                        ),
+                                      if (item.time > 0) ...[
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          formatWeiboTime('${item.time}'),
+                                          style: AppTextStyle.caption1
+                                              .of(context)
+                                              .copyWith(
+                                                fontSize: 11,
+                                                color: context
+                                                    .colorScheme
+                                                    .onSurfaceVariant,
+                                              ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    item.text,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: AppTextStyle.footnote
+                                        .of(context)
+                                        .copyWith(
+                                          fontSize: 12.5,
+                                          color: context
+                                              .colorScheme
+                                              .onSurfaceVariant,
+                                        ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
             ),
     );
   }
 }
 
-/// 草稿箱。点一条继续编辑，长按删除。
+/// 草稿箱。统一收纳发微博、评论、回复、转发与私信草稿，支持分类筛选、点按续写与单删/清空。
 
 class DraftsPage extends StatefulWidget {
   const DraftsPage({super.key});
@@ -438,8 +663,21 @@ class DraftsPage extends StatefulWidget {
   State<DraftsPage> createState() => _DraftsPageState();
 }
 
+enum _DraftFilter {
+  all('全部'),
+  compose('微博'),
+  commentReply('评论·回复'),
+  repost('转发'),
+  chat('私信');
+
+  const _DraftFilter(this.label);
+
+  final String label;
+}
+
 class _DraftsPageState extends State<DraftsPage> {
   List<Draft> _items = const [];
+  _DraftFilter _filter = _DraftFilter.all;
 
   @override
   void initState() {
@@ -451,15 +689,99 @@ class _DraftsPageState extends State<DraftsPage> {
     setState(() => _items = context.read<Store>().drafts());
   }
 
+  List<Draft> get _visibleItems => [
+    for (final d in _items)
+      if (switch (_filter) {
+        _DraftFilter.all => true,
+        _DraftFilter.compose => d.kind == DraftKind.compose,
+        _DraftFilter.commentReply =>
+          d.kind == DraftKind.comment || d.kind == DraftKind.reply,
+        _DraftFilter.repost => d.kind == DraftKind.repost,
+        _DraftFilter.chat => d.kind == DraftKind.chat,
+      })
+        d,
+  ];
+
+  Future<void> _resume(Draft draft) async {
+    switch (draft.kind) {
+      case DraftKind.compose:
+        await openCompose(
+          context,
+          initialText: draft.text,
+          initialImages: draft.images,
+          draftTime: draft.time,
+        );
+      case DraftKind.chat:
+        if (draft.targetId.isEmpty && draft.targetGid.isEmpty) return;
+        openChat(
+          context,
+          uid: draft.targetId,
+          gid: draft.targetGid,
+          name: draft.targetName.isEmpty ? '私信' : draft.targetName,
+          avatar: draft.targetAvatar,
+          initialDraft: draft.text,
+        );
+      case DraftKind.comment:
+      case DraftKind.reply:
+      case DraftKind.repost:
+        if (draft.targetId.isEmpty) return;
+        openStatusById(
+          context,
+          draft.targetId,
+          draft.targetMid,
+          initialDraft: draft,
+        );
+    }
+    if (mounted) _load();
+  }
+
+  String _targetLabel(Draft draft) => switch (draft.kind) {
+    DraftKind.compose => '发微博草稿',
+    DraftKind.comment =>
+      draft.targetName.isNotEmpty
+          ? '评论 @${draft.targetName}'
+          : '评论草稿',
+    DraftKind.reply =>
+      draft.targetName.isNotEmpty
+          ? '回复 @${draft.targetName}'
+          : '回复草稿',
+    DraftKind.repost =>
+      draft.targetName.isNotEmpty
+          ? '转发 @${draft.targetName}'
+          : '转发草稿',
+    DraftKind.chat =>
+      draft.targetName.isNotEmpty ? '私信 · ${draft.targetName}' : '私信草稿',
+  };
+
   @override
   Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final visible = _visibleItems;
     return HoboPage(
       title: '草稿箱',
       leading: const HoboBackButton(),
+      actions: [
+        if (_items.isNotEmpty)
+          HoboBarAction(
+            label: '清空',
+            onPressed: () async {
+              final ok = await showHoboConfirm(
+                context,
+                title: '清空全部草稿？',
+                message: '共 ${_items.length} 条草稿将被删除',
+                destructive: true,
+              );
+              if (ok == true && context.mounted) {
+                context.read<Store>().clearDrafts();
+                _load();
+              }
+            },
+          ),
+      ],
       body: _items.isEmpty
           ? HoboEmpty(
               title: '还没有草稿',
-              message: '发布页退出时可以选择存草稿',
+              message: '发博、评论、回复、转发或私信退出时会自动暂存',
               icon: HoboGlyphs.edit,
               action: TextButton(
                 onPressed: () async {
@@ -469,84 +791,178 @@ class _DraftsPageState extends State<DraftsPage> {
                 child: const Text('去发微博'),
               ),
             )
-          : ListView.separated(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                pageTopInset(context),
-                16,
-                pageBottomInset(context),
-              ),
-              itemCount: _items.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 8),
-              itemBuilder: (context, index) {
-                final draft = _items[index];
-                final hasText = draft.text.trim().isNotEmpty;
-                final hasImages = draft.images.isNotEmpty;
-                return HoboCard(
-                  padding: const EdgeInsets.all(14),
-                  onPressed: () async {
-                    await openCompose(
-                      context,
-                      initialText: draft.text,
-                      initialImages: draft.images,
-                      draftTime: draft.time,
-                    );
-                    if (mounted) _load();
-                  },
-                  onLongPress: () async {
-                    final ok = await showHoboConfirm(
-                      context,
-                      title: '删除这条草稿？',
-                      destructive: true,
-                    );
-                    if (ok == true) {
-                      context.read<Store>().removeDraft(draft.time);
-                      _load();
-                    }
-                  },
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (hasText)
-                        Text(
-                          draft.text,
-                          maxLines: 4,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTextStyle.body.of(context).copyWith(
-                            fontSize: 14,
-                            height: 1.4,
-                            color: context.colorScheme.onSurface,
-                          ),
-                        )
-                      else if (hasImages)
-                        Text(
-                          '图片草稿（${draft.images.length} 张）',
-                          style: AppTextStyle.body.of(context).copyWith(
-                            fontSize: 14,
-                            color: context.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      if (hasImages) ...[
-                        const SizedBox(height: 8),
-                        _DraftThumbs(paths: draft.images),
-                      ],
-                      if (draft.time > 0) ...[
-                        const SizedBox(height: 6),
-                        Text(
-                          [
-                            formatWeiboTime('${draft.time}'),
-                            if (hasText && hasImages) '${draft.images.length} 张图片',
-                          ].join(' · '),
-                          style: AppTextStyle.caption1.of(context).copyWith(
-                            fontSize: 11,
-                            color: context.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
+          : Column(
+              children: [
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    pageTopInset(context),
+                    16,
+                    8,
+                  ),
+                  child: HoboCapsule<_DraftFilter>(
+                    value: _filter,
+                    onChanged: (v) => setState(() => _filter = v),
+                    segments: [
+                      for (final f in _DraftFilter.values) (f, f.label),
                     ],
                   ),
-                );
-              },
+                ),
+                Expanded(
+                  child: visible.isEmpty
+                      ? const HoboEmpty(
+                          title: '该分类下暂无草稿',
+                          message: '切换其他分类查看',
+                          icon: HoboGlyphs.edit,
+                        )
+                      : ListView.separated(
+                          padding: EdgeInsets.fromLTRB(
+                            16,
+                            4,
+                            16,
+                            pageBottomInset(context),
+                          ),
+                          itemCount: visible.length,
+                          separatorBuilder: (_, _) => const SizedBox(height: 8),
+                          itemBuilder: (context, index) {
+                            final draft = visible[index];
+                            final hasText = draft.text.trim().isNotEmpty;
+                            final hasImages = draft.images.isNotEmpty;
+                            return HoboCard(
+                              padding: const EdgeInsets.all(14),
+                              onPressed: () => unawaited(_resume(draft)),
+                              onLongPress: () async {
+                                final ok = await showHoboConfirm(
+                                  context,
+                                  title: '删除这条草稿？',
+                                  destructive: true,
+                                );
+                                if (ok == true && context.mounted) {
+                                  context.read<Store>().removeDraft(draft.time);
+                                  _load();
+                                }
+                              },
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                          vertical: 2,
+                                        ),
+                                        decoration: ShapeDecoration(
+                                          color: scheme.primary.withValues(
+                                            alpha: 0.14,
+                                          ),
+                                          shape: AppShape.full,
+                                        ),
+                                        child: Text(
+                                          draft.kind.label,
+                                          style: AppTextStyle.caption2
+                                              .of(context)
+                                              .copyWith(
+                                                color: scheme.primary,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          _targetLabel(draft),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: AppTextStyle.caption1
+                                              .of(context)
+                                              .copyWith(
+                                                color: scheme.onSurfaceVariant,
+                                              ),
+                                        ),
+                                      ),
+                                      IconButton(
+                                        tooltip: '删除',
+                                        onPressed: () {
+                                          context.read<Store>().removeDraft(
+                                            draft.time,
+                                          );
+                                          _load();
+                                        },
+                                        icon: GlyphIcon(
+                                          HoboGlyphs.delete,
+                                          size: 16,
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  if (hasText) ...[
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      draft.text,
+                                      maxLines: 4,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppTextStyle.body
+                                          .of(context)
+                                          .copyWith(
+                                            fontSize: 14,
+                                            height: 1.4,
+                                            color: scheme.onSurface,
+                                          ),
+                                    ),
+                                  ] else if (hasImages) ...[
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      '图片草稿（${draft.images.length} 张）',
+                                      style: AppTextStyle.body
+                                          .of(context)
+                                          .copyWith(
+                                            fontSize: 14,
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                    ),
+                                  ],
+                                  if (draft.targetSnippet.isNotEmpty) ...[
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      '原内容：${draft.targetSnippet}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppTextStyle.caption2
+                                          .of(context)
+                                          .copyWith(
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                    ),
+                                  ],
+                                  if (hasImages) ...[
+                                    const SizedBox(height: 8),
+                                    _DraftThumbs(paths: draft.images),
+                                  ],
+                                  if (draft.time > 0) ...[
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      [
+                                        formatWeiboTime('${draft.time}'),
+                                        if (hasText && hasImages)
+                                          '${draft.images.length} 张图片',
+                                      ].join(' · '),
+                                      style: AppTextStyle.caption1
+                                          .of(context)
+                                          .copyWith(
+                                            fontSize: 11,
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
             ),
     );
   }

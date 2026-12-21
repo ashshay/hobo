@@ -118,6 +118,23 @@ class MediaSaver {
     return saved ?? '';
   }
 
+  /// 直接将内存中已生成的图片字节（如「生成长图」PNG）保存到系统相册。
+  static Future<String> saveImageBytes(
+    Uint8List bytes, {
+    String namePrefix = 'hobo_long',
+    String ext = 'png',
+  }) async {
+    if (bytes.isEmpty) throw ApiException('图片内容为空');
+    final safeExt = _imageExts.contains(ext.toLowerCase())
+        ? ext.toLowerCase()
+        : 'png';
+    final saved = await _channel.invokeMethod<String>('saveImage', {
+      'bytes': bytes,
+      'name': '${namePrefix}_${_nextStamp()}.$safeExt',
+    });
+    return saved ?? '';
+  }
+
   /// 下载并缓存实况图附带的短视频到本地临时目录，用于看图页即时播放与相册封装。
   ///
   /// 微博实况播放页会 302 跳到签名 mov，个别情况下 `m.weibo.cn` Referer 会被拒或

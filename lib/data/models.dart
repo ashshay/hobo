@@ -646,6 +646,65 @@ class VideoQuality {
   ].join(' · ');
 }
 
+/// 将清晰度档位转成可持久化的偏好键（优先用短边分辨率如 `1080` / `720`，其次用标签）。
+String videoQualityPrefKey(VideoQuality quality) {
+  final shortEdge = quality.width > 0 && quality.height > 0
+      ? (quality.width < quality.height ? quality.width : quality.height)
+      : quality.height;
+  if (shortEdge > 0) return '$shortEdge';
+  return quality.label.trim();
+}
+
+/// 把用户上次记忆的清晰度偏好格式化成可读标签。
+String videoQualityPrefLabel(String pref) {
+  final clean = pref.trim();
+  if (clean.isEmpty) return '自动（默认最高）';
+  final h = int.tryParse(clean);
+  if (h != null && h > 0) return '${h}P';
+  return clean;
+}
+
+/// 在当前视频可用清晰度中挑选最匹配用户记忆偏好的那一档。
+///
+/// 匹配顺序：
+/// 1. 精确匹配偏好键（短边分辨率或标签）；
+/// 2. 精确匹配 `height`；
+/// 3. 最接近且不超过目标分辨率的最高档位；
+/// 4. 退回视频默认档位（`video.current`）。
+VideoQuality? selectPreferredVideoQuality(VideoInfo video, String pref) {
+  final clean = pref.trim();
+  if (clean.isEmpty || video.qualities.isEmpty) return video.current;
+  for (final q in video.qualities) {
+    if (videoQualityPrefKey(q) == clean || q.label.trim() == clean) return q;
+  }
+  final target = int.tryParse(clean);
+  if (target != null && target > 0) {
+    for (final q in video.qualities) {
+      if (q.height == target) return q;
+    }
+    VideoQuality? bestBelow;
+    var bestBelowVal = -1;
+    VideoQuality? bestAbove;
+    var bestAboveVal = 1 << 30;
+    for (final q in video.qualities) {
+      final edge = q.width > 0 && q.height > 0
+          ? (q.width < q.height ? q.width : q.height)
+          : q.height;
+      if (edge <= 0) continue;
+      if (edge <= target && edge > bestBelowVal) {
+        bestBelowVal = edge;
+        bestBelow = q;
+      } else if (edge > target && edge < bestAboveVal) {
+        bestAboveVal = edge;
+        bestAbove = q;
+      }
+    }
+    if (bestBelow != null) return bestBelow;
+    if (bestAbove != null) return bestAbove;
+  }
+  return video.current;
+}
+
 class VideoInfo {
   const VideoInfo({
     required this.title,
@@ -2688,14 +2747,76 @@ class Account {
   }
 }
 
+/// 草稿来源分类。
+enum DraftKind {
+  compose('微博'),
+  comment('评论'),
+  reply('回复'),
+  repost('转发'),
+  chat('私信');
+
+  const DraftKind(this.label);
+
+  final String label;
+
+  static DraftKind fromName(String? raw) {
+    for (final value in values) {
+      if (value.name == raw) return value;
+    }
+    return compose;
+  }
+}
+
 class Draft {
-  const Draft(this.text, this.time, {this.images = const []});
+  const Draft(
+    this.text,
+    this.time, {
+    this.images = const [],
+    this.kind = DraftKind.compose,
+    this.draftKey = '',
+    this.targetId = '',
+    this.targetMid = '',
+    this.targetParentId = '',
+    this.targetGid = '',
+    this.targetName = '',
+    this.targetAvatar = '',
+    this.targetSnippet = '',
+    this.alsoForwardOrComment = false,
+  });
 
   final String text;
   final int time;
 
   /// 草稿附带的本地图片路径（持久化在应用数据目录 `draft_images/` 下）。
   final List<String> images;
+
+  final DraftKind kind;
+
+  /// 评论/回复/转发/私信自动草稿的唯一键（例如 `comment:<id>`、`chat:<uid>`）。
+  /// 发博草稿一般为空串（允许多条共存）。
+  final String draftKey;
+
+  /// 关联对象 ID：评论/转发为微博 id，私信为对方 uid。
+  final String targetId;
+  final String targetMid;
+
+  /// 楼中楼回复的父评论 cid。
+  final String targetParentId;
+
+  /// 群聊会话 gid。
+  final String targetGid;
+
+  /// 列表里展示的目标昵称或作者名。
+  final String targetName;
+  final String targetAvatar;
+
+  /// 目标上下文摘要（原微博前几十字 / 被回复评论片段）。
+  final String targetSnippet;
+
+  /// 评论是否勾选「同时转发」，或转发是否勾选「同时评论」。
+  final bool alsoForwardOrComment;
+
+  bool get isCompose => kind == DraftKind.compose;
 }
 
 class HistoryItem {
@@ -2706,6 +2827,9 @@ class HistoryItem {
     required this.user,
     required this.time,
     this.html = '',
+    this.hasPics = false,
+    this.hasVideo = false,
+    this.isRetweet = false,
   });
 
   final String id;
@@ -2716,6 +2840,11 @@ class HistoryItem {
 
   /// 详情页正文的原始 HTML，历史列表靠它还原表情与链接。
   final String html;
+
+  /// 轻量媒体标记：供浏览历史页按「图文 / 视频 / 原创」筛选。
+  final bool hasPics;
+  final bool hasVideo;
+  final bool isRetweet;
 }
 
 /// 登录态。[cookies] 是「域名 → 该域名下的 cookie」表。

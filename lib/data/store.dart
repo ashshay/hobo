@@ -10,6 +10,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'block_rules.dart';
 import 'cookie_vault.dart';
 import 'follow_tags.dart';
 import 'json.dart';
@@ -383,12 +384,43 @@ class Store {
         o['text']?.toString() ?? '',
         _toInt(o['time']),
         images: [
-          for (final item in (o['images'] is List ? o['images'] as List : const []))
+          for (final item
+              in (o['images'] is List ? o['images'] as List : const []))
             if (item != null && item.toString().trim().isNotEmpty)
               item.toString().trim(),
         ],
+        kind: DraftKind.fromName(o['kind']?.toString()),
+        draftKey: o['draftKey']?.toString() ?? '',
+        targetId: o['targetId']?.toString() ?? '',
+        targetMid: o['targetMid']?.toString() ?? '',
+        targetParentId: o['targetParentId']?.toString() ?? '',
+        targetGid: o['targetGid']?.toString() ?? '',
+        targetName: o['targetName']?.toString() ?? '',
+        targetAvatar: o['targetAvatar']?.toString() ?? '',
+        targetSnippet: o['targetSnippet']?.toString() ?? '',
+        alsoForwardOrComment: o['alsoForwardOrComment'] == true,
       ),
   ];
+
+  Draft? draftForKey(String key) {
+    final clean = key.trim();
+    if (clean.isEmpty) return null;
+    for (final draft in drafts()) {
+      if (draft.draftKey == clean) return draft;
+    }
+    return null;
+  }
+
+  void removeDraftByKey(String key) {
+    final clean = key.trim();
+    if (clean.isEmpty) return;
+    final out = [
+      for (final o in _readArray('drafts.json'))
+        if (o['draftKey']?.toString() != clean) o,
+    ];
+    _write('drafts.json', out, flush: true);
+    _pruneOrphanDraftImages(out);
+  }
 
   /// 把发布页选中的图片落到应用私有目录 `draft_images/`，避免系统清理临时缓存导致草稿丢图。
   /// 已经在 `draft_images/` 里的路径直接复用，不重复拷贝。
@@ -431,19 +463,30 @@ class Store {
     return 'jpg';
   }
 
-  /// 保存草稿（支持纯文字、纯图片或图文混合）。
+  /// 保存草稿（支持发微博 / 评论 / 回复 / 转发 / 私信；支持纯文字、纯图片或图文混合）。
   ///
-  /// 传 [replaceTime] 时更新对应的来源草稿，避免再次存稿出现重复条目。
+  /// 传 [replaceTime] 或 [draftKey] 时替换对应的来源草稿，避免再次存稿出现重复条目。
   /// 只有真正写入内容时才返回 true；空内容返回 false，界面不得误报保存成功。
   bool addDraft(
     String text, {
     List<String> images = const [],
     int? replaceTime,
+    DraftKind kind = DraftKind.compose,
+    String draftKey = '',
+    String targetId = '',
+    String targetMid = '',
+    String targetParentId = '',
+    String targetGid = '',
+    String targetName = '',
+    String targetAvatar = '',
+    String targetSnippet = '',
+    bool alsoForwardOrComment = false,
   }) {
     final cleanImages = [
       for (final path in images)
         if (path.trim().isNotEmpty) path.trim(),
     ];
+    final cleanKey = draftKey.trim();
     if (text.trim().isEmpty && cleanImages.isEmpty) return false;
     final existing = _readArray('drafts.json');
     var time = DateTime.now().millisecondsSinceEpoch;
@@ -456,15 +499,31 @@ class Store {
         'text': text,
         'time': time,
         if (cleanImages.isNotEmpty) 'images': cleanImages,
+        if (kind != DraftKind.compose) 'kind': kind.name,
+        if (cleanKey.isNotEmpty) 'draftKey': cleanKey,
+        if (targetId.isNotEmpty) 'targetId': targetId,
+        if (targetMid.isNotEmpty) 'targetMid': targetMid,
+        if (targetParentId.isNotEmpty) 'targetParentId': targetParentId,
+        if (targetGid.isNotEmpty) 'targetGid': targetGid,
+        if (targetName.isNotEmpty) 'targetName': targetName,
+        if (targetAvatar.isNotEmpty) 'targetAvatar': targetAvatar,
+        if (targetSnippet.isNotEmpty) 'targetSnippet': targetSnippet,
+        if (alsoForwardOrComment) 'alsoForwardOrComment': true,
       },
     ];
     for (final o in existing) {
-      if (out.length >= 50) break;
+      if (out.length >= 80) break;
       if (replaceTime != null && _toInt(o['time']) == replaceTime) continue;
+      if (cleanKey.isNotEmpty && o['draftKey']?.toString() == cleanKey) {
+        continue;
+      }
       final oldImages = o['images'] is List
           ? [for (final e in o['images'] as List) e.toString()]
           : const <String>[];
-      if (o['text']?.toString() == text &&
+      final oldKind = DraftKind.fromName(o['kind']?.toString());
+      if (cleanKey.isEmpty &&
+          oldKind == kind &&
+          o['text']?.toString() == text &&
           _sameStringList(oldImages, cleanImages)) {
         continue;
       }
@@ -534,6 +593,9 @@ class Store {
         user: o['user']?.toString() ?? '',
         time: _toInt(o['time']),
         html: o['html']?.toString() ?? '',
+        hasPics: o['hasPics'] == true,
+        hasVideo: o['hasVideo'] == true,
+        isRetweet: o['isRetweet'] == true,
       ),
   ];
 
@@ -547,6 +609,12 @@ class Store {
         user: status.user?.name ?? '',
         time: DateTime.now().millisecondsSinceEpoch,
         html: status.textHtml,
+        hasPics:
+            status.pics.isNotEmpty || status.retweeted?.pics.isNotEmpty == true,
+        hasVideo:
+            status.videos.isNotEmpty ||
+            status.retweeted?.videos.isNotEmpty == true,
+        isRetweet: status.retweeted != null,
       ),
     );
   }
@@ -561,6 +629,9 @@ class Store {
         'user': item.user,
         'html': item.html,
         'time': DateTime.now().millisecondsSinceEpoch,
+        if (item.hasPics) 'hasPics': true,
+        if (item.hasVideo) 'hasVideo': true,
+        if (item.isRetweet) 'isRetweet': true,
       },
     ];
     for (final o in existing) {
@@ -940,6 +1011,119 @@ class Store {
     _enqueueDiskOp(_feedSnapshotsFile, () async {
       if (await file.exists()) await file.delete();
     });
+  }
+
+  // ---- 屏蔽与白名单规则 ----
+
+  List<BlockRule> blocks() => [
+    for (final o in _readArray('blocks.json')) BlockRule.fromJson(o),
+  ];
+
+  void saveBlocks(List<BlockRule> rules) {
+    _write(
+      'blocks.json',
+      [for (final rule in rules) rule.toJson()],
+      flush: true,
+    );
+  }
+
+  // ---- 私信单会话免打扰 ----
+
+  Set<String> mutedChats() {
+    final root = _readObject('chat_mutes.json');
+    return {
+      for (final entry in root.entries)
+        if (entry.value == true && entry.key.isNotEmpty) entry.key,
+    };
+  }
+
+  bool isChatMuted(String key) {
+    final clean = key.trim();
+    if (clean.isEmpty) return false;
+    return _readObject('chat_mutes.json')[clean] == true;
+  }
+
+  void setChatMuted(String key, bool muted) {
+    final clean = key.trim();
+    if (clean.isEmpty) return;
+    final root = Map<String, dynamic>.from(_readObject('chat_mutes.json'));
+    if (muted) {
+      root[clean] = true;
+    } else {
+      root.remove(clean);
+    }
+    _write('chat_mutes.json', root, flush: true);
+  }
+
+  // ---- 私信本地消息缓存（供会话内搜索聊天记录） ----
+
+  static const _chatCacheFile = 'chat_cache.json';
+  static const _maxCachedChatMessages = 160;
+
+  List<ChatMessage> cachedChatMessages(String key) {
+    final clean = key.trim();
+    if (clean.isEmpty) return const [];
+    final root = _readObject(_chatCacheFile);
+    final raw = root[clean];
+    if (raw is! List) return const [];
+    final out = <ChatMessage>[];
+    for (final item in raw) {
+      final map = jObj(item);
+      if (map == null) continue;
+      final id = map.str('id');
+      if (id.isEmpty) continue;
+      out.add(
+        ChatMessage(
+          id: id,
+          text: map.str('text'),
+          senderId: map.str('senderId'),
+          recipientId: map.str('recipientId'),
+          createdAt: map.str('createdAt'),
+          mediaType: map.intOf('mediaType'),
+          dmType: map.intOf('dmType'),
+          imageUrl: map.str('imageUrl'),
+          thumbUrl: map.str('thumbUrl'),
+          width: map.intOf('width'),
+          height: map.intOf('height'),
+        ),
+      );
+    }
+    return out;
+  }
+
+  void saveChatMessages(String key, List<ChatMessage> messages) {
+    final clean = key.trim();
+    if (clean.isEmpty || messages.isEmpty) return;
+    final root = Map<String, dynamic>.from(_readObject(_chatCacheFile));
+    final seen = <String>{};
+    final serialized = <Map<String, dynamic>>[];
+    for (final msg in messages) {
+      if (msg.pending || msg.failed || msg.id.isEmpty) continue;
+      if (!seen.add(msg.id)) continue;
+      serialized.add({
+        'id': msg.id,
+        'text': msg.text,
+        'senderId': msg.senderId,
+        'recipientId': msg.recipientId,
+        'createdAt': msg.createdAt,
+        if (msg.mediaType != 0) 'mediaType': msg.mediaType,
+        if (msg.dmType != 0) 'dmType': msg.dmType,
+        if (msg.imageUrl.isNotEmpty) 'imageUrl': msg.imageUrl,
+        if (msg.thumbUrl.isNotEmpty) 'thumbUrl': msg.thumbUrl,
+        if (msg.width > 0) 'width': msg.width,
+        if (msg.height > 0) 'height': msg.height,
+      });
+      if (serialized.length >= _maxCachedChatMessages) break;
+    }
+    root[clean] = serialized;
+    // 最多保留最近 40 个会话的本地缓存。
+    if (root.length > 40) {
+      final drop = root.keys.take(root.length - 40).toList();
+      for (final k in drop) {
+        root.remove(k);
+      }
+    }
+    _write(_chatCacheFile, root);
   }
 
   static Map<String, String> _cookieMap(Object? raw) {

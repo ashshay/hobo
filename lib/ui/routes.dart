@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../data/block_rules.dart';
 import '../data/follow_tags.dart';
 import '../data/links.dart';
 import '../data/models.dart';
@@ -18,11 +19,13 @@ import 'pages/compose_page.dart';
 import 'pages/detail_page.dart';
 import 'pages/dock_glass_settings_page.dart';
 import 'pages/edit_history_page.dart';
+import 'pages/edit_profile_page.dart';
 import 'pages/font_settings_page.dart';
 import 'pages/hot_search_page.dart';
 import 'pages/image_viewer_page.dart';
 import 'pages/library_pages.dart';
 import 'pages/login_page.dart';
+import 'pages/long_image_page.dart';
 import 'pages/messages_page.dart';
 import 'pages/nearby_page.dart';
 import 'pages/notice_center_page.dart';
@@ -30,6 +33,7 @@ import 'pages/profile_page.dart';
 import 'pages/relations_page.dart';
 import 'pages/replies_page.dart';
 import 'pages/search_page.dart';
+import 'pages/settings_block_page.dart';
 import 'pages/settings_palette_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/super_topic_hub_page.dart';
@@ -55,11 +59,17 @@ void openStatusById(
   String id,
   String mid, {
   Status? status,
+  Draft? initialDraft,
 }) {
   if (id.isEmpty) return;
   openDetail(
     context,
-    DetailPage(statusId: id, mid: mid, status: status),
+    DetailPage(
+      statusId: id,
+      mid: mid,
+      status: status,
+      initialDraft: initialDraft,
+    ),
     selection: id,
   );
 }
@@ -226,6 +236,18 @@ void openBackgroundSettings(BuildContext context) {
   pushPage(context, const BackgroundSettingsPage(), dragBack: false);
 }
 
+void openBlockSettings(BuildContext context) {
+  pushPage(context, const SettingsBlockPage());
+}
+
+Future<bool?> openEditProfile(BuildContext context, User user) {
+  return pushPage<bool>(context, EditProfilePage(user: user));
+}
+
+void openLongImage(BuildContext context, Status status) {
+  pushPage(context, LongImagePage(status: status));
+}
+
 void openAccounts(BuildContext context) {
   pushPage(context, AccountsPage());
 }
@@ -260,10 +282,17 @@ void openChat(
   required String gid,
   required String name,
   String avatar = '',
+  String initialDraft = '',
 }) {
   pushPage(
     context,
-    chat.ChatPage(uid: uid, gid: gid, name: name, avatar: avatar),
+    chat.ChatPage(
+      uid: uid,
+      gid: gid,
+      name: name,
+      avatar: avatar,
+      initialDraft: initialDraft,
+    ),
   );
 }
 
@@ -328,19 +357,36 @@ String statusCopyText(Status status) {
   return [body, line].where((part) => part.isNotEmpty).join('\n\n');
 }
 
-/// 评论的长按菜单：回复、复制（可框选）。
+/// 评论的长按菜单：回复、复制（可框选）、屏蔽该用户。
 Future<void> showCommentActions(
   BuildContext context,
   Comment comment, {
   VoidCallback? onReply,
 }) async {
-  final name = comment.user?.name ?? '';
+  final user = comment.user;
+  final name = user?.name ?? '';
+  BlockList? blockList;
+  try {
+    blockList = context.read<BlockList>();
+  } on Object {
+    blockList = null;
+  }
+  final blocked =
+      blockList != null && user != null && blockList.isUserBlocked(user.id);
   await showHoboActionSheet(
     context,
     title: name.isEmpty ? '评论' : '@$name',
     actions: [
       if (onReply != null) ('回复', onReply),
       ('复制评论', () => showHoboCopyDialog(context, comment.plainText)),
+      if (blockList != null && user != null && user.id.isNotEmpty)
+        (
+          blocked ? '取消屏蔽该用户' : '屏蔽该用户',
+          () {
+            final nowBlocked = blockList!.toggleBlockUser(user);
+            showHoboToast(context, nowBlocked ? '已屏蔽 @$name' : '已取消屏蔽');
+          },
+        ),
     ],
   );
 }
@@ -455,6 +501,10 @@ Future<void> showStatusActions(BuildContext context, Status status) async {
       '复制链接',
       () => copyText(context, 'https://m.weibo.cn/detail/${status.id}'),
     ),
+    (
+      '生成长图',
+      () => openLongImage(context, status),
+    ),
     if (status.pics.length > 1)
       (
         '一键保存所有图片（${status.pics.length} 张）',
@@ -528,6 +578,31 @@ Future<void> showStatusActions(BuildContext context, Status status) async {
             context,
             tag == FollowTag.special ? '已取消特别关注' : '已标记特别关注',
           );
+        },
+      ),
+    if (status.user != null && status.user!.id.isNotEmpty && !own)
+      (
+        () {
+          try {
+            return context.read<BlockList>().isUserBlocked(status.user!.id)
+                ? '取消屏蔽该用户'
+                : '屏蔽该用户';
+          } on Object {
+            return '屏蔽该用户';
+          }
+        }(),
+        () {
+          try {
+            final nowBlocked = context.read<BlockList>().toggleBlockUser(
+              status.user!,
+            );
+            showHoboToast(
+              context,
+              nowBlocked ? '已屏蔽 @${status.user!.name}' : '已取消屏蔽',
+            );
+          } on Object {
+            // 测试环境未提供 BlockList 时忽略。
+          }
         },
       ),
     if (own)

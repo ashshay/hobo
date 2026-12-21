@@ -5,6 +5,7 @@ import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../data/block_rules.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
@@ -74,6 +75,18 @@ class _HotSearchPageState extends State<HotSearchPage> {
   @override
   Widget build(BuildContext context) {
     final settings = context.watch<Settings>();
+    BlockMatcher matcher = BlockMatcher.empty;
+    try {
+      matcher = context.watch<BlockList>().matcher;
+    } on Object {
+      matcher = BlockMatcher.empty;
+    }
+    final visibleItems = matcher.isActive
+        ? [
+            for (final item in _items)
+              if (!matcher.shouldBlockHotItem(item)) item,
+          ]
+        : _items;
     final boards = [
       for (final board in HotBoard.values)
         if (settings.hotBoards.contains(board)) board,
@@ -120,13 +133,13 @@ class _HotSearchPageState extends State<HotSearchPage> {
                 ),
               ),
             ),
-          Expanded(child: _buildBody(context)),
+          Expanded(child: _buildBody(context, visibleItems)),
         ],
       ),
     );
   }
 
-  Widget _buildBody(BuildContext context) {
+  Widget _buildBody(BuildContext context, List<HotItem> items) {
     if (_loading && _items.isEmpty) {
       return const HoboLoading(label: '正在拉热搜…');
     }
@@ -142,9 +155,9 @@ class _HotSearchPageState extends State<HotSearchPage> {
         ),
       );
     }
-    if (_items.isEmpty) {
-      return const HoboEmpty(
-        title: '这一榜还没有内容',
+    if (items.isEmpty) {
+      return HoboEmpty(
+        title: _items.isEmpty ? '这一榜还没有内容' : '热搜条目已被屏蔽规则隐藏',
         message: '过一会儿下拉刷新试试',
         icon: HoboGlyphs.trending,
       );
@@ -164,11 +177,11 @@ class _HotSearchPageState extends State<HotSearchPage> {
               padding: EdgeInsets.zero,
               child: Column(
                 children: [
-                  for (var i = 0; i < _items.length; i++)
+                  for (var i = 0; i < items.length; i++)
                     _HotRow(
-                      item: _items[i],
-                      showDivider: i != _items.length - 1,
-                      onPressed: () => _pick(_items[i]),
+                      item: items[i],
+                      showDivider: i != items.length - 1,
+                      onPressed: () => _pick(items[i]),
                     ),
                 ],
               ),
@@ -177,7 +190,7 @@ class _HotSearchPageState extends State<HotSearchPage> {
           const SizedBox(height: 14),
           Center(
             child: Text(
-              '共 ${_items.length} 条 · ${_board.label} · 下拉刷新',
+              '共 ${items.length} 条 · ${_board.label} · 下拉刷新',
               style: AppTextStyle.caption2.of(context).copyWith(
                 color: context.colorScheme.onSurfaceVariant,
               ),
