@@ -12,6 +12,7 @@ import '../../data/media_saver.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
+import '../../data/video_device_control.dart';
 import '../../platform_support.dart';
 import '../routes.dart';
 import '../widgets/common.dart';
@@ -215,7 +216,7 @@ class VideoPage extends StatefulWidget {
   State<VideoPage> createState() => _VideoPageState();
 }
 
-class _VideoPageState extends State<VideoPage> {
+class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
   VideoPlayerController? _controller;
   bool _loading = true;
   String? _error;
@@ -254,6 +255,28 @@ class _VideoPageState extends State<VideoPage> {
   bool _controlsVisible = true;
   Timer? _hideTimer;
 
+  /// 播放期屏幕常亮与亮度/音量状态（仅 Android 启用原生通道）。
+  bool _isForeground = true;
+  bool _keepScreenOn = false;
+  bool _brightnessModified = false;
+  double _brightness = 0.5;
+  double _volume = 0.5;
+  double _lastNonZeroVolume = 0.5;
+  double _lastSentBrightness = -1;
+  double _lastSentVolume = -1;
+  bool _adjustPanelOpen = false;
+
+  /// 竖滑手势与实时 HUD 提示条。
+  VideoAdjustKind? _gestureKind;
+  double _gestureStartValue = 0.5;
+  double _gestureDeltaY = 0;
+  double _gestureTrackHeight = 220;
+  int _volumeSyncToken = 0;
+  bool _volumeSynced = true;
+  VideoAdjustKind? _hudKind;
+  double _hudValue = 0.5;
+  Timer? _hudTimer;
+
   /// 当前主题亮度：本页是纯黑底，离开时要把状态栏图标改回主题那一档。
   Brightness _themeBrightness = Brightness.light;
 
@@ -262,11 +285,22 @@ class _VideoPageState extends State<VideoPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // 倍速与清晰度跟着设置走：上一篇调过的档，下一篇打开还是它。
     final settings = context.read<Settings>();
     _speed = settings.videoSpeed;
     _quality = selectPreferredVideoQuality(_video, settings.videoQualityPref);
+    unawaited(_preloadDeviceLevels());
     WidgetsBinding.instance.addPostFrameCallback((_) => _init());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final foreground = state == AppLifecycleState.resumed;
+    if (_isForeground == foreground) return;
+    _isForeground = foreground;
+    _syncKeepScreenOn();
+    if (foreground) unawaited(_refreshVolume());
   }
 
   @override
@@ -277,7 +311,17 @@ class _VideoPageState extends State<VideoPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _hideTimer?.cancel();
+    _hudTimer?.cancel();
+    if (_keepScreenOn) {
+      _keepScreenOn = false;
+      unawaited(VideoDeviceControl.setKeepScreenOn(false));
+    }
+    if (_brightnessModified) {
+      _brightnessModified = false;
+      unawaited(VideoDeviceControl.resetBrightness());
+    }
     // 页面被回退时可能还在全屏里：把方向和系统栏还回去，别让下一页面卡在横屏。
     if (_fullscreen) _restoreSystemChrome();
     // 本页把状态栏图标改成了白色，回退后要恢复成当前主题那一档
@@ -287,8 +331,188 @@ class _VideoPageState extends State<VideoPage> {
           ? SystemUiOverlayStyle.light
           : SystemUiOverlayStyle.dark,
     );
+    _controller?.removeListener(_onControllerTick);
     _controller?.dispose();
     super.dispose();
+  }
+
+  Future<void> _preloadDeviceLevels() async {
+    if (!VideoDeviceControl.isSupported) return;
+    final brightness = await VideoDeviceControl.getBrightness(
+      fallback: _brightness,
+    );
+    final volume = await VideoDeviceControl.getVolume(fallback: _volume);
+    if (!mounted) return;
+    setState(() {
+      if (_gestureKind != VideoAdjustKind.brightness && !_brightnessModified) {
+        _brightness = brightness;
+      }
+      if (_gestureKind != VideoAdjustKind.volume) {
+        _volume = volume;
+        if (volume > 0.01) _lastNonZeroVolume = volume;
+      }
+    });
+  }
+
+  Future<void> _refreshVolume() async {
+    if (!VideoDeviceControl.isSupported) return;
+    final volume = await VideoDeviceControl.getVolume(fallback: _volume);
+    if (!mounted || _gestureKind == VideoAdjustKind.volume) return;
+    setState(() {
+      _volume = volume;
+      if (volume > 0.01) _lastNonZeroVolume = volume;
+    });
+  }
+
+  void _syncKeepScreenOn() {
+    final controller = _controller;
+    final desired = shouldKeepVideoScreenOn(
+      hasController: controller != null,
+      isInitialized: controller?.value.isInitialized ?? false,
+      isPlaying: controller?.value.isPlaying ?? false,
+      isCompleted: controller?.value.isCompleted ?? false,
+      isForeground: _isForeground && mounted,
+    );
+    if (desired == _keepScreenOn) return;
+    _keepScreenOn = desired;
+    unawaited(VideoDeviceControl.setKeepScreenOn(desired));
+  }
+
+  void _showHud(VideoAdjustKind kind, double value, {bool autoHide = false}) {
+    _hudTimer?.cancel();
+    setState(() {
+      _hudKind = kind;
+      _hudValue = value;
+    });
+    if (autoHide) _scheduleHudHide();
+  }
+
+  void _scheduleHudHide() {
+    _hudTimer?.cancel();
+    _hudTimer = Timer(const Duration(milliseconds: 700), () {
+      if (!mounted) return;
+      setState(() => _hudKind = null);
+    });
+  }
+
+  void _applyBrightness(double value, {bool force = false}) {
+    final clamped = value.clamp(0.01, 1.0).toDouble();
+    _brightness = clamped;
+    _brightnessModified = true;
+    final isEndpoint = clamped <= 0.011 || clamped >= 0.995;
+    if (force || isEndpoint || (_lastSentBrightness - clamped).abs() >= 0.005) {
+      _lastSentBrightness = clamped;
+      unawaited(VideoDeviceControl.setBrightness(clamped));
+    }
+  }
+
+  void _applyVolume(double value, {bool force = false}) {
+    final clamped = value.clamp(0.0, 1.0).toDouble();
+    _volume = clamped;
+    if (clamped > 0.01) _lastNonZeroVolume = clamped;
+    final isEndpoint = clamped <= 0.001 || clamped >= 0.995;
+    if (force || isEndpoint || (_lastSentVolume - clamped).abs() >= 0.005) {
+      _lastSentVolume = clamped;
+      unawaited(VideoDeviceControl.setVolume(clamped));
+    }
+  }
+
+  void _toggleMute() {
+    if (_volume > 0.001) {
+      _lastNonZeroVolume = _volume;
+      setState(() => _applyVolume(0, force: true));
+      _showHud(VideoAdjustKind.volume, 0, autoHide: true);
+    } else {
+      final restored = _lastNonZeroVolume > 0.05 ? _lastNonZeroVolume : 0.5;
+      setState(() => _applyVolume(restored, force: true));
+      _showHud(VideoAdjustKind.volume, restored, autoHide: true);
+    }
+  }
+
+  void _onVideoVerticalDragStart(
+    DragStartDetails details,
+    double width,
+    double height,
+  ) {
+    if (!VideoDeviceControl.isSupported) return;
+    _endLongPressSpeed();
+    if (_adjustPanelOpen) setState(() => _adjustPanelOpen = false);
+    final kind = details.localPosition.dx < width / 2
+        ? VideoAdjustKind.brightness
+        : VideoAdjustKind.volume;
+    _gestureKind = kind;
+    _gestureDeltaY = 0;
+    _gestureTrackHeight = videoAdjustTrackHeight(height);
+    _gestureStartValue = kind == VideoAdjustKind.brightness
+        ? _brightness
+        : _volume;
+    _showHud(kind, _gestureStartValue);
+    if (kind == VideoAdjustKind.volume) {
+      final token = ++_volumeSyncToken;
+      _volumeSynced = false;
+      unawaited(
+        VideoDeviceControl.getVolume(fallback: _volume).then((fresh) {
+          if (!mounted || token != _volumeSyncToken) return;
+          _volumeSynced = true;
+          if (_gestureKind == VideoAdjustKind.volume) {
+            _gestureStartValue = fresh;
+            final next = adjustLevelByDrag(
+              start: fresh,
+              deltaY: _gestureDeltaY,
+              trackHeight: _gestureTrackHeight,
+            );
+            setState(() {
+              _hudValue = next;
+              if (_gestureDeltaY.abs() > 0.5) {
+                _applyVolume(next, force: true);
+              } else {
+                _volume = fresh;
+                if (fresh > 0.01) _lastNonZeroVolume = fresh;
+              }
+            });
+          }
+        }),
+      );
+    }
+  }
+
+  void _onVideoVerticalDragUpdate(DragUpdateDetails details) {
+    final kind = _gestureKind;
+    if (kind == null) return;
+    _gestureDeltaY += details.delta.dy;
+    final next = adjustLevelByDrag(
+      start: _gestureStartValue,
+      deltaY: _gestureDeltaY,
+      trackHeight: _gestureTrackHeight,
+      min: kind == VideoAdjustKind.brightness ? 0.01 : 0.0,
+    );
+    setState(() {
+      _hudKind = kind;
+      _hudValue = next;
+      if (kind == VideoAdjustKind.brightness) {
+        _applyBrightness(next);
+      } else {
+        _volume = next;
+        if (next > 0.01) _lastNonZeroVolume = next;
+        if (_volumeSynced) _applyVolume(next);
+      }
+    });
+  }
+
+  void _onVideoVerticalDragEnd() {
+    if (_gestureKind == null) return;
+    _gestureKind = null;
+    _scheduleHudHide();
+  }
+
+  void _toggleAdjustPanel() {
+    _bumpControls();
+    final opening = !_adjustPanelOpen;
+    setState(() => _adjustPanelOpen = opening);
+    if (opening) {
+      _hideTimer?.cancel();
+      unawaited(_refreshVolume());
+    }
   }
 
   void _restoreSystemChrome() {
@@ -370,12 +594,14 @@ class _VideoPageState extends State<VideoPage> {
     });
     await previous?.dispose();
     if (!mounted) return;
+    _syncKeepScreenOn();
     await _init();
     if (mounted) setState(() => _advancing = false);
   }
 
-  /// 当前这段播完了：还有下一段就自动接上（整条微博连着看完）。
+  /// 当前这段播完了：还有下一段就自动接上（整条微博连着看完）；同时刷新常亮状态。
   void _onControllerTick() {
+    _syncKeepScreenOn();
     final controller = _controller;
     if (controller == null || !controller.value.isCompleted) return;
     if (_advancing || _index + 1 >= _videos.length) return;
@@ -533,6 +759,7 @@ class _VideoPageState extends State<VideoPage> {
           await controller.seekTo(startAt);
         }
         if (play) await controller.play();
+        _syncKeepScreenOn();
         return true;
       } on Object catch (e) {
         lastError = e;
@@ -583,6 +810,7 @@ class _VideoPageState extends State<VideoPage> {
         controller.play();
       }
     });
+    _syncKeepScreenOn();
   }
 
   void _startLongPressSpeed() {
@@ -916,6 +1144,30 @@ class _VideoPageState extends State<VideoPage> {
                     child: Center(child: _BoostSpeedBadge(rate: _boostRate!)),
                   ),
                 ),
+              if (_hudKind != null && _boostRate == null)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: topInset + 58,
+                  child: IgnorePointer(
+                    child: Center(
+                      child: _AdjustHud(kind: _hudKind!, value: _hudValue),
+                    ),
+                  ),
+                ),
+              if (_adjustPanelOpen && VideoDeviceControl.isSupported)
+                Positioned(
+                  right: 12 + MediaQuery.paddingOf(context).right,
+                  top: topInset + 56,
+                  child: _DeviceAdjustPanel(
+                    brightness: _brightness,
+                    volume: _volume,
+                    keepScreenOn: _keepScreenOn,
+                    onBrightnessChanged: (v) => setState(() => _applyBrightness(v)),
+                    onVolumeChanged: (v) => setState(() => _applyVolume(v)),
+                    onToggleMute: _toggleMute,
+                  ),
+                ),
               if (controller != null)
                 Positioned(
                   left: 0,
@@ -1058,6 +1310,18 @@ class _VideoPageState extends State<VideoPage> {
                     .copyWith(fontSize: 13, color: const Color(0xFFFFFFFF)),
               ),
             ),
+          if (VideoDeviceControl.isSupported)
+            IconButton(
+              onPressed: _toggleAdjustPanel,
+              tooltip: '亮度与音量',
+              icon: GlyphIcon(
+                HoboGlyphs.brightness,
+                size: 20,
+                color: _adjustPanelOpen
+                    ? context.colorScheme.primary
+                    : const Color(0xFFFFFFFF),
+              ),
+            ),
           IconButton(
             onPressed: _save,
             tooltip: '保存视频',
@@ -1114,40 +1378,70 @@ class _VideoPageState extends State<VideoPage> {
         ),
       );
     }
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      // 全屏里单击是「叫出 / 收起控件」，普通模式还是播放暂停。
-      onTap: _fullscreen ? _toggleControls : _toggle,
-      onLongPressStart: (_) {
-        _bumpControls();
-        _startLongPressSpeed();
-      },
-      onLongPressEnd: (_) => _endLongPressSpeed(),
-      onLongPressCancel: _endLongPressSpeed,
-      child: Center(
-        child: AspectRatio(
-          aspectRatio: controller.value.aspectRatio == 0
-              ? 16 / 9
-              : controller.value.aspectRatio,
-          // 播放状态要跟着控制器走：换清晰度后 play() 不会触发本页重建，
-          // 不监听的话暂停图标会一直挂在那儿。
-          child: ValueListenableBuilder<VideoPlayerValue>(
-            valueListenable: controller,
-            builder: (context, value, child) => Stack(
-              fit: StackFit.expand,
-              children: [
-                child!,
-                if (!value.isPlaying) const Center(child: _PlayOverlay()),
-                if (_loading)
-                  const Center(
-                    child: ActivityIndicator(
-                      size: 28,
-                      color: Color(0xFFFFFFFF),
+    return LayoutBuilder(
+      builder: (context, constraints) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        // 面板打开时点画面先收起面板，避免误触发暂停或藏栏。
+        onTap: () {
+          if (_adjustPanelOpen) {
+            setState(() => _adjustPanelOpen = false);
+            _bumpControls();
+            return;
+          }
+          if (_fullscreen) {
+            _toggleControls();
+          } else {
+            _toggle();
+          }
+        },
+        onLongPressStart: (_) {
+          if (_adjustPanelOpen) setState(() => _adjustPanelOpen = false);
+          _bumpControls();
+          _startLongPressSpeed();
+        },
+        onLongPressEnd: (_) => _endLongPressSpeed(),
+        onLongPressCancel: _endLongPressSpeed,
+        onVerticalDragStart: VideoDeviceControl.isSupported
+            ? (details) => _onVideoVerticalDragStart(
+                details,
+                constraints.maxWidth,
+                constraints.maxHeight,
+              )
+            : null,
+        onVerticalDragUpdate: VideoDeviceControl.isSupported
+            ? _onVideoVerticalDragUpdate
+            : null,
+        onVerticalDragEnd: VideoDeviceControl.isSupported
+            ? (_) => _onVideoVerticalDragEnd()
+            : null,
+        onVerticalDragCancel: VideoDeviceControl.isSupported
+            ? _onVideoVerticalDragEnd
+            : null,
+        child: Center(
+          child: AspectRatio(
+            aspectRatio: controller.value.aspectRatio == 0
+                ? 16 / 9
+                : controller.value.aspectRatio,
+            // 播放状态要跟着控制器走：换清晰度后 play() 不会触发本页重建，
+            // 不监听的话暂停图标会一直挂在那儿。
+            child: ValueListenableBuilder<VideoPlayerValue>(
+              valueListenable: controller,
+              builder: (context, value, child) => Stack(
+                fit: StackFit.expand,
+                children: [
+                  child!,
+                  if (!value.isPlaying) const Center(child: _PlayOverlay()),
+                  if (_loading)
+                    const Center(
+                      child: ActivityIndicator(
+                        size: 28,
+                        color: Color(0xFFFFFFFF),
+                      ),
                     ),
-                  ),
-              ],
+                ],
+              ),
+              child: VideoPlayer(controller),
             ),
-            child: VideoPlayer(controller),
           ),
         ),
       ),
@@ -1189,6 +1483,291 @@ class _BoostSpeedBadge extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// 竖滑亮度/音量时的顶部胶囊提示条：图标 + 进度条 + 百分比。
+class _AdjustHud extends StatelessWidget {
+  const _AdjustHud({required this.kind, required this.value});
+
+  final VideoAdjustKind kind;
+  final double value;
+
+  @override
+  Widget build(BuildContext context) {
+    final pct = (value.clamp(0.0, 1.0) * 100).round();
+    final glyph = switch (kind) {
+      VideoAdjustKind.brightness => HoboGlyphs.brightness,
+      VideoAdjustKind.volume =>
+        pct == 0 ? HoboGlyphs.volumeOff : HoboGlyphs.volumeOn,
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: const ShapeDecoration(
+        color: Color(0xB3000000),
+        shape: AppShape.full,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GlyphIcon(glyph, size: 16, color: const Color(0xFFFFFFFF)),
+          const SizedBox(width: 10),
+          SizedBox(
+            width: 84,
+            height: 3.5,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(2),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  const ColoredBox(color: Color(0x4DFFFFFF)),
+                  FractionallySizedBox(
+                    alignment: Alignment.centerLeft,
+                    widthFactor: value.clamp(0.0, 1.0).toDouble(),
+                    child: const ColoredBox(color: Color(0xFFFFFFFF)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          SizedBox(
+            width: 36,
+            child: Text(
+              '$pct%',
+              textAlign: TextAlign.right,
+              style: AppTextStyle.caption1
+                  .of(context)
+                  .copyWith(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: const Color(0xFFFFFFFF),
+                  ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 顶栏「亮度与音量」按钮展开的半透明控制面板：方便单手或鼠标精调。
+class _DeviceAdjustPanel extends StatelessWidget {
+  const _DeviceAdjustPanel({
+    required this.brightness,
+    required this.volume,
+    required this.keepScreenOn,
+    required this.onBrightnessChanged,
+    required this.onVolumeChanged,
+    required this.onToggleMute,
+  });
+
+  final double brightness;
+  final double volume;
+  final bool keepScreenOn;
+  final ValueChanged<double> onBrightnessChanged;
+  final ValueChanged<double> onVolumeChanged;
+  final VoidCallback onToggleMute;
+
+  @override
+  Widget build(BuildContext context) {
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final panelWidth = (screenWidth - 24).clamp(180.0, 268.0).toDouble();
+    final brightPct = (brightness.clamp(0.0, 1.0) * 100).round();
+    final volPct = (volume.clamp(0.0, 1.0) * 100).round();
+    return Container(
+      width: panelWidth,
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: ShapeDecoration(
+        color: const Color(0xCC111111),
+        shape: AppShape.lg.copyWith(
+          side: const BorderSide(color: Color(0x26FFFFFF)),
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _row(
+            context,
+            glyph: HoboGlyphs.brightness,
+            label: '亮度',
+            value: brightness,
+            min: 0.01,
+            pct: '$brightPct%',
+            onChanged: onBrightnessChanged,
+          ),
+          const SizedBox(height: 6),
+          _row(
+            context,
+            glyph: volPct == 0 ? HoboGlyphs.volumeOff : HoboGlyphs.volumeOn,
+            label: volPct == 0 ? '取消静音' : '静音',
+            value: volume,
+            min: 0.0,
+            pct: '$volPct%',
+            onIconTap: onToggleMute,
+            onChanged: onVolumeChanged,
+          ),
+          const SizedBox(height: 6),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              keepScreenOn ? '播放时屏幕常亮已开启 · 也可在画面左右竖滑' : '已暂停，允许自动息屏 · 可在画面左右竖滑',
+              style: AppTextStyle.caption1
+                  .of(context)
+                  .copyWith(
+                    fontSize: 10.5,
+                    color: const Color(0x99FFFFFF),
+                  ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _row(
+    BuildContext context, {
+    required Glyph glyph,
+    required String label,
+    required double value,
+    required double min,
+    required String pct,
+    required ValueChanged<double> onChanged,
+    VoidCallback? onIconTap,
+  }) {
+    final icon = SizedBox(
+      width: 30,
+      height: 30,
+      child: Center(
+        child: GlyphIcon(glyph, size: 18, color: const Color(0xFFFFFFFF)),
+      ),
+    );
+    return Row(
+      children: [
+        if (onIconTap != null)
+          Semantics(
+            button: true,
+            label: label,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onIconTap,
+              child: icon,
+            ),
+          )
+        else
+          icon,
+        const SizedBox(width: 4),
+        Expanded(
+          child: _LevelSlider(
+            value: value,
+            min: min,
+            onChanged: onChanged,
+          ),
+        ),
+        const SizedBox(width: 6),
+        SizedBox(
+          width: 34,
+          child: Text(
+            pct,
+            textAlign: TextAlign.right,
+            style: AppTextStyle.caption1
+                .of(context)
+                .copyWith(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: const Color(0xFFFFFFFF),
+                ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 纯白细滑块：自行接管横向拖动，防止外层跟手返回抢手势。
+class _LevelSlider extends StatelessWidget {
+  const _LevelSlider({
+    required this.value,
+    required this.min,
+    required this.onChanged,
+  });
+
+  final double value;
+  final double min;
+  final ValueChanged<double> onChanged;
+
+  void _emit(double dx, double width) {
+    if (width <= 0) return;
+    final ratio = (dx / width).clamp(0.0, 1.0).toDouble();
+    onChanged(min + (1.0 - min) * ratio);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ratio = ((value - min) / (1.0 - min)).clamp(0.0, 1.0).toDouble();
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        const height = 28.0;
+        const track = 3.5;
+        const thumb = 12.0;
+        final fill = (width * ratio).clamp(0.0, width).toDouble();
+        final thumbLeft = (fill - thumb / 2)
+            .clamp(0.0, (width - thumb).clamp(0.0, width))
+            .toDouble();
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragStart: (d) => _emit(d.localPosition.dx, width),
+          onHorizontalDragUpdate: (d) => _emit(d.localPosition.dx, width),
+          onHorizontalDragEnd: (_) {},
+          onHorizontalDragCancel: () {},
+          onTapDown: (d) => _emit(d.localPosition.dx, width),
+          child: SizedBox(
+            height: height,
+            child: Stack(
+              children: [
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: (height - track) / 2,
+                  height: track,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: const Color(0x4DFFFFFF),
+                      borderRadius: BorderRadius.circular(track / 2),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: 0,
+                  top: (height - track) / 2,
+                  height: track,
+                  width: fill,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFFFFF),
+                      borderRadius: BorderRadius.circular(track / 2),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: thumbLeft,
+                  top: (height - thumb) / 2,
+                  width: thumb,
+                  height: thumb,
+                  child: const DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Color(0xFFFFFFFF),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

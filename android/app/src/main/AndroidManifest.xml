@@ -5,6 +5,8 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28"/>
+    <!-- 应用内更新下载完 APK 后调起系统安装器（Android 8+ 由用户在系统设置按应用授权）。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <!-- 平板 / 折叠屏 / 分屏：屏幕怎么变都别重建 Activity，交给 Flutter 按新 MediaQuery 重排。
          大屏声明同时是 Google Play 的要求。 -->
     <supports-screens
@@ -22,6 +24,7 @@
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:usesCleartextTraffic="false"
+        android:enableOnBackInvokedCallback="true"
         android:resizeableActivity="true">
         <!-- 桌面入口不在这里：MAIN/LAUNCHER 挂在下面两个 activity-alias 上，
              这样设置里才能换图标形状。显式 `am start -n com.hobo.app/.MainActivity`
@@ -72,6 +75,15 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
         <!-- 真机 release/profile 开启 Impeller，debug（模拟器调试）回退 Skia，由 build.gradle.kts 注入。 -->
         <meta-data
             android:name="io.flutter.embedding.android.EnableImpeller"

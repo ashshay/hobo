@@ -6,6 +6,13 @@ import '../data/settings.dart';
 /// 默认强调色：prism 的蓝。
 const defaultAccent = Color(0xFF0A84FF);
 
+/// 应用启动时采到的系统 Monet 壁纸种子色，供外观设置页与欢迎页展示真实预览色点。
+Color? systemMonetLightSeed;
+Color? systemMonetDarkSeed;
+
+Color? systemMonetSeed({required bool dark}) =>
+    dark ? systemMonetDarkSeed : systemMonetLightSeed;
+
 /// 浅色模式的页面底色跟着 prism 的 surfaceContainer 走，这里只在系统色偏暗时兜底。
 ///
 /// 色相循环的周期与步长：36 秒走完一整圈，每 600ms 走 6°。
@@ -31,7 +38,9 @@ int accentArgbAt(int configured, {required bool dark, DateTime? now}) {
   if (configured == accentHueCycle) {
     return hueCycleArgb(hueCycleStepAt(now ?? DateTime.now()), dark: dark);
   }
-  if (configured == 0) return defaultAccent.toARGB32();
+  if (configured == 0) {
+    return (systemMonetSeed(dark: dark) ?? defaultAccent).toARGB32();
+  }
   return configured | 0xFF000000;
 }
 
@@ -107,26 +116,33 @@ int? parseArgbHex(String text) {
 
 /// 应用主题。light / dark 各一份；强调色变了就是新的一份。
 ///
-/// [style] 是 prism 的四档配色风格；默认 [ColorStyle.soft]。
+/// [style] 是 MD Glass 配色风格；Prism 默认 [ColorStyle.soft]，M3 默认 [ColorStyle.expressive]。
 ///
-/// [exactAccent] 是 Monet 从壁纸取到的强调色：给了它就直接当 `primary` 用，
-/// 不再让配色算法从种子色重新推一档（那样推出来的颜色和系统强调色总有偏差）。
+/// [exactAccent] 是 Monet 从壁纸取到的强调色：Prism 下直接当 `primary` 用，
+/// M3 下交由 HCT `DynamicScheme` 推导，避免破坏 `primaryContainer` / `onPrimary` 对比度。
 ///
 /// [backdrop] 为真表示全局正铺着自定义背景图：页面 / 卡片各层表面转成半透明，
-/// 让底下的背景图透出来。层级仍按 [SurfaceLevel] 递增，只是把不透明度让出一部分。
+/// 让底下的背景图透出来。M3 下使用纯半透明 5 阶 Tonal 色阶（72%–92%），不叠加组件级模糊。
 ThemeData hoboTheme({
   required Brightness brightness,
   required int accentArgb,
   ColorStyle style = ColorStyle.soft,
+  UiStyle uiStyle = UiStyle.prism,
+  double contrastLevel = 0.0,
+  bool pureBlack = false,
   Color? exactAccent,
   bool backdrop = false,
 }) {
+  final isM3 = uiStyle == UiStyle.material3;
   var scheme = seededColorScheme(
     seedColor: Color(accentArgb),
     brightness: brightness,
     style: style,
+    uiStyle: uiStyle,
+    contrastLevel: contrastLevel,
+    pureBlack: pureBlack,
   );
-  if (exactAccent != null && style != ColorStyle.monochrome) {
+  if (!isM3 && exactAccent != null && style != ColorStyle.monochrome) {
     // 只换强调色本身：容器色仍由同一颗种子推出来，和它同色相，不会打架。
     scheme = scheme.copyWith(
       primary: exactAccent,
@@ -135,11 +151,12 @@ ThemeData hoboTheme({
     );
   }
   if (backdrop) {
-    scheme = _withBackdropSurfaces(scheme);
+    scheme = _withBackdropSurfaces(scheme, isM3: isM3);
   }
   return ThemeData(
     colorScheme: scheme,
-    scaffoldBackgroundColor: SurfaceLevel.page.colorOf(scheme),
+    uiStyle: uiStyle,
+    scaffoldBackgroundColor: SurfaceLevel.page.colorOf(scheme, m3: isM3),
     fontFamily: null,
     fontFamilyFallback: const [
       'PingFang SC',
@@ -154,24 +171,42 @@ ThemeData hoboTheme({
 /// 楼中楼背景的 Monet 取色：在当前表面层级的底色上叠一层由主题种子色生成的
 /// 灰调容器（[ColorScheme.secondaryContainer]）。
 ///
-/// 与 TiebaFrosted v1.5.1（build 2037）保持同一套算法：
+/// 与 TiebaFrosted 2.0 保持同一套算法：
 /// 主色容器彩度过高，大块铺底会抢眼；这里改用同一种子色里彩度更低的
-/// `secondaryContainer` 并压低叠加比例（浅色 0.42、深色 0.36），只留一点主题色调。
-Color monetSubPostSurface(ColorScheme scheme, SurfaceLevel level) {
-  final base = level.colorOf(scheme);
+/// `secondaryContainer` 并压低叠加比例，只留一点主题色调。
+Color monetSubPostSurface(
+  ColorScheme scheme,
+  SurfaceLevel level, {
+  bool isM3 = false,
+}) {
+  final base = isM3 ? scheme.surfaceContainerHigh : level.colorOf(scheme);
   final dark = scheme.brightness == Brightness.dark;
   return Color.alphaBlend(
-    scheme.secondaryContainer.withValues(alpha: dark ? 0.36 : 0.42),
+    scheme.secondaryContainer.withValues(
+      alpha: isM3 ? (dark ? 0.24 : 0.28) : (dark ? 0.36 : 0.42),
+    ),
     base,
   );
 }
 
-/// 背景图模式下的半透明表面：页 < 卡片 < 浮层依次更实，文字对比度不靠纯色硬撑。
-ColorScheme _withBackdropSurfaces(ColorScheme scheme) {
+/// 背景图模式下的半透明表面：
+/// - Prism：页 < 卡片 < 浮层依次更实，保证底图可见且文字对比度不靠纯色硬撑；
+/// - M3 Expressive：纯半透明 5 阶 Tonal 色阶（72%–92%），不叠加组件级模糊。
+ColorScheme _withBackdropSurfaces(ColorScheme scheme, {bool isM3 = false}) {
   Color a(Color color, double alpha) =>
       color.withValues(alpha: (color.a * alpha).clamp(0.0, 1.0));
-  // 页面只叠一层（壳层与内容列在背景图模式下是透明的），所以页面本身要
-  // 透得更多，让背景图看得见；卡片再实一档，保证文字对比度。
+  if (isM3) {
+    return scheme.copyWith(
+      surface: a(scheme.surface, 0.72),
+      surfaceDim: a(scheme.surfaceDim, 0.70),
+      surfaceBright: a(scheme.surfaceBright, 0.88),
+      surfaceContainerLowest: a(scheme.surfaceContainerLowest, 0.66),
+      surfaceContainerLow: a(scheme.surfaceContainerLow, 0.74),
+      surfaceContainer: a(scheme.surfaceContainer, 0.80),
+      surfaceContainerHigh: a(scheme.surfaceContainerHigh, 0.88),
+      surfaceContainerHighest: a(scheme.surfaceContainerHighest, 0.92),
+    );
+  }
   return scheme.copyWith(
     surface: a(scheme.surface, 0.70),
     surfaceDim: a(scheme.surfaceDim, 0.68),

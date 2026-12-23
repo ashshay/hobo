@@ -1126,17 +1126,8 @@ class AboutPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final settings = context.watch<Settings>();
-    return HoboPage(
-      title: '关于',
-      leading: const HoboBackButton(),
-      body: ListView(
-        padding: EdgeInsets.fromLTRB(
-          16,
-          pageTopInset(context),
-          16,
-          pageBottomInset(context),
-        ),
-        children: [
+    final isM3 = context.isM3;
+    final items = <Widget>[
           const SizedBox(height: 12),
           Center(
             child: Column(
@@ -1163,8 +1154,8 @@ class AboutPage extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 24),
                   child: Text(
-                    'Hobo 是一个第三方微博客户端。界面基于 FlClash 的 prism_ui，'
-                    '底栏、卡片、弹层与转场与 prism 设计语言保持一致。',
+                    'Hobo 是一个第三方微博客户端。界面采用 MD Glass 设计体系'
+                    '（Prism 液态玻璃 × Material 3 Expressive），底层基于 FlClash 的 prism_ui。',
                     textAlign: TextAlign.center,
                     style: AppTextStyle.footnote.of(context).copyWith(
                       fontSize: 13,
@@ -1176,13 +1167,25 @@ class AboutPage extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 12),
+          HoboSection(
+            title: 'MD Glass 2.0',
+            children: [
+              HoboRow(
+                title: '重温 2.0 欢迎页与使用指南',
+                subtitle: '双风格实时对比与首次使用效率贴士',
+                leading: const GlyphIcon(Glyphs.sparkles, size: 20),
+                showChevron: true,
+                onPressed: () => openV2Onboarding(context),
+              ),
+            ],
+          ),
           HoboSection(
             title: '信息',
             children: [
               HoboRow(
                 title: '开源组件',
-                subtitle: 'prism_ui · dio · provider · video_player',
+                subtitle: 'MD Glass (prism_ui) · dio · provider · video_player',
                 leading: const GlyphIcon(HoboGlyphs.info, size: 20),
                 onPressed: () {
                   Clipboard.setData(
@@ -1217,15 +1220,56 @@ class AboutPage extends StatelessWidget {
           const SizedBox(height: 20),
           Center(
             child: Text(
-              'Made with prism_ui',
+              'Made with MD Glass',
               style: AppTextStyle.caption1.of(context).copyWith(
                 fontSize: 11,
                 color: context.colorScheme.onSurfaceVariant,
               ),
             ),
           ),
-        ],
+        ];
+
+    if (isM3) {
+      return PrismScaffold(
+        bar: const _AboutZeroAppBar(),
+        body: CustomScrollView(
+          slivers: [
+            const M3CollapsingAppBarSliver(
+              title: '关于',
+              leading: HoboBackButton(),
+              size: M3AppBarSize.large,
+            ),
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(0, 8, 0, pageBottomInset(context)),
+              sliver: SliverList.list(children: items),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return HoboPage(
+      title: '关于',
+      leading: const HoboBackButton(),
+      body: ListView(
+        padding: EdgeInsets.fromLTRB(
+          0,
+          pageTopInset(context),
+          0,
+          pageBottomInset(context),
+        ),
+        children: items,
       ),
     );
   }
+}
+
+class _AboutZeroAppBar extends StatelessWidget implements PreferredSizeWidget {
+  const _AboutZeroAppBar();
+
+  @override
+  Size get preferredSize => Size.zero;
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
 }

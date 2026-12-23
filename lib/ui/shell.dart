@@ -15,6 +15,7 @@ import '../platform_support.dart';
 import 'chrome.dart';
 import 'pages/feed_page.dart';
 import 'pages/messages_page.dart';
+import 'pages/onboarding_page.dart';
 import 'pages/profile_page.dart';
 import 'pages/search_page.dart';
 import 'routes.dart';
@@ -132,7 +133,7 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
       settings.applySkippedUpdate(info.version);
     }
     if (action.update) {
-      await openReleasePage(context, info);
+      await startAppUpdate(context, info);
     }
   }
 
@@ -253,6 +254,8 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
           ),
         );
     final (
+      :uiStyle,
+      :v2WelcomeShown,
       :profileTabAvatar,
       :blurEffects,
       :dockGlassStyle,
@@ -264,6 +267,8 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
         .select<
           Settings,
           ({
+            UiStyle uiStyle,
+            bool v2WelcomeShown,
             bool profileTabAvatar,
             bool blurEffects,
             DockGlassPreset dockGlassStyle,
@@ -274,6 +279,8 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
           })
         >(
           (s) => (
+            uiStyle: s.uiStyle,
+            v2WelcomeShown: s.v2WelcomeShown,
             profileTabAvatar: s.profileTabAvatar,
             blurEffects: s.blurEffects,
             dockGlassStyle: s.dockGlassStyle,
@@ -283,6 +290,11 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
             backdrop: storedImageExists(s.backgroundImagePath),
           ),
         );
+    if (!v2WelcomeShown) {
+      return const OnboardingPage();
+    }
+    final isM3 = uiStyle == UiStyle.material3;
+    final disabled = context.disableAnimations;
     final dockAvatar = profileTabAvatar && hasSession ? ownAvatar : '';
     final pages = <Widget>[
       FeedPage(key: ValueKey('feed-$uid')),
@@ -292,7 +304,23 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
           ? ProfilePage(key: ValueKey('me-$uid'), showBack: false)
           : const _GuestMePage(),
     ];
-    final tabs = IndexedStack(index: _index, children: pages);
+    final tabs = _TabCrossFadeHost(isM3: isM3, index: _index, children: pages);
+    final feedFab = isM3 && _index == 0
+        ? FloatingActionButton(
+            tooltip: '发微博（长按打开草稿箱）',
+            onPressed: () async {
+              final chrome = context.read<ChromeController>();
+              final published = await openCompose(context);
+              if (published == true && mounted) {
+                chrome
+                  ..setHidden(false)
+                  ..requestHomeRefresh();
+              }
+            },
+            onLongPress: () => openDrafts(context),
+            icon: const GlyphIcon(HoboGlyphs.edit, size: 24),
+          )
+        : null;
     // 10 寸以上的平板（短边 ≥ 600dp 且够宽）把详情放右栏：左列表点一条，
     // 右栏就地展开，来回比较不用退页面。手机形态这个分支不存在。
     final twoPane = context.canShowTwoPane;
@@ -314,7 +342,7 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
         // 否则壳层 + 页面两层叠起来背景图几乎透不出来。
         color: backdrop
             ? const Color(0x00000000)
-            : SurfaceLevel.page.colorOf(context.colorScheme),
+            : SurfaceLevel.page.colorOf(context.colorScheme, m3: isM3),
         child: AdaptiveShellScaffold(
           body: buildShellContent(
             twoPane: twoPane,
@@ -350,6 +378,7 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
           onLongPress: _onNavLongPress,
           // 双栏时两栏各自够窄，再把整对框进 840 的内容列只会浪费平板给的空间。
           capped: !twoPane,
+          floatingActionButton: feedFab,
           tintSelection:
               blurEffects && dockGlassStyle == DockGlassPreset.crystal,
           glassStyle: glassStyle,
@@ -360,20 +389,87 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
             child: dock,
             builder: (_, hidden, child) {
               final hide = hidden && autoHideBottomBar;
-              return AnimatedSlide(
-                offset: hide ? const Offset(0, 1) : Offset.zero,
-                duration: const Duration(milliseconds: 220),
-                curve: Curves.easeOutCubic,
-                child: AnimatedLiquidGlassFade(
-                  opacity: hide ? 0 : 1,
-                  duration: const Duration(milliseconds: 160),
-                  child: child,
+              return IgnorePointer(
+                ignoring: hide,
+                child: HoboSlideHidden(
+                  hidden: hide,
+                  offset: const Offset(0, 1),
+                  duration: disabled
+                      ? Duration.zero
+                      : const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  child: isM3
+                      ? child!
+                      : AnimatedLiquidGlassFade(
+                          opacity: hide ? 0 : 1,
+                          duration: disabled
+                              ? Duration.zero
+                              : const Duration(milliseconds: 160),
+                          child: child,
+                        ),
                 ),
               );
             },
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 保留 [IndexedStack] 保活状态；M3 下切 Tab 触发 180ms 轻量 Fade-Through。
+class _TabCrossFadeHost extends StatefulWidget {
+  const _TabCrossFadeHost({
+    required this.isM3,
+    required this.index,
+    required this.children,
+  });
+
+  final bool isM3;
+  final int index;
+  final List<Widget> children;
+
+  @override
+  State<_TabCrossFadeHost> createState() => _TabCrossFadeHostState();
+}
+
+class _TabCrossFadeHostState extends State<_TabCrossFadeHost>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _fade = AnimationController(
+    vsync: this,
+    duration: M3Motion.fadeThroughDuration,
+    value: 1,
+  );
+
+  @override
+  void didUpdateWidget(covariant _TabCrossFadeHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isM3 &&
+        oldWidget.index != widget.index &&
+        !context.disableAnimations) {
+      _fade.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _fade.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final stack = IndexedStack(
+      index: widget.index,
+      children: widget.children,
+    );
+    if (!widget.isM3 || context.disableAnimations) return stack;
+    return FadeTransition(
+      opacity: CurvedAnimation(
+        parent: _fade,
+        curve: Easing.emphasizedDecelerate,
+      ),
+      child: stack,
     );
   }
 }

@@ -367,6 +367,12 @@ class Settings extends ChangeNotifier {
   double _dockFrostAmount = defaultDockFrostAmount;
   double _dockRefractionAmount = defaultDockRefractionAmount;
   ColorStyle _colorStyle = ColorStyle.soft;
+  ColorStyle _m3ColorStyle = ColorStyle.expressive;
+  UiStyle _uiStyle = UiStyle.prism;
+  bool _pureBlack = false;
+  M3ContrastLevel _contrastLevel = M3ContrastLevel.standard;
+  bool _v2WelcomeShown = false;
+  bool _predictiveBack = true;
   List<int> _accentPalette = const [];
   double _cornerScale = 1.0;
   bool _reduceMotion = false;
@@ -563,6 +569,17 @@ class Settings extends ChangeNotifier {
       // 旧版只有「卡片跟随壁纸取色」一个开关，读到 true 迁移成 tinted。
       _colorStyle = ColorStyle.tinted;
     }
+    _uiStyle = UiStyle.fromIndex(_readIntOrNull('ui_style'));
+    _pureBlack = _readBool('pure_black', false);
+    _contrastLevel = M3ContrastLevel.fromIndex(
+      _readIntOrNull('contrast_level'),
+    );
+    _v2WelcomeShown = _readBool('v2_welcome_shown', false);
+    _predictiveBack = _readBool('predictive_back', true);
+    final m3StyleIdx = _readIntOrNull('m3_color_style');
+    _m3ColorStyle = m3StyleIdx == null
+        ? ColorStyle.expressive
+        : ColorStyle.values[m3StyleIdx.clamp(0, ColorStyle.values.length - 1)];
     final glassIdx = _readIntOrNull('liquid_glass');
     _liquidGlass = glassIdx == null
         ? LiquidGlassLevel.standard
@@ -707,7 +724,17 @@ class Settings extends ChangeNotifier {
   double get dockFrostAmount => _dockFrostAmount;
   double get dockRefractionAmount => _dockRefractionAmount;
   LiquidGlassLevel get liquidGlass => _liquidGlass;
+  UiStyle get uiStyle => _uiStyle;
+  bool get isM3 => _uiStyle == UiStyle.material3;
+  bool get pureBlack => _pureBlack;
+  M3ContrastLevel get contrastLevel => _contrastLevel;
+  bool get v2WelcomeShown => _v2WelcomeShown;
+  bool get predictiveBack => _predictiveBack;
   ColorStyle get colorStyle => _colorStyle;
+  ColorStyle get m3ColorStyle => _m3ColorStyle;
+
+  /// 当前设计风格实际生效的配色方案（Prism 读 `color_style`，M3 读 `m3_color_style`）。
+  ColorStyle get activeColorStyle => isM3 ? _m3ColorStyle : _colorStyle;
   List<int> get accentPalette => List.unmodifiable(_accentPalette);
   double get cornerScale => _cornerScale;
   bool get reduceMotion => _reduceMotion;
@@ -759,7 +786,7 @@ class Settings extends ChangeNotifier {
           : const NavigationDockGlassStyle.prism();
 
   /// 卡片背景是否也跟随壁纸取色（Monet 色调）。
-  bool get monetCards => _colorStyle == ColorStyle.tinted;
+  bool get monetCards => activeColorStyle == ColorStyle.tinted;
   bool get confirmLike => _confirmLike;
   CommentStyle get commentStyle => _commentStyle;
 
@@ -916,6 +943,56 @@ class Settings extends ChangeNotifier {
     if (_colorStyle == value) return;
     _colorStyle = value;
     _prefs.setInt('color_style', value.index);
+    notifyListeners();
+  }
+
+  void applyM3ColorStyle(ColorStyle value) {
+    if (_m3ColorStyle == value) return;
+    _m3ColorStyle = value;
+    _prefs.setInt('m3_color_style', value.index);
+    notifyListeners();
+  }
+
+  void applyActiveColorStyle(ColorStyle value) {
+    if (isM3) {
+      applyM3ColorStyle(value);
+    } else {
+      applyColorStyle(value);
+    }
+  }
+
+  void applyUiStyle(UiStyle value) {
+    if (_uiStyle == value) return;
+    _uiStyle = value;
+    _prefs.setInt('ui_style', value.index);
+    notifyListeners();
+  }
+
+  void applyPureBlack(bool value) {
+    if (_pureBlack == value) return;
+    _pureBlack = value;
+    _prefs.setBool('pure_black', value);
+    notifyListeners();
+  }
+
+  void applyContrastLevel(M3ContrastLevel value) {
+    if (_contrastLevel == value) return;
+    _contrastLevel = value;
+    _prefs.setInt('contrast_level', value.index);
+    notifyListeners();
+  }
+
+  void applyV2WelcomeShown(bool value) {
+    if (_v2WelcomeShown == value) return;
+    _v2WelcomeShown = value;
+    _prefs.setBool('v2_welcome_shown', value);
+    notifyListeners();
+  }
+
+  void applyPredictiveBack(bool value) {
+    if (_predictiveBack == value) return;
+    _predictiveBack = value;
+    _prefs.setBool('predictive_back', value);
     notifyListeners();
   }
 

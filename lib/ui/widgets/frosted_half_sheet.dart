@@ -4,7 +4,9 @@ import 'dart:ui' show lerpDouble;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/widgets.dart';
-import 'package:prism_ui/prism_ui.dart';
+import 'package:prism_ui/prism_ui.dart' hide PredictiveBackHost;
+
+import '../predictive_back.dart';
 
 /// 半屏弹窗的非线性物理参数与几何计算工具（移植自 TiebaFrosted）。
 abstract final class HalfSheetPhysics {
@@ -192,7 +194,9 @@ Future<T?> showFrostedHalfSheet<T>({
   return navigator.push<T>(
     FrostedHalfSheetRoute<T>(
       builder: builder,
-      barrierColor: context.colorScheme.modalScrim,
+      barrierColor: context.isM3
+          ? context.colorScheme.m3Scrim
+          : context.colorScheme.modalScrim,
       barrierLabel: UiLocalizations.of(context).close,
       barrierDismissible: barrierDismissible,
       initialHeightFactor: initialHeightFactor,
@@ -612,23 +616,28 @@ class _FrostedHalfSheetHostState<T> extends State<_FrostedHalfSheetHost<T>>
     _halfHeight = metrics.halfHeight;
     _expandedHeight = metrics.expandedHeight;
 
-    final sheetSurfaceColor = isDark
-        ? SurfaceLevel.page.colorOf(scheme)
-        : SurfaceLevel.card.colorOf(scheme);
-    final borderColor = scheme.outlineVariant.withValues(
-      alpha: isDark ? 0.36 : 0.28,
-    );
+    final isM3 = context.isM3;
+    final sheetSurfaceColor = isM3
+        ? scheme.surfaceContainerLow
+        : (isDark
+              ? SurfaceLevel.page.colorOf(scheme)
+              : SurfaceLevel.card.colorOf(scheme));
+    final borderColor = isM3
+        ? const Color(0x00000000)
+        : scheme.outlineVariant.withValues(alpha: isDark ? 0.36 : 0.28);
     final shadowColor = Color.fromARGB(isDark ? 92 : 34, 0, 0, 0);
 
     final sheetChild = RepaintBoundary(
       child: MediaQuery.removeViewInsets(
         context: context,
         removeBottom: true,
-        child: HalfSheetScope(
-          controller: _sheetController,
-          child: SurfaceScope(
-            level: SurfaceLevel.page,
-            child: Builder(builder: route.builder),
+        child: PredictiveBackHost(
+          child: HalfSheetScope(
+            controller: _sheetController,
+            child: SurfaceScope(
+              level: SurfaceLevel.page,
+              child: Builder(builder: route.builder),
+            ),
           ),
         ),
       ),
@@ -691,12 +700,24 @@ class _FrostedHalfSheetHostState<T> extends State<_FrostedHalfSheetHost<T>>
                     ? (clampedP > 0 ? 1.0 : 0.0)
                     : (clampedP / 0.45).clamp(0.0, 1.0);
 
-                final shape = RoundedSuperellipseBorder(
-                  borderRadius: BorderRadius.vertical(
-                    top: Radius.circular(topCorner),
-                  ),
-                  side: BorderSide(color: borderColor, width: 0.6),
-                );
+                final shape = isM3
+                    ? RoundedRectangleBorder(
+                        borderRadius: BorderRadius.vertical(
+                          top: Radius.circular(
+                            lerpDouble(
+                              context.corner(20),
+                              context.corner(M3Corner.xl),
+                              clampedP,
+                            )!,
+                          ),
+                        ),
+                      )
+                    : RoundedSuperellipseBorder(
+                        borderRadius: BorderRadius.vertical(
+                          top: Radius.circular(topCorner),
+                        ),
+                        side: BorderSide(color: borderColor, width: 0.6),
+                      );
 
                 return ConstrainedBox(
                   constraints: BoxConstraints(maxWidth: metrics.maxWidth),
@@ -767,6 +788,7 @@ class FrostedHalfSheetHandle extends StatelessWidget {
     final scheme = context.colorScheme;
     final disableAnimations = context.disableAnimations;
 
+    final isM3 = context.isM3;
     Widget buildPill(bool dragging) {
       return Center(
         child: Padding(
@@ -776,11 +798,11 @@ class FrostedHalfSheetHandle extends StatelessWidget {
                 ? Duration.zero
                 : const Duration(milliseconds: 180),
             curve: Curves.easeOutCubic,
-            width: dragging ? 46 : 36,
+            width: isM3 ? (dragging ? 44 : 32) : (dragging ? 46 : 36),
             height: 4,
             decoration: ShapeDecoration(
               color: scheme.onSurfaceVariant.withValues(
-                alpha: dragging ? 0.58 : 0.32,
+                alpha: isM3 ? (dragging ? 0.65 : 0.40) : (dragging ? 0.58 : 0.32),
               ),
               shape: AppShape.full,
             ),

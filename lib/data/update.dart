@@ -15,6 +15,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import '../platform_support.dart';
 import 'native_http.dart';
 import 'settings.dart';
+import 'update_downloader.dart';
 
 class UpdateInfo {
   const UpdateInfo({
@@ -24,6 +25,8 @@ class UpdateInfo {
     this.name = '',
     this.pageUrl = '',
     this.downloadUrl = '',
+    this.fileName = '',
+    this.sha256 = '',
     this.size = 0,
     this.prerelease = false,
     this.publishedAt = '',
@@ -40,6 +43,12 @@ class UpdateInfo {
   /// 当前平台的安装包附件直链（Android 为 APK，iOS 为正式发布的 IPA）；
   /// 没有对应附件时为空串，仍可通过 [pageUrl] 打开 Release 页。
   final String downloadUrl;
+
+  /// 附件文件名（例如 `hobo-2.1.0-arm64.apk`），供内建下载器保存使用。
+  final String fileName;
+
+  /// GitHub Release 附件提供的 SHA-256 摘要（小写 64 位十六进制），空串表示无摘要。
+  final String sha256;
   final int size;
   final bool prerelease;
   final String publishedAt;
@@ -101,11 +110,11 @@ abstract final class Updater {
   /// 自动检查网络节流间隔：6 小时内优先复用本地缓存结果，避免频繁打 GitHub 接口。
   static const autoCheckInterval = Duration(hours: 6);
 
-  /// 界面上显示的版本号，跟 `pubspec.yaml` 的 `version: 1.21.0+41` 对齐。
-  static const displayVersion = '1.21.0';
+  /// 界面上显示的版本号，跟 `pubspec.yaml` 的 `version: 2.0.1+43` 对齐。
+  static const displayVersion = '2.0.1';
 
   /// 跟 pubspec 的 `+N` 对齐。同一个版本号会反复出包，靠它区分是哪一次构建。
-  static const buildNumber = '41';
+  static const buildNumber = '43';
 
   /// `1.09（build 11）`
   static const versionLabel = '$displayVersion（build $buildNumber）';
@@ -133,14 +142,19 @@ abstract final class Updater {
     String? currentVersionOverride,
     int? nowMillis,
     bool? forIOS,
+    List<String>? supportedAbisOverride,
   }) async {
     final current = currentVersionOverride ?? await currentVersion();
     final ios = forIOS ?? hoboIsIOS;
+    final abis = ios
+        ? const <String>[]
+        : (supportedAbisOverride ?? await UpdateInstaller.getSupportedAbis());
     UpdateInfo? parse(String body) => parseLatest(
       body,
       current,
       includePrerelease: includePrerelease,
       forIOS: ios,
+      supportedAbis: abis,
     );
     if (!force && !settings.autoCheckUpdate) {
       return UpdateCheckResult(currentVersion: current);
@@ -222,16 +236,22 @@ abstract final class Updater {
     String current, {
     bool includePrerelease = false,
     bool? forIOS,
+    List<String>? supportedAbisOverride,
   }) async {
     if (releasesUrl.isEmpty) return null;
     try {
       final response = await _fetchReleaseList();
       if (response.statusCode != HttpStatus.ok) return null;
+      final ios = forIOS ?? hoboIsIOS;
+      final abis = ios
+          ? const <String>[]
+          : (supportedAbisOverride ?? await UpdateInstaller.getSupportedAbis());
       return parseLatest(
         response.body,
         current,
         includePrerelease: includePrerelease,
-        forIOS: forIOS ?? hoboIsIOS,
+        forIOS: ios,
+        supportedAbis: abis,
       );
     } on Object {
       return null;
@@ -315,6 +335,7 @@ abstract final class Updater {
     String current, {
     bool includePrerelease = false,
     bool forIOS = false,
+    List<String> supportedAbis = const [],
   }) {
     if (body.trim().isEmpty) return null;
     final Object? decoded;
@@ -336,7 +357,11 @@ abstract final class Updater {
     UpdateInfo? best;
     for (final item in items) {
       if (item is! Map) continue;
-      final info = fromRelease(item, forIOS: forIOS);
+      final info = fromRelease(
+        item,
+        forIOS: forIOS,
+        supportedAbis: supportedAbis,
+      );
       if (info == null) continue;
       if (!includePrerelease && info.prerelease) continue;
       if (compareVersions(info.version, baseline) <= 0) continue;
@@ -351,6 +376,7 @@ abstract final class Updater {
   static UpdateInfo? fromRelease(
     Map<dynamic, dynamic> release, {
     bool forIOS = false,
+    List<String> supportedAbis = const [],
   }) {
     if (release['draft'] == true) return null;
     final tag = release['tag_name']?.toString().trim() ?? '';
@@ -359,19 +385,19 @@ abstract final class Updater {
     if (version.isEmpty) return null;
 
     var downloadUrl = '';
+    var fileName = '';
+    var sha256 = '';
     var size = 0;
     final assets = release['assets'];
-    final packageSuffix = forIOS ? '.ipa' : '.apk';
     if (assets is List) {
-      for (final asset in assets) {
-        if (asset is! Map) continue;
-        final name = asset['name']?.toString().toLowerCase() ?? '';
-        if (!name.endsWith(packageSuffix)) continue;
-        final url = asset['browser_download_url']?.toString().trim() ?? '';
-        if (url.isEmpty) continue;
-        downloadUrl = url;
-        size = int.tryParse(asset['size']?.toString() ?? '') ?? 0;
-        break;
+      final picked = forIOS
+          ? _selectFirstAssetBySuffix(assets, '.ipa')
+          : selectBestApkAsset(assets, supportedAbis: supportedAbis);
+      if (picked != null) {
+        downloadUrl = picked['browser_download_url']?.toString().trim() ?? '';
+        fileName = picked['name']?.toString().trim() ?? '';
+        sha256 = parseSha256Digest(picked['digest']?.toString());
+        size = int.tryParse(picked['size']?.toString() ?? '') ?? 0;
       }
     }
 
@@ -388,10 +414,76 @@ abstract final class Updater {
       notes: release['body']?.toString().trim() ?? '',
       pageUrl: pageUrl,
       downloadUrl: downloadUrl,
+      fileName: fileName,
+      sha256: sha256,
       size: size,
       prerelease: prerelease,
       publishedAt: release['published_at']?.toString() ?? '',
     );
+  }
+
+  static Map<dynamic, dynamic>? _selectFirstAssetBySuffix(
+    List<dynamic> assets,
+    String suffix,
+  ) {
+    for (final asset in assets) {
+      if (asset is! Map) continue;
+      final name = asset['name']?.toString().toLowerCase() ?? '';
+      if (!name.endsWith(suffix)) continue;
+      final url = asset['browser_download_url']?.toString().trim() ?? '';
+      if (url.isNotEmpty) return asset;
+    }
+    return null;
+  }
+
+  /// 从多附件 Release 中按设备 ABI 挑选最合适的 APK（优先匹配 ABI，其次 universal，最后任意 APK）。
+  static Map<dynamic, dynamic>? selectBestApkAsset(
+    List<dynamic> assets, {
+    List<String> supportedAbis = const [],
+  }) {
+    final candidates = <Map<dynamic, dynamic>>[
+      for (final asset in assets)
+        if (asset is Map &&
+            (asset['name']?.toString().toLowerCase().endsWith('.apk') ??
+                false) &&
+            (asset['browser_download_url']?.toString().trim().isNotEmpty ??
+                false))
+          asset,
+    ];
+    if (candidates.isEmpty) return null;
+
+    bool matchesAbi(String name, String abi) {
+      final lower = name.toLowerCase();
+      return switch (abi.toLowerCase()) {
+        'arm64-v8a' => lower.contains('arm64') || lower.contains('aarch64'),
+        'armeabi-v7a' =>
+          lower.contains('armeabi-v7a') ||
+              lower.contains('armv7') ||
+              lower.contains('arm32'),
+        'x86_64' => lower.contains('x86_64') || lower.contains('x64'),
+        'x86' => lower.contains('x86') && !lower.contains('x86_64'),
+        _ => lower.contains(abi.toLowerCase()),
+      };
+    }
+
+    for (final abi in supportedAbis) {
+      for (final asset in candidates) {
+        final name = asset['name']?.toString() ?? '';
+        if (matchesAbi(name, abi)) return asset;
+      }
+    }
+    for (final asset in candidates) {
+      final name = asset['name']?.toString().toLowerCase() ?? '';
+      if (name.contains('universal')) return asset;
+    }
+    if (supportedAbis.isEmpty) {
+      for (final asset in candidates) {
+        if (matchesAbi(asset['name']?.toString() ?? '', 'arm64-v8a')) {
+          return asset;
+        }
+      }
+    }
+    return candidates.first;
   }
 
   static String normalizeVersion(String tag) {

@@ -1,7 +1,9 @@
 import 'package:flutter/widgets.dart';
-import 'package:prism_ui/prism_ui.dart';
+import 'package:prism_ui/prism_ui.dart' hide PredictiveBackHost;
 
-/// 统一的页面推入方式：prism 的卡片转场（跟手返回、背景模糊都在里面）。
+import 'predictive_back.dart';
+
+/// 统一的页面推入方式：Prism 走卡片转场，M3 走 Shared Axis X，统一接入预测性返回。
 ///
 /// [capped] 为真时把推入页也收进居中的内容列：平板上的二级页在根 Navigator
 /// 上，不在主壳的内容列里，不在这里收口就只剩四个主格是窄的、详情页仍满宽。
@@ -14,20 +16,31 @@ Future<T?> pushPage<T>(
   bool capped = true,
 }) {
   final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+  Widget wrapPage(BuildContext routeContext) {
+    final host = PredictiveBackHost(child: page);
+    if (!capped) return host;
+    final background = Theme.of(routeContext).scaffoldBackgroundColor;
+    return ContentColumn(
+      // 背景图模式下页面自己是半透明的，内容列不能再铺一层底色；
+      // 普通模式保持原来的不透明列底。
+      backgroundColor: background.a < 1
+          ? const Color(0x00000000)
+          : background,
+      child: host,
+    );
+  }
+  if (context.isM3) {
+    return Navigator.of(context).push<T>(
+      SharedAxisPageRoute<T>(
+        builder: wrapPage,
+        dragBackEnabled: dragBack,
+        reduceMotion: reduceMotion,
+      ),
+    );
+  }
   return Navigator.of(context).push<T>(
-    CardPageRoute<T>(
-      builder: (routeContext) {
-        if (!capped) return page;
-        final background = Theme.of(routeContext).scaffoldBackgroundColor;
-        return ContentColumn(
-          // 背景图模式下页面自己是半透明的，内容列不能再铺一层底色；
-          // 普通模式保持原来的不透明列底。
-          backgroundColor: background.a < 1
-              ? const Color(0x00000000)
-              : background,
-          child: page,
-        );
-      },
+    _HoboCardPageRoute<T>(
+      builder: wrapPage,
       dragBackEnabled: dragBack,
       reduceMotion: reduceMotion,
     ),
@@ -53,11 +66,17 @@ Future<T?> openDetail<T>(
   }
   if (pane.owns(context)) {
     return Navigator.of(context).push<T>(
-      CardPageRoute<T>(
-        builder: (_) => page,
-        dragBackEnabled: dragBack,
-        reduceMotion: reduceMotion,
-      ),
+      context.isM3
+          ? SharedAxisPageRoute<T>(
+              builder: (_) => page,
+              dragBackEnabled: dragBack,
+              reduceMotion: reduceMotion,
+            )
+          : CardPageRoute<T>(
+              builder: (_) => page,
+              dragBackEnabled: dragBack,
+              reduceMotion: reduceMotion,
+            ),
     );
   }
   if (context.canShowTwoPane) {
@@ -74,3 +93,32 @@ Future<T?> openSheet<T>(BuildContext context, WidgetBuilder builder) =>
 /// 弹一个浮层对话框。
 Future<T?> openDialog<T>(BuildContext context, Widget child) =>
     showFloatingDialog<T>(context: context, child: child);
+
+/// 覆写预测性返回的提交 / 取消收尾：
+///
+/// 沿用 [CardRouteMixin.settleTo] 的弹簧从当前进度收尾，避免默认
+/// `reverse(from: 1.0)` 把已滑出的卡片跳回起点再慢速匀速退场。
+class _HoboCardPageRoute<T> extends CardPageRoute<T> {
+  _HoboCardPageRoute({
+    required super.builder,
+    super.dragBackEnabled,
+    super.reduceMotion,
+  });
+
+  @override
+  void handleCommitBackGesture() {
+    if (isCurrent) {
+      navigator?.pop();
+    }
+    navigator?.didStopUserGesture();
+  }
+
+  @override
+  void handleCancelBackGesture() {
+    final ctrl = controller;
+    if (isCurrent && ctrl != null && !ctrl.isCompleted) {
+      settleTo(1);
+    }
+    navigator?.didStopUserGesture();
+  }
+}

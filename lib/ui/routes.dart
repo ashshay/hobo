@@ -29,6 +29,7 @@ import 'pages/long_image_page.dart';
 import 'pages/messages_page.dart';
 import 'pages/nearby_page.dart';
 import 'pages/notice_center_page.dart';
+import 'pages/onboarding_page.dart';
 import 'pages/profile_page.dart';
 import 'pages/relations_page.dart';
 import 'pages/replies_page.dart';
@@ -36,6 +37,7 @@ import 'pages/search_page.dart';
 import 'pages/settings_block_page.dart';
 import 'pages/settings_palette_page.dart';
 import 'pages/settings_page.dart';
+import 'pages/ui_style_settings_page.dart';
 import 'pages/super_topic_hub_page.dart';
 import 'pages/super_topic_page.dart';
 import 'pages/video_page.dart';
@@ -215,6 +217,16 @@ Future<bool?> openCompose(
 void openSettings(BuildContext context) {
   pushPage(context, SettingsPage());
 }
+
+void openUiStyleSettings(BuildContext context) {
+  pushPage(context, const UiStyleSettingsPage());
+}
+
+Future<void> openV2Onboarding(BuildContext context) => pushPage<void>(
+  context,
+  const OnboardingPage(isModal: true),
+  capped: false,
+);
 
 void openNoticeCenter(BuildContext context) {
   pushPage(context, const NoticeCenterPage());

@@ -28,16 +28,21 @@ class SuperTopicCheckInButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
+    final isM3 = context.isM3;
     final muted = checkedIn || loading;
-    final fill = muted ? scheme.surfaceContainerHighest : scheme.primary;
-    final fg = muted ? scheme.onSurfaceVariant : scheme.onPrimary;
+    final fill = isM3
+        ? (muted ? scheme.secondaryContainer : scheme.primary)
+        : (muted ? scheme.surfaceContainerHighest : scheme.primary);
+    final fg = isM3
+        ? (muted ? scheme.onSecondaryContainer : scheme.onPrimary)
+        : (muted ? scheme.onSurfaceVariant : scheme.onPrimary);
     final horizontal = compact ? 12.0 : 14.0;
     final vertical = compact ? 6.0 : 7.0;
     final label = checkedIn ? (compact ? '已签' : '已签到') : '签到';
 
     final pill = PressSurface(
       fill: fill,
-      shape: AppShape.full,
+      shape: styleShape(context, AppCorner.full, isFull: true),
       pressScale: muted ? 1.0 : 0.95,
       padding: EdgeInsets.symmetric(horizontal: horizontal, vertical: vertical),
       onPressed: muted ? null : onPressed,

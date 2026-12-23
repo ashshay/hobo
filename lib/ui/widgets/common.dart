@@ -159,16 +159,37 @@ class _InputDialogState extends State<_InputDialog> {
 
 /// 顶栏的液态玻璃壳：与底栏共用同一套档位、风格、磨砂与折射。
 ///
+/// Material 3 Expressive 下绕过液态玻璃与模糊，直接走 Scrolled-Under Tonal 变色。
 /// 关闭液态玻璃、没有 [LiquidGlassHost]、或关掉「顶栏毛玻璃模糊」时，
 /// 退回原来的模糊 / 纯色底：省电模式和低端设备仍有一条清晰可读的顶栏。
 class HoboBlurBar extends StatelessWidget {
-  const HoboBlurBar({super.key, required this.child});
+  const HoboBlurBar({super.key, required this.child, this.scrolledUnder});
 
   final Widget child;
+
+  /// 为空时自动读取 [ScrolledUnderScope.of]；首页等自管理滚动的页面可显式传入。
+  final bool? scrolledUnder;
 
   @override
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
+    if (context.isM3) {
+      final under = scrolledUnder ?? ScrolledUnderScope.of(context);
+      final target = under ? scheme.surfaceContainer : scheme.surface;
+      final side = under && target.a < 0.999
+          ? Border(
+              bottom: BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: 0.25),
+              ),
+            )
+          : null;
+      return AnimatedContainer(
+        duration: context.motionDuration(M3Motion.scrolledUnderDuration),
+        curve: Curves.easeOutCubic,
+        decoration: BoxDecoration(color: target, border: side),
+        child: child,
+      );
+    }
     final (
       :liquidGlass,
       :blurEffects,
@@ -295,6 +316,10 @@ class _HoboSlideHiddenState extends State<HoboSlideHidden> {
     super.didUpdateWidget(oldWidget);
     if (!widget.hidden && _offstage) {
       _offstage = false;
+    } else if (widget.hidden &&
+        widget.duration == Duration.zero &&
+        !_offstage) {
+      _offstage = true;
     }
   }
 
@@ -353,13 +378,18 @@ class HoboAppBar extends StatelessWidget implements PreferredSizeWidget {
   @override
   Size get preferredSize => Size.fromHeight(toolbarHeight ?? pageToolbarHeight);
 
+  double _resolvedHeight(BuildContext context) =>
+      toolbarHeight ?? (context.isM3 ? m3ToolbarHeight : pageToolbarHeight);
+
   @override
   Widget build(BuildContext context) {
+    final disabled = context.disableAnimations;
     final hiddenByScroll =
         hidden &&
         context.select<Settings, bool>((settings) => settings.topBarHidesOnScroll);
     return HoboSlideHidden(
       hidden: hiddenByScroll,
+      duration: disabled ? Duration.zero : const Duration(milliseconds: 220),
       // 毛玻璃：列表滚到顶栏下面时只透出模糊的一层，和底栏是同一套观感。
       child: HoboBlurBar(
         child: AppBar(
@@ -368,7 +398,7 @@ class HoboAppBar extends StatelessWidget implements PreferredSizeWidget {
           actions: actions,
           centerTitle: centerTitle,
           titleTextStyle: titleTextStyle,
-          toolbarHeight: toolbarHeight,
+          toolbarHeight: _resolvedHeight(context),
           titleSpacing: titleSpacing,
           // 不裁掉自己，向上滑出的部分才不会被 ClipRect 截断。
           clipBehavior: Clip.none,
@@ -390,6 +420,7 @@ class HoboPage extends StatelessWidget {
     this.titleTextStyle,
     this.foot,
     this.footActions,
+    this.floatingActionButton,
     this.backgroundColor,
     this.resizeToAvoidBottomInset,
     this.hidden = false,
@@ -403,6 +434,7 @@ class HoboPage extends StatelessWidget {
   final TextStyle? titleTextStyle;
   final Widget? foot;
   final Widget? footActions;
+  final Widget? floatingActionButton;
   final Color? backgroundColor;
   final bool? resizeToAvoidBottomInset;
 
@@ -428,6 +460,7 @@ class HoboPage extends StatelessWidget {
       body: body,
       foot: foot,
       footActions: footActions,
+      floatingActionButton: floatingActionButton,
     );
   }
 }
@@ -493,12 +526,21 @@ class HoboRemovableChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = context.colorScheme;
     final deletable = onDeleted != null;
+    final isM3 = context.isM3;
+    final chipShape = styleShape(
+      context,
+      isM3 ? M3Corner.sm : AppCorner.full,
+      isFull: !isM3,
+      side: isM3 ? BorderSide(color: colorScheme.outlineVariant) : BorderSide.none,
+    );
     return SizedBox(
-      height: TonalButtonSize.section.button,
-      child: Card(
-        shape: AppShape.full,
-        inert: onPressed == null,
-        padding: EdgeInsets.only(left: 16, right: deletable ? 4 : 16),
+      height: isM3 ? 32 : TonalButtonSize.section.button,
+      child: PressSurface(
+        fill: isM3
+            ? colorScheme.surfaceContainerLow
+            : context.surfaceLevel.next.colorOf(colorScheme),
+        shape: chipShape,
+        padding: EdgeInsets.only(left: isM3 ? 12 : 16, right: deletable ? 4 : (isM3 ? 12 : 16)),
         onPressed: onPressed,
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -510,7 +552,10 @@ class HoboRemovableChip extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: AppTextStyle.subheadline
                     .of(context, emphasized: true)
-                    .copyWith(color: colorScheme.onSurface),
+                    .copyWith(
+                      color: colorScheme.onSurface,
+                      fontSize: isM3 ? 13 : null,
+                    ),
               ),
             ),
             if (deletable) ...[
@@ -521,12 +566,12 @@ class HoboRemovableChip extends StatelessWidget {
                 label: '删除$label',
                 child: PressSurface(
                   fill: const Color(0x00000000),
-                  shape: AppShape.full,
+                  shape: styleShape(context, AppCorner.full, isFull: true),
                   padding: const EdgeInsets.all(6),
                   onPressed: onDeleted,
                   child: GlyphIcon(
                     Glyphs.close,
-                    size: 16,
+                    size: isM3 ? 15 : 16,
                     color: colorScheme.onSurfaceVariant,
                   ),
                 ),
@@ -547,6 +592,7 @@ double pageTopInset(BuildContext context) => context.appBarInset + 8;
 /// 平板上还沿用底栏那 100dp 留白就会在正文底下空出一条白边。
 double shellBottomInset(BuildContext context) {
   if (context.usesNavigationRail) return MediaQuery.paddingOf(context).bottom;
+  if (context.isM3) return m3NavigationInsetOf(context, hasFab: false);
   var style = NavigationDockStyle.floating;
   try {
     style = context.select<Settings, NavigationDockStyle>(
@@ -602,22 +648,37 @@ class HoboCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
-    final edge = border ?? (selected
-        ? BorderSide(color: scheme.primary.withValues(alpha: 0.55), width: 1.5)
-        : null);
+    final isM3 = context.isM3;
+    final effectiveRadius = isM3 && radius == hoboCardRadius
+        ? M3Corner.md
+        : radius;
+    final edge = border ??
+        (selected
+            ? BorderSide(
+                color: scheme.primary.withValues(alpha: isM3 ? 0.72 : 0.55),
+                width: 1.5,
+              )
+            : null);
+    final resolvedFill = fill ??
+        (isM3
+            ? scheme.surfaceContainerLow
+            : context.surfaceLevel.next.colorOf(scheme));
+    final shape = styleShape(
+      context,
+      effectiveRadius,
+      side: edge ?? BorderSide.none,
+    );
     final card = PressSurface(
-      fill: fill ?? context.surfaceLevel.next.colorOf(scheme),
-      shape: edge == null
-          ? AppShape.all(context.corner(radius))
-          : AppShape.all(context.corner(radius)).copyWith(side: edge),
+      fill: resolvedFill,
+      shape: shape,
       padding: padding,
       onPressed: onPressed,
       child: child,
     );
-    // 缩放放在按压面外面：prism 的 pressScale 一按下就缩，列表里划过卡片也会缩一下；
-    // 这里改用 [PressScale]，滚动区域里只在按住 / 长按时才缩。
+    // M3 模式下信息流卡片保持克制稳重，不叠加整体弹性缩放。
+    // Prism 下缩放放在按压面外面：滚动区域里只在按住 / 长按时才缩。
     final pressable = onPressed != null || onLongPress != null;
-    final scaled = pressable && pressScale != 1
+    final scaled = !isM3 && pressable && pressScale != 1
         ? PressScale(scale: pressScale, child: card)
         : card;
     if (onLongPress == null) return scaled;
@@ -717,7 +778,7 @@ class HoboRow extends StatelessWidget {
   }
 }
 
-/// 一组设置项：卡片 + 分隔线。
+/// 一组设置项：Prism 为整块卡片 + 分隔线；M3 Expressive 为独立分段圆角卡片（2dp 缝隙 + 按压形变）。
 class HoboSection extends StatelessWidget {
   const HoboSection({
     super.key,
@@ -732,10 +793,43 @@ class HoboSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final rows = <Widget>[];
-    for (var i = 0; i < children.length; i++) {
-      if (i > 0) rows.add(const _Hairline());
-      rows.add(children[i]);
+    final isM3 = context.isM3;
+    final scheme = context.colorScheme;
+    final Widget group;
+    if (isM3) {
+      group = Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Column(
+          children: [
+            for (var i = 0; i < children.length; i++) ...[
+              if (i > 0) const SizedBox(height: 2),
+              _M3SegmentedRowFrame(
+                index: i,
+                count: children.length,
+                color: scheme.surfaceContainer,
+                child: children[i],
+              ),
+            ],
+          ],
+        ),
+      );
+    } else {
+      final rows = <Widget>[];
+      for (var i = 0; i < children.length; i++) {
+        if (i > 0) rows.add(const _Hairline());
+        rows.add(children[i]);
+      }
+      group = Container(
+        margin: const EdgeInsets.symmetric(horizontal: 16),
+        decoration: ShapeDecoration(
+          color: context.surfaceLevel.next.colorOf(scheme),
+          shape: AppShape.all(context.corner(hoboCardRadius)),
+        ),
+        child: ClipRSuperellipse(
+          borderRadius: BorderRadius.circular(context.corner(hoboCardRadius)),
+          child: Column(children: rows),
+        ),
+      );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -747,20 +841,12 @@ class HoboSection extends StatelessWidget {
               title!,
               style: AppTextStyle.footnote
                   .of(context, emphasized: true)
-                  .copyWith(color: context.colorScheme.onSurfaceVariant),
+                  .copyWith(
+                    color: isM3 ? scheme.primary : scheme.onSurfaceVariant,
+                  ),
             ),
           ),
-        Container(
-          margin: const EdgeInsets.symmetric(horizontal: 16),
-          decoration: ShapeDecoration(
-            color: context.surfaceLevel.next.colorOf(context.colorScheme),
-            shape: AppShape.all(context.corner(hoboCardRadius)),
-          ),
-          child: ClipRSuperellipse(
-            borderRadius: BorderRadius.circular(context.corner(hoboCardRadius)),
-            child: Column(children: rows),
-          ),
-        ),
+        group,
         if (footer != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(28, 8, 28, 0),
@@ -768,10 +854,61 @@ class HoboSection extends StatelessWidget {
               footer!,
               style: AppTextStyle.caption1
                   .of(context)
-                  .copyWith(color: context.colorScheme.onSurfaceVariant),
+                  .copyWith(color: scheme.onSurfaceVariant),
             ),
           ),
       ],
+    );
+  }
+}
+
+class _M3SegmentedRowFrame extends StatefulWidget {
+  const _M3SegmentedRowFrame({
+    required this.index,
+    required this.count,
+    required this.color,
+    required this.child,
+  });
+
+  final int index;
+  final int count;
+  final Color color;
+  final Widget child;
+
+  @override
+  State<_M3SegmentedRowFrame> createState() => _M3SegmentedRowFrameState();
+}
+
+class _M3SegmentedRowFrameState extends State<_M3SegmentedRowFrame> {
+  bool _pressed = false;
+
+  void _setPressed(bool value) {
+    if (_pressed == value) return;
+    setState(() => _pressed = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final shape = m3SegmentedRowShape(
+      context,
+      index: widget.index,
+      count: widget.count,
+      pressed: _pressed,
+    );
+    return Listener(
+      onPointerDown: (_) => _setPressed(true),
+      onPointerUp: (_) => _setPressed(false),
+      onPointerCancel: (_) => _setPressed(false),
+      child: AnimatedContainer(
+        duration: context.motionDuration(M3Motion.fastSpatialDuration),
+        curve: M3Motion.springCurve(
+          M3Motion.fastSpatial,
+          M3Motion.fastSpatialDuration,
+        ),
+        decoration: ShapeDecoration(color: widget.color, shape: shape),
+        clipBehavior: Clip.antiAlias,
+        child: widget.child,
+      ),
     );
   }
 }
@@ -840,11 +977,14 @@ class HoboLoading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isM3 = context.isM3;
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const ActivityIndicator(size: 24),
+          isM3
+              ? const ExpressiveLoadingIndicator(size: 36)
+              : const ActivityIndicator(size: 24),
           if (label != null) ...[
             const SizedBox(height: 10),
             Text(
@@ -874,7 +1014,9 @@ class HoboListFooter extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 20),
       child: Center(
         child: loading
-            ? const ActivityIndicator(size: 18)
+            ? (context.isM3
+                  ? const ExpressiveLoadingIndicator(size: 22)
+                  : const ActivityIndicator(size: 18))
             : Text(
                 '没有更多了',
                 style: AppTextStyle.caption1
@@ -979,23 +1121,46 @@ class _ChoiceCard<T> extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               for (final choice in choices)
-                HoboRow(
-                  title: choice.label,
-                  subtitle: choice.subtitle,
-                  leading: choice.leading,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 4,
-                    vertical: 10,
+                if (context.isM3 && choice.selected)
+                  DecoratedBox(
+                    decoration: ShapeDecoration(
+                      color: context.colorScheme.secondaryContainer,
+                      shape: styleShape(context, M3Corner.md),
+                    ),
+                    child: HoboRow(
+                      title: choice.label,
+                      subtitle: choice.subtitle,
+                      leading: choice.leading,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 10,
+                      ),
+                      trailing: GlyphIcon(
+                        HoboGlyphs.check,
+                        size: 18,
+                        color: context.colorScheme.onSecondaryContainer,
+                      ),
+                      onPressed: () => Navigator.of(context).pop(choice.value),
+                    ),
+                  )
+                else
+                  HoboRow(
+                    title: choice.label,
+                    subtitle: choice.subtitle,
+                    leading: choice.leading,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 10,
+                    ),
+                    trailing: choice.selected
+                        ? GlyphIcon(
+                            HoboGlyphs.check,
+                            size: 18,
+                            color: context.colorScheme.primary,
+                          )
+                        : null,
+                    onPressed: () => Navigator.of(context).pop(choice.value),
                   ),
-                  trailing: choice.selected
-                      ? GlyphIcon(
-                          HoboGlyphs.check,
-                          size: 18,
-                          color: context.colorScheme.primary,
-                        )
-                      : null,
-                  onPressed: () => Navigator.of(context).pop(choice.value),
-                ),
             ],
           ),
         ),

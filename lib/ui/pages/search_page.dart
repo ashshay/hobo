@@ -608,13 +608,22 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
             separatorBuilder: (_, _) => const SizedBox(width: 8),
             itemBuilder: (context, index) {
               final board = boards[index];
+              void onPick() {
+                setState(() => _hotBoard = board);
+                _loadHot();
+              }
+
+              if (context.isM3) {
+                return FilterChip(
+                  label: board.label,
+                  selected: board == _hotBoard,
+                  onSelected: (_) => onPick(),
+                );
+              }
               return Chip(
                 label: board.label,
                 selected: board == _hotBoard,
-                onPressed: () {
-                  setState(() => _hotBoard = board);
-                  _loadHot();
-                },
+                onPressed: onPick,
               );
             },
           ),

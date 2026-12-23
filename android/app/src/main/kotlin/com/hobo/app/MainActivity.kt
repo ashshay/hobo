@@ -4,17 +4,26 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Rect
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.Settings
+import android.view.View
+import android.view.WindowManager
 import android.webkit.CookieManager
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * 登录 WebView 与 App 共用系统 CookieManager，所以登录态的真源是它：
@@ -33,7 +42,19 @@ class MainActivity : FlutterActivity() {
     private val mediaChannelName = "hobo/media"
     private val iconChannelName = "hobo/icon"
     private val browserChannelName = "hobo/browser"
+    private val predictiveBackChannelName = "hobo/predictive_back"
+    private val playerChannelName = "hobo/player"
+    private val updaterChannelName = "hobo/updater"
     private val storageRequestCode = 0x4d44
+
+    // ColorOS / HyperOS / OriginOS 等国产 ROM 默认可能不派发 onBackStarted /
+    // onBackProgressed；在未检测到真实原生进度前，仅在「可返回且开启手势」时
+    // 对左边缘 200dp 拇指区启用手势避让，把滑动交给 Flutter 页内跟手返回。
+    private val predictiveBackEdgeCompat: Boolean by lazy { isDomesticRom() }
+    private var predictiveBackEnabled = true
+    private var predictiveBackCanPop = false
+    private var nativeBackProgressDetected = false
+    private var exclusionLayoutListener: View.OnLayoutChangeListener? = null
 
     /** 形状 → activity-alias 后缀；`.IconRounded` 是 AndroidManifest 里的默认入口。 */
     private val iconAliases = listOf(
@@ -144,6 +165,96 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, predictiveBackChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "setState" -> {
+                        predictiveBackEnabled = call.argument<Boolean>("enabled") ?: true
+                        predictiveBackCanPop = call.argument<Boolean>("canPop") ?: false
+                        updatePredictiveBackExclusion()
+                        result.success(null)
+                    }
+                    "nativeProgressDetected" -> {
+                        if (!nativeBackProgressDetected) {
+                            nativeBackProgressDetected = true
+                            updatePredictiveBackExclusion()
+                        }
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, playerChannelName)
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "setKeepScreenOn" -> {
+                            val enabled = call.argument<Boolean>("enabled") ?: false
+                            runOnUiThread {
+                                if (enabled) {
+                                    window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                } else {
+                                    window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                }
+                            }
+                            result.success(null)
+                        }
+                        "getBrightness" -> result.success(readPlayerBrightness())
+                        "setBrightness" -> {
+                            val value = (call.argument<Number>("value")?.toDouble() ?: 0.5)
+                                .coerceIn(0.01, 1.0)
+                                .toFloat()
+                            runOnUiThread {
+                                window?.let { win ->
+                                    val lp = win.attributes
+                                    lp.screenBrightness = value
+                                    win.attributes = lp
+                                }
+                            }
+                            result.success(value.toDouble())
+                        }
+                        "resetBrightness" -> {
+                            runOnUiThread {
+                                window?.let { win ->
+                                    val lp = win.attributes
+                                    lp.screenBrightness =
+                                        WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                                    win.attributes = lp
+                                }
+                            }
+                            result.success(null)
+                        }
+                        "getVolume" -> result.success(readMediaVolume())
+                        "setVolume" -> {
+                            val value = (call.argument<Number>("value")?.toDouble() ?: 0.0)
+                                .coerceIn(0.0, 1.0)
+                            result.success(writeMediaVolume(value))
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (t: Throwable) {
+                    result.error("player_failed", t.message, null)
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, updaterChannelName)
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "getSupportedAbis" -> result.success(Build.SUPPORTED_ABIS.toList())
+                        "canRequestPackageInstalls" -> result.success(canRequestPackageInstalls())
+                        "openInstallPermissionSettings" ->
+                            result.success(openInstallPermissionSettings())
+                        "installApk" -> {
+                            val path = call.argument<String>("path").orEmpty()
+                            result.success(installDownloadedApk(path))
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (t: Throwable) {
+                    result.error("update_install_failed", t.message ?: "调起安装器失败", null)
+                }
+            }
+        installPredictiveBackLayoutListener()
     }
 
     /**
@@ -513,5 +624,142 @@ class MainActivity : FlutterActivity() {
             }
         }
         manager.flush()
+    }
+
+    private fun isDomesticRom(): Boolean {
+        val manufacturer = Build.MANUFACTURER.lowercase(Locale.US)
+        val brand = Build.BRAND.lowercase(Locale.US)
+        val display = Build.DISPLAY.lowercase(Locale.US)
+        val tokens = listOf(
+            "oppo", "oneplus", "realme", "coloros", "oxygenos",
+            "xiaomi", "redmi", "poco", "hyperos", "miui",
+            "vivo", "iqoo", "originos", "funtouch",
+            "honor", "magicos", "huawei", "emui", "harmony",
+            "meizu", "flyme", "nubia", "zte",
+        )
+        return tokens.any { token ->
+            manufacturer.contains(token) || brand.contains(token) || display.contains(token)
+        }
+    }
+
+    private fun installPredictiveBackLayoutListener() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val decor = window?.decorView ?: return
+        if (exclusionLayoutListener == null) {
+            val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                updatePredictiveBackExclusion()
+            }
+            exclusionLayoutListener = listener
+            decor.addOnLayoutChangeListener(listener)
+        }
+        decor.post { updatePredictiveBackExclusion() }
+    }
+
+    private fun updatePredictiveBackExclusion() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val decor = window?.decorView ?: return
+        if (!predictiveBackEdgeCompat ||
+            !predictiveBackEnabled ||
+            !predictiveBackCanPop ||
+            nativeBackProgressDetected
+        ) {
+            decor.systemGestureExclusionRects = emptyList()
+            return
+        }
+        val width = decor.width
+        val height = decor.height
+        if (width <= 0 || height <= 0) return
+        val density = resources.displayMetrics.density
+        val stripWidth = (24f * density).toInt().coerceAtMost(width)
+        val maxExcludeHeight = (200f * density).toInt()
+        val rectHeight = maxExcludeHeight.coerceAtMost(height)
+        val centerY = (height * 0.62f).toInt()
+        val top = (centerY - rectHeight / 2).coerceIn(0, (height - rectHeight).coerceAtLeast(0))
+        decor.systemGestureExclusionRects = listOf(Rect(0, top, stripWidth, top + rectHeight))
+    }
+
+    private fun readPlayerBrightness(): Double {
+        val winBrightness = window?.attributes?.screenBrightness ?: -1f
+        if (winBrightness >= 0f) {
+            return winBrightness.coerceIn(0.01f, 1f).toDouble()
+        }
+        return try {
+            val raw = Settings.System.getInt(
+                contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS,
+                -1,
+            )
+            if (raw < 0) 0.5 else (raw / 255f).coerceIn(0.01f, 1f).toDouble()
+        } catch (_: Throwable) {
+            0.5
+        }
+    }
+
+    private fun readMediaVolume(): Double {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return 0.5
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max <= 0) return 0.0
+        val current = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        return (current.toDouble() / max.toDouble()).coerceIn(0.0, 1.0)
+    }
+
+    private fun writeMediaVolume(normalized: Double): Double {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return normalized
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max <= 0) return 0.0
+        val target = (normalized.coerceIn(0.0, 1.0) * max).roundToInt().coerceIn(0, max)
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+        return (target.toDouble() / max.toDouble()).coerceIn(0.0, 1.0)
+    }
+
+    private fun canRequestPackageInstalls(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+    }
+
+    private fun openInstallPermissionSettings(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+        return try {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName"),
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun installDownloadedApk(path: String): String {
+        if (path.isBlank()) error("安装包路径为空")
+        if (!canRequestPackageInstalls()) return "need_permission"
+        val updatesDir = File(cacheDir, "updates").canonicalFile
+        val apkFile = File(path).canonicalFile
+        if (!apkFile.path.startsWith(updatesDir.path + File.separator)) {
+            error("非法安装包路径")
+        }
+        if (!apkFile.isFile || apkFile.length() <= 0L) error("安装包不存在或为空")
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(intent)
+        return "launched"
+    }
+
+    override fun onDestroy() {
+        val listener = exclusionLayoutListener
+        if (listener != null) {
+            window?.decorView?.removeOnLayoutChangeListener(listener)
+            exclusionLayoutListener = null
+        }
+        super.onDestroy()
     }
 }

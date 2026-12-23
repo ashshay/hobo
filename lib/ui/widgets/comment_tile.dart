@@ -100,6 +100,7 @@ class CommentTile extends StatelessWidget {
             ? monetSubPostSurface(
                 context.colorScheme,
                 context.surfaceLevel.next,
+                isM3: context.isM3,
               )
             : null,
         padding: EdgeInsets.fromLTRB(
@@ -581,8 +582,11 @@ class _CommentAction extends StatelessWidget {
 ///
 /// 在抬升一级的底色上叠一层低彩度 `secondaryContainer`（浅色 0.42、深色 0.36），
 /// 壁纸 Monet、自定义强调色与色相循环都会自动反映进来。
-Color subPostMonetFill(ColorScheme scheme, {SurfaceLevel level = SurfaceLevel.card}) =>
-    monetSubPostSurface(scheme, level.next);
+Color subPostMonetFill(
+  ColorScheme scheme, {
+  SurfaceLevel level = SurfaceLevel.card,
+  bool isM3 = false,
+}) => monetSubPostSurface(scheme, level.next, isM3: isM3);
 
 /// 楼中楼卡片的形状：圆角 + 主色微描边。横条与展开后的块共用，保证是同一个面。
 OutlinedBorder replyCardShape(ColorScheme scheme) => AppShape.all(AppCorner.md)
@@ -623,7 +627,11 @@ class _ReplyBlock extends StatelessWidget {
         builder: (context) {
           final scheme = context.colorScheme;
           // 与 TiebaFrosted 一致：在抬升一级的底色上叠低彩度 Monet 容器色。
-          final fill = subPostMonetFill(scheme, level: level);
+          final fill = subPostMonetFill(
+            scheme,
+            level: level,
+            isM3: context.isM3,
+          );
           final shape = replyCardShape(scheme);
           final bodyStyle = context.tuneText(
             AppTextStyle.subheadline,
@@ -892,7 +900,11 @@ class _RepliesBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
-    final fill = subPostMonetFill(scheme, level: level);
+    final fill = subPostMonetFill(
+      scheme,
+      level: level,
+      isM3: context.isM3,
+    );
     final shape = replyCardShape(scheme);
     return SizedBox(
       width: double.infinity,

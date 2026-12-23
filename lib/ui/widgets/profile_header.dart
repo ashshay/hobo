@@ -272,7 +272,10 @@ class _ProfileHeaderView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
-    final surface = SurfaceLevel.page.colorOf(scheme);
+    final isM3 = context.isM3;
+    final surface = isM3
+        ? (progress > 0.5 ? scheme.surfaceContainer : scheme.surface)
+        : SurfaceLevel.page.colorOf(scheme);
     const bar = ProfileHeaderDelegate.barHeight;
     const cover = ProfileHeaderDelegate.coverHeight;
     const outer = ProfileHeaderDelegate.avatarOuter;

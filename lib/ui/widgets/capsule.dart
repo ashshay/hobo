@@ -628,8 +628,10 @@ class _HoboCapsuleState<T> extends State<HoboCapsule<T>>
           child: Container(
             padding: widget.padding,
             decoration: ShapeDecoration(
-              color: context.raisedSurfaceLevel.colorOf(scheme),
-              shape: AppShape.full,
+              color: context.isM3
+                  ? scheme.surfaceContainerHigh
+                  : context.raisedSurfaceLevel.colorOf(scheme),
+              shape: styleShape(context, AppCorner.full, isFull: true),
             ),
             child: ClipRSuperellipse(
               borderRadius: BorderRadius.circular(innerRadius),
@@ -687,8 +689,10 @@ class _HoboCapsuleState<T> extends State<HoboCapsule<T>>
               height: geometry.height,
               child: DecoratedBox(
                 decoration: ShapeDecoration(
-                  color: scheme.primary,
-                  shape: AppShape.full,
+                  color: context.isM3
+                      ? scheme.secondaryContainer
+                      : scheme.primary,
+                  shape: styleShape(context, AppCorner.full, isFull: true),
                 ),
               ),
             ),
@@ -730,7 +734,9 @@ class _HoboCapsuleState<T> extends State<HoboCapsule<T>>
       controller: _scroll,
       width: trackWidth,
       height: trackHeight,
-      fadeColor: context.raisedSurfaceLevel.colorOf(context.colorScheme),
+      fadeColor: context.isM3
+          ? context.colorScheme.surfaceContainerHigh
+          : context.raisedSurfaceLevel.colorOf(context.colorScheme),
       child: track,
     );
   }
@@ -841,7 +847,10 @@ class _CapsuleSegment extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
-    final color = Color.lerp(scheme.onSurfaceVariant, scheme.onPrimary, focus)!;
+    final activeFg = context.isM3
+        ? scheme.onSecondaryContainer
+        : scheme.onPrimary;
+    final color = Color.lerp(scheme.onSurfaceVariant, activeFg, focus)!;
     final weight = FontWeight.lerp(
       style.fontWeight ?? FontWeight.w400,
       FontWeight.w600,

@@ -215,8 +215,102 @@ class _SuperTopicScreenState extends State<SuperTopicScreen>
     context.select<Repo, int>((r) => r.superTopicCheckInVersion);
     final info = _info;
     final tabs = _tabs;
+    final titleText = info?.title.isNotEmpty == true ? info!.title : '超话';
+    final isM3 = context.isM3;
+    final body = _loading && tabs.isEmpty
+        ? const HoboLoading(label: '正在加载超话…')
+        : _error != null && tabs.isEmpty
+        ? HoboEmpty(
+            title: _error!,
+            message: '登录后可以查看超话内容',
+            action: TextButton(
+              onPressed: () => openLogin(context),
+              child: const Text('去登录'),
+            ),
+          )
+        : Column(
+            children: [
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  isM3 ? 8 : pageTopInset(context),
+                  16,
+                  8,
+                ),
+                child: tabs.isNotEmpty
+                    ? (isM3
+                          ? SizedBox(
+                              height: 36,
+                              child: ListView.separated(
+                                scrollDirection: Axis.horizontal,
+                                itemCount: tabs.length,
+                                separatorBuilder: (_, _) =>
+                                    const SizedBox(width: 8),
+                                itemBuilder: (context, i) {
+                                  final selected = i == _index;
+                                  return FilterChip(
+                                    label: tabs[i].label,
+                                    selected: selected,
+                                    onSelected: (_) => _select(i),
+                                  );
+                                },
+                              ),
+                            )
+                          : HoboCapsule<int>(
+                              segments: [
+                                for (var i = 0; i < tabs.length; i++)
+                                  (i, tabs[i].label),
+                              ],
+                              value: _index,
+                              onChanged: _select,
+                              pageController: _pager,
+                              height: 40,
+                              scrollable: tabs.length > 4,
+                            ))
+                    : const SizedBox(height: 40),
+              ),
+              Expanded(
+                child: HoboPager(
+                  controller: _pager,
+                  index: _index,
+                  onIndexChanged: _select,
+                  onNeedsPage: _mount,
+                  children: [
+                    for (var i = 0; i < tabs.length; i++)
+                      _mounted.contains(tabs[i].containerId)
+                          ? _pageFor(tabs[i])
+                          : const SizedBox.shrink(),
+                  ],
+                ),
+              ),
+            ],
+          );
+
+    if (isM3) {
+      return PrismScaffold(
+        bar: const _SuperTopicZeroAppBar(),
+        body: NestedScrollView(
+          headerSliverBuilder: (_, _) => [
+            M3CollapsingAppBarSliver(
+              title: titleText,
+              leading: const HoboBackButton(),
+              size: M3AppBarSize.medium,
+              actions: [
+                IconButton(
+                  onPressed: _refreshCurrent,
+                  tooltip: '刷新',
+                  icon: const GlyphIcon(HoboGlyphs.refresh, size: 20),
+                ),
+              ],
+            ),
+          ],
+          body: body,
+        ),
+      );
+    }
+
     return HoboPage(
-      title: info?.title.isNotEmpty == true ? info!.title : '超话',
+      title: titleText,
       leading: const HoboBackButton(),
       actions: [
         IconButton(
@@ -225,56 +319,7 @@ class _SuperTopicScreenState extends State<SuperTopicScreen>
           icon: const GlyphIcon(HoboGlyphs.refresh, size: 20),
         ),
       ],
-      body: _loading && tabs.isEmpty
-          ? const HoboLoading(label: '正在加载超话…')
-          : _error != null && tabs.isEmpty
-          ? HoboEmpty(
-              title: _error!,
-              message: '登录后可以查看超话内容',
-              action: TextButton(
-                onPressed: () => openLogin(context),
-                child: const Text('去登录'),
-              ),
-            )
-          : Column(
-              children: [
-                Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    16,
-                    pageTopInset(context),
-                    16,
-                    8,
-                  ),
-                  child: tabs.isNotEmpty
-                      ? HoboCapsule<int>(
-                          segments: [
-                            for (var i = 0; i < tabs.length; i++)
-                              (i, tabs[i].label),
-                          ],
-                          value: _index,
-                          onChanged: _select,
-                          pageController: _pager,
-                          height: 40,
-                          scrollable: tabs.length > 4,
-                        )
-                      : const SizedBox(height: 40),
-                ),
-                Expanded(
-                  child: HoboPager(
-                    controller: _pager,
-                    index: _index,
-                    onIndexChanged: _select,
-                    onNeedsPage: _mount,
-                    children: [
-                      for (var i = 0; i < tabs.length; i++)
-                        _mounted.contains(tabs[i].containerId)
-                            ? _pageFor(tabs[i])
-                            : const SizedBox.shrink(),
-                    ],
-                  ),
-                ),
-              ],
-            ),
+      body: body,
     );
   }
 
@@ -313,6 +358,17 @@ class _SuperTopicScreenState extends State<SuperTopicScreen>
       onLongPressStatus: (status) => showStatusActions(context, status),
     );
   }
+}
+
+class _SuperTopicZeroAppBar extends StatelessWidget
+    implements PreferredSizeWidget {
+  const _SuperTopicZeroAppBar();
+
+  @override
+  Size get preferredSize => Size.zero;
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
 }
 
 class _Header extends StatelessWidget {

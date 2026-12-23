@@ -1274,16 +1274,17 @@ class RetweetBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isM3 = context.isM3;
     return GestureDetector(
       onTap: onOpen,
       behavior: HitTestBehavior.opaque,
       child: Container(
         padding: const EdgeInsets.all(10),
         decoration: ShapeDecoration(
-          color: context.colorScheme.surfaceContainerHigh.withValues(
-            alpha: 0.6,
-          ),
-          shape: AppShape.all(context.corner(AppCorner.md)),
+          color: isM3
+              ? context.colorScheme.surfaceContainerHigh
+              : context.colorScheme.surfaceContainerHigh.withValues(alpha: 0.6),
+          shape: styleShape(context, isM3 ? M3Corner.md : AppCorner.md),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1485,37 +1486,49 @@ class _ActionButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tint = color ?? context.colorScheme.onSurfaceVariant;
+    final content = SizedBox(
+      height: 40,
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: context.isM3 ? 10 : 0),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _ActionGlyph(
+              glyph: glyph,
+              filled: filled,
+              animateFill: animateFill,
+              color: tint,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: AppTextStyle.caption1.of(context).copyWith(
+                fontSize: 12,
+                color: tint,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
     return Semantics(
       button: true,
       label: semanticLabel,
       onTap: onPressed,
       excludeSemantics: true,
-      child: GestureDetector(
-        onTap: onPressed,
-        behavior: HitTestBehavior.opaque,
-        child: SizedBox(
-          height: 40,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _ActionGlyph(
-                glyph: glyph,
-                filled: filled,
-                animateFill: animateFill,
-                color: tint,
-              ),
-              const SizedBox(width: 4),
-              Text(
-                label,
-                style: AppTextStyle.caption1.of(context).copyWith(
-                  fontSize: 12,
-                  color: tint,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+      child: context.isM3
+          ? PressSurface(
+              fill: const Color(0x00000000),
+              shape: styleShape(context, M3Corner.full, isFull: true),
+              inkColor: tint,
+              onPressed: onPressed,
+              child: content,
+            )
+          : GestureDetector(
+              onTap: onPressed,
+              behavior: HitTestBehavior.opaque,
+              child: content,
+            ),
     );
   }
 }

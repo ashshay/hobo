@@ -64,6 +64,29 @@ class _DetailPageState extends State<DetailPage> {
   /// 不能拿「按热度」的结果盖到「按时间」的列表上。
   int _commentsRequest = 0;
   bool _draftOpened = false;
+  final ValueNotifier<bool> _fabExtended = ValueNotifier<bool>(true);
+  double _lastScrollPixels = 0;
+
+  @override
+  void dispose() {
+    _fabExtended.dispose();
+    super.dispose();
+  }
+
+  bool _onScrollNotification(ScrollNotification n) {
+    if (n.metrics.axis != Axis.vertical) return false;
+    final pixels = n.metrics.pixels;
+    final delta = pixels - _lastScrollPixels;
+    _lastScrollPixels = pixels;
+    if (pixels <= 24) {
+      if (!_fabExtended.value) _fabExtended.value = true;
+    } else if (delta > 8 && _fabExtended.value) {
+      _fabExtended.value = false;
+    } else if (delta < -8 && !_fabExtended.value) {
+      _fabExtended.value = true;
+    }
+    return false;
+  }
 
   @override
   void initState() {
@@ -405,6 +428,7 @@ class _DetailPageState extends State<DetailPage> {
   @override
   Widget build(BuildContext context) {
     final status = _status;
+    final isM3 = context.isM3;
     return HoboPage(
       title: '微博',
       leading: const HoboBackButton(),
@@ -422,7 +446,22 @@ class _DetailPageState extends State<DetailPage> {
           ),
         ],
       ],
-      body: _buildBody(status),
+      floatingActionButton: isM3 && status != null
+          ? ValueListenableBuilder<bool>(
+              valueListenable: _fabExtended,
+              builder: (_, extended, _) => FloatingActionButton.extended(
+                onPressed: _comment,
+                extended: extended,
+                tooltip: '评论',
+                icon: const GlyphIcon(HoboGlyphs.comment, size: 22),
+                label: const Text('评论'),
+              ),
+            )
+          : null,
+      body: NotificationListener<ScrollNotification>(
+        onNotification: _onScrollNotification,
+        child: _buildBody(status),
+      ),
     );
   }
 
@@ -565,33 +604,43 @@ class _DetailPageState extends State<DetailPage> {
           ),
           const Spacer(),
           // 官方评论区那样：右侧一个「按热度 / 按时间」的切换。
-          GestureDetector(
-            onTap: () => _switchSort(
-              _sort == CommentSort.hot ? CommentSort.time : CommentSort.hot,
-            ),
-            behavior: HitTestBehavior.opaque,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    _sort == CommentSort.hot ? '按热度' : '按时间',
-                    style: AppTextStyle.footnote.of(context).copyWith(
-                      fontSize: 13,
-                      color: context.colorScheme.onSurfaceVariant,
+          context.isM3
+              ? FilterChip(
+                  label: _sort == CommentSort.hot ? '按热度' : '按时间',
+                  selected: false,
+                  showCheckmark: false,
+                  avatar: const GlyphIcon(Glyphs.sort, size: 16),
+                  onSelected: (_) => _switchSort(
+                    _sort == CommentSort.hot ? CommentSort.time : CommentSort.hot,
+                  ),
+                )
+              : GestureDetector(
+                  onTap: () => _switchSort(
+                    _sort == CommentSort.hot ? CommentSort.time : CommentSort.hot,
+                  ),
+                  behavior: HitTestBehavior.opaque,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _sort == CommentSort.hot ? '按热度' : '按时间',
+                          style: AppTextStyle.footnote.of(context).copyWith(
+                            fontSize: 13,
+                            color: context.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        GlyphIcon(
+                          Glyphs.sort,
+                          size: 16,
+                          color: context.colorScheme.onSurfaceVariant,
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 4),
-                  GlyphIcon(
-                    Glyphs.sort,
-                    size: 16,
-                    color: context.colorScheme.onSurfaceVariant,
-                  ),
-                ],
-              ),
-            ),
-          ),
+                ),
         ],
       ),
       const SizedBox(height: 4),

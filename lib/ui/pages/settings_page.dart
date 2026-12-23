@@ -14,6 +14,7 @@ import '../../data/repo.dart';
 import '../../data/settings.dart';
 import '../../data/store.dart';
 import '../../data/update.dart';
+import '../../data/update_downloader.dart';
 import '../../platform_support.dart';
 import '../routes.dart';
 import '../widgets/app_icon.dart';
@@ -41,17 +42,8 @@ class _SettingsPageState extends State<SettingsPage> {
     final settings = context.watch<Settings>();
     final repo = context.watch<Repo>();
     final session = repo.session;
-    return HoboPage(
-      title: '设置',
-      leading: const HoboBackButton(),
-      body: ListView(
-        padding: EdgeInsets.fromLTRB(
-          0,
-          pageTopInset(context),
-          0,
-          pageBottomInset(context),
-        ),
-        children: [
+    final isM3 = settings.isM3;
+    final items = <Widget>[
           _AccountCard(
             session: session,
             onLogin: () => openLogin(context),
@@ -64,6 +56,18 @@ class _SettingsPageState extends State<SettingsPage> {
             title: '外观',
             children: [
               HoboRow(
+                title: 'MD Glass 界面风格',
+                subtitle: isM3
+                    ? 'Material 3 Expressive · 2.0 新增'
+                    : 'Prism 液态玻璃 · 默认',
+                leading: GlyphIcon(
+                  isM3 ? Glyphs.sparkles : Glyphs.palette,
+                  size: 20,
+                ),
+                showChevron: true,
+                onPressed: () => openUiStyleSettings(context),
+              ),
+              HoboRow(
                 title: '深色模式',
                 subtitle: switch (settings.darkMode) {
                   1 => '浅色',
@@ -73,6 +77,22 @@ class _SettingsPageState extends State<SettingsPage> {
                 leading: const GlyphIcon(HoboGlyphs.moon, size: 20),
                 showChevron: true,
                 onPressed: () => _pickDarkMode(settings),
+              ),
+              HoboRow(
+                title: 'AMOLED 纯黑深色',
+                subtitle: '深色模式下启用纯黑背景与分层容器（双风格共享）',
+                leading: const GlyphIcon(HoboGlyphs.moon, size: 20),
+                trailing: Switch(
+                  value: settings.pureBlack,
+                  onChanged: settings.applyPureBlack,
+                ),
+              ),
+              HoboRow(
+                title: '对比度档位',
+                subtitle: '当前：${settings.contrastLevel.label}（双风格共享）',
+                leading: const GlyphIcon(Glyphs.tune, size: 20),
+                showChevron: true,
+                onPressed: () => _pickContrastLevel(settings),
               ),
               HoboRow(
                 title: '字体与字号',
@@ -119,68 +139,76 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               HoboRow(
                 title: '配色风格',
-                subtitle: _colorStyleLabel(settings.colorStyle),
+                subtitle: _colorStyleLabel(settings.activeColorStyle),
                 leading: const GlyphIcon(HoboGlyphs.palette, size: 20),
                 showChevron: true,
                 onPressed: () => _pickColorStyle(settings),
               ),
-              HoboRow(
-                title: '液态玻璃档位',
-                subtitle:
-                    '当前：${_liquidGlassLabel(settings.liquidGlass)}（顶栏与底栏共用）',
-                leading: const GlyphIcon(Glyphs.eye, size: 20),
-                showChevron: true,
-                onPressed: () => _pickLiquidGlass(settings),
-              ),
-              HoboRow(
-                title: '顶栏毛玻璃模糊',
-                subtitle: '顶栏与玻璃面的实时模糊',
-                leading: const GlyphIcon(Glyphs.eye, size: 20),
-                trailing: Switch(
-                  value: settings.blurEffects,
-                  onChanged: settings.applyBlurEffects,
-                ),
-              ),
-              HoboRow(
-                title: '顶栏玻璃描边',
-                subtitle: '暗色模式下顶栏下沿的一圈亮边；关掉更干净，底栏胶囊不受影响',
-                leading: const GlyphIcon(Glyphs.eye, size: 20),
-                trailing: Switch(
-                  value: settings.topBarGlassEdge,
-                  onChanged: settings.applyTopBarGlassEdge,
-                ),
-              ),
-              HoboRow(
-                title: '底栏液态玻璃样式',
-                subtitle: dockGlassSummary(
-                  glassEnabled: settings.glassEnabled,
-                  style: settings.dockGlassStyle,
-                  frost: settings.dockFrostAmount,
-                  refraction: settings.dockRefractionAmount,
-                ),
-                leading: const GlyphIcon(Glyphs.eye, size: 20),
-                showChevron: true,
-                onPressed: () => openDockGlassSettings(context),
-              ),
-              // 底栏样式：开关直接钉住形态；点整行可选两种。
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => _pickDockLayout(settings),
-                child: HoboRow(
-                  title: '底栏样式',
-                  subtitle: settings.dockLayout == DockLayout.fixed
-                      ? '固定式 · 通栏贴底，选中格戴强调色'
-                      : '悬浮式 · 胶囊浮在内容上，四周留白',
-                  leading: const GlyphIcon(HoboGlyphs.grid, size: 20),
-                  trailing: Switch(
-                    value: settings.dockLayout == DockLayout.fixed,
-                    onChanged: (fixed) => settings.applyDockLayout(
-                      fixed ? DockLayout.fixed : DockLayout.floating,
-                    ),
-                  ),
+              if (isM3)
+                const HoboRow(
+                  title: '液态玻璃与底栏样式已保留',
+                  subtitle: '仅在 Prism 液态玻璃风格下生效，切回 Prism 自动无损恢复',
+                  leading: GlyphIcon(Glyphs.eye, size: 20),
+                )
+              else ...[
+                HoboRow(
+                  title: '液态玻璃档位',
+                  subtitle:
+                      '当前：${_liquidGlassLabel(settings.liquidGlass)}（顶栏与底栏共用）',
+                  leading: const GlyphIcon(Glyphs.eye, size: 20),
                   showChevron: true,
+                  onPressed: () => _pickLiquidGlass(settings),
                 ),
-              ),
+                HoboRow(
+                  title: '顶栏毛玻璃模糊',
+                  subtitle: '顶栏与玻璃面的实时模糊',
+                  leading: const GlyphIcon(Glyphs.eye, size: 20),
+                  trailing: Switch(
+                    value: settings.blurEffects,
+                    onChanged: settings.applyBlurEffects,
+                  ),
+                ),
+                HoboRow(
+                  title: '顶栏玻璃描边',
+                  subtitle: '暗色模式下顶栏下沿的一圈亮边；关掉更干净，底栏胶囊不受影响',
+                  leading: const GlyphIcon(Glyphs.eye, size: 20),
+                  trailing: Switch(
+                    value: settings.topBarGlassEdge,
+                    onChanged: settings.applyTopBarGlassEdge,
+                  ),
+                ),
+                HoboRow(
+                  title: '底栏液态玻璃样式',
+                  subtitle: dockGlassSummary(
+                    glassEnabled: settings.glassEnabled,
+                    style: settings.dockGlassStyle,
+                    frost: settings.dockFrostAmount,
+                    refraction: settings.dockRefractionAmount,
+                  ),
+                  leading: const GlyphIcon(Glyphs.eye, size: 20),
+                  showChevron: true,
+                  onPressed: () => openDockGlassSettings(context),
+                ),
+                // 底栏样式：开关直接钉住形态；点整行可选两种。
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _pickDockLayout(settings),
+                  child: HoboRow(
+                    title: '底栏样式',
+                    subtitle: settings.dockLayout == DockLayout.fixed
+                        ? '固定式 · 通栏贴底，选中格戴强调色'
+                        : '悬浮式 · 胶囊浮在内容上，四周留白',
+                    leading: const GlyphIcon(HoboGlyphs.grid, size: 20),
+                    trailing: Switch(
+                      value: settings.dockLayout == DockLayout.fixed,
+                      onChanged: (fixed) => settings.applyDockLayout(
+                        fixed ? DockLayout.fixed : DockLayout.floating,
+                      ),
+                    ),
+                    showChevron: true,
+                  ),
+                ),
+              ],
               // 这一行要"开关也点得动、整行也能点开三选一"：`HoboRow` 自己带
               // `onPressed` 时，里面的 `PressSurface` 会在按下时先抢走点击，
               // 尾部开关永远收不到。所以开关留给 `Switch`，整行的手势留在外面。
@@ -225,6 +253,16 @@ class _SettingsPageState extends State<SettingsPage> {
                   onChanged: settings.applyReduceMotion,
                 ),
               ),
+              if (hoboRuntimeIsAndroid)
+                HoboRow(
+                  title: '预测性返回手势',
+                  subtitle: 'Android 14+ 边缘侧滑实时预览缩放与圆角（兼容国产 ROM 边缘避让）',
+                  leading: const GlyphIcon(Glyphs.chevronBack, size: 20),
+                  trailing: Switch(
+                    value: settings.predictiveBack,
+                    onChanged: settings.applyPredictiveBack,
+                  ),
+                ),
             ],
           ),
           HoboSection(
@@ -517,15 +555,43 @@ class _SettingsPageState extends State<SettingsPage> {
                   onChanged: settings.applyAutoCheckUpdate,
                 ),
               ),
-              HoboRow(
-                title: '检查更新',
-                subtitle: _checkingUpdate ? '正在检查新版本…' : '当前版本 $_version',
-                leading: const GlyphIcon(HoboGlyphs.download, size: 20),
-                trailing: _checkingUpdate
-                    ? const ActivityIndicator(size: 18)
-                    : null,
-                showChevron: !_checkingUpdate,
-                onPressed: _checkUpdate,
+              ListenableBuilder(
+                listenable: UpdateDownloader.instance,
+                builder: (context, _) {
+                  final d = UpdateDownloader.instance;
+                  final activeInfo = d.info;
+                  final hasTask =
+                      activeInfo != null &&
+                      (d.state == UpdateDownloadState.downloading ||
+                          d.state == UpdateDownloadState.verifying ||
+                          d.state == UpdateDownloadState.ready ||
+                          d.state == UpdateDownloadState.needPermission);
+                  final subtitle = switch (d.state) {
+                    UpdateDownloadState.downloading when activeInfo != null =>
+                      d.progress != null
+                          ? '正在下载 v${activeInfo.version} · ${(d.progress! * 100).round()}%'
+                          : '正在下载 v${activeInfo.version}…',
+                    UpdateDownloadState.verifying when activeInfo != null =>
+                      '正在校验 v${activeInfo.version} 安装包…',
+                    UpdateDownloadState.ready when activeInfo != null =>
+                      'v${activeInfo.version} 已下载完成，点击安装',
+                    UpdateDownloadState.needPermission when activeInfo != null =>
+                      'v${activeInfo.version} 等待授予安装权限',
+                    _ => _checkingUpdate ? '正在检查新版本…' : '当前版本 $_version',
+                  };
+                  return HoboRow(
+                    title: '检查更新',
+                    subtitle: subtitle,
+                    leading: const GlyphIcon(HoboGlyphs.download, size: 20),
+                    trailing: (_checkingUpdate || d.isBusy)
+                        ? const ActivityIndicator(size: 18)
+                        : null,
+                    showChevron: !_checkingUpdate && !d.isBusy,
+                    onPressed: hasTask
+                        ? () => showUpdateDownloadDialog(context, activeInfo)
+                        : _checkUpdate,
+                  );
+                },
               ),
               HoboRow(
                 title: 'GitHub 发布页',
@@ -608,8 +674,15 @@ class _SettingsPageState extends State<SettingsPage> {
             children: [
               const HoboRow(
                 title: 'Hobo',
-                subtitle: 'prism 设计语言的微博客户端',
+                subtitle: 'MD Glass 设计语言的微博客户端',
                 showChevron: false,
+              ),
+              HoboRow(
+                title: '重温 2.0 欢迎页与使用指南',
+                subtitle: '重新体验 MD Glass 双风格实时对比与效率小贴士',
+                leading: const GlyphIcon(Glyphs.sparkles, size: 20),
+                showChevron: true,
+                onPressed: () => openV2Onboarding(context),
               ),
               HoboRow(
                 title: '关于 Hobo',
@@ -650,7 +723,38 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
             ),
-        ],
+        ];
+
+    if (isM3) {
+      return PrismScaffold(
+        bar: const _ZeroAppBar(),
+        body: CustomScrollView(
+          slivers: [
+            const M3CollapsingAppBarSliver(
+              title: '设置',
+              leading: HoboBackButton(),
+              size: M3AppBarSize.medium,
+            ),
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(0, 8, 0, pageBottomInset(context)),
+              sliver: SliverList.list(children: items),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return HoboPage(
+      title: '设置',
+      leading: const HoboBackButton(),
+      body: ListView(
+        padding: EdgeInsets.fromLTRB(
+          0,
+          pageTopInset(context),
+          0,
+          pageBottomInset(context),
+        ),
+        children: items,
       ),
     );
   }
@@ -728,6 +832,8 @@ class _SettingsPageState extends State<SettingsPage> {
     ColorStyle.tinted => '微染 (Tinted) · 强调色同时给卡片与页面微微染色',
     ColorStyle.soft => '柔和 (Soft) · 克制柔和色调，护眼耐看',
     ColorStyle.monochrome => '单色 (Monochrome) · 纯黑白灰极简',
+    ColorStyle.expressive => '表现力 (Expressive) · M3 默认大胆互补色相',
+    ColorStyle.fidelity => '品牌保真 (Fidelity) · 忠实还原种子原色',
   };
 
   String _liquidGlassLabel(LiquidGlassLevel level) => switch (level) {
@@ -766,12 +872,41 @@ class _SettingsPageState extends State<SettingsPage> {
     if (picked != null) settings.applyAccentColor(picked);
   }
 
+  Future<void> _pickContrastLevel(Settings settings) async {
+    final picked = await showHoboChoices<M3ContrastLevel>(
+      context,
+      title: '对比度档位',
+      choices: [
+        for (final level in M3ContrastLevel.values)
+          HoboChoice(
+            value: level,
+            label: level.label,
+            subtitle: switch (level) {
+              M3ContrastLevel.standard => '默认均衡对比度',
+              M3ContrastLevel.medium => '适度提高前景与背景层次差异',
+              M3ContrastLevel.high => '最大化可读性与无障碍对比度',
+            },
+            selected: level == settings.contrastLevel,
+          ),
+      ],
+    );
+    if (picked != null) settings.applyContrastLevel(picked);
+  }
+
   Future<void> _pickColorStyle(Settings settings) async {
+    final availableStyles = settings.isM3
+        ? ColorStyle.values
+        : const [
+            ColorStyle.vivid,
+            ColorStyle.tinted,
+            ColorStyle.soft,
+            ColorStyle.monochrome,
+          ];
     final picked = await showHoboChoices<ColorStyle>(
       context,
-      title: '配色风格',
+      title: settings.isM3 ? '配色风格（M3 独立存档）' : '配色风格（Prism 独立存档）',
       choices: [
-        for (final style in ColorStyle.values)
+        for (final style in availableStyles)
           HoboChoice(
             value: style,
             label: style.name,
@@ -780,12 +915,14 @@ class _SettingsPageState extends State<SettingsPage> {
               ColorStyle.tinted => '高饱和强调色，卡片与页面带主题色微染',
               ColorStyle.soft => '克制柔和色调，护眼耐看',
               ColorStyle.monochrome => '纯黑白灰极简单色',
+              ColorStyle.expressive => 'M3 Expressive 默认：大胆互补色相搭配，层次更具张力',
+              ColorStyle.fidelity => '忠实还原种子原色（微博橙等品牌色）',
             },
-            selected: style == settings.colorStyle,
+            selected: style == settings.activeColorStyle,
           ),
       ],
     );
-    if (picked != null) settings.applyColorStyle(picked);
+    if (picked != null) settings.applyActiveColorStyle(picked);
   }
 
   Future<void> _pickLiquidGlass(Settings settings) async {
@@ -1033,7 +1170,7 @@ class _SettingsPageState extends State<SettingsPage> {
           showDontRemind: false,
         );
         if (mounted && action.update) {
-          await openReleasePage(context, info);
+          await startAppUpdate(context, info);
         }
       } else if (result.error != null) {
         showHoboToast(context, result.error!, level: BannerLevel.warning);
@@ -1085,9 +1222,12 @@ class _AccountCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final account = _findAccount(context, session?.uid);
+    final isM3 = context.isM3;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
       child: HoboCard(
+        fill: isM3 ? context.colorScheme.surfaceContainer : null,
+        radius: isM3 ? M3Corner.lg : hoboCardRadius,
         onPressed: session == null ? onLogin : onAccounts,
         child: Row(
           children: [
@@ -1518,6 +1658,16 @@ class _AccentDialogState extends State<_AccentDialog> {
 }
 
 /// 评论区样式预览：渲染的就是详情页那个 [CommentTile]，样例文字和博主固定。
+class _ZeroAppBar extends StatelessWidget implements PreferredSizeWidget {
+  const _ZeroAppBar();
+
+  @override
+  Size get preferredSize => Size.zero;
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
+}
+
 class CommentStylePreview extends StatelessWidget {
   const CommentStylePreview({super.key, required this.style, this.spacing = 1});
 
