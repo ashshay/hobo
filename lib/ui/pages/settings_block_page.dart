@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
@@ -5,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../../data/block_rules.dart';
 import '../../data/settings.dart';
+import '../routes.dart';
 import '../widgets/capsule.dart';
 import '../widgets/common.dart';
 import '../widgets/glyphs.dart';
@@ -62,13 +64,51 @@ class _SettingsBlockPageState extends State<SettingsBlockPage> {
   }
 
   String? _ruleSubtitle(BlockRule r) {
-    if (r.type == BlockRuleType.user && r.label.isNotEmpty) {
-      return 'UID ${r.value}';
+    final parts = <String>[
+      if (r.type == BlockRuleType.user && r.label.isNotEmpty) 'UID ${r.value}',
+      if (r.type == BlockRuleType.keyword && r.isRegex) '正则表达式',
+      if (!r.isWhitelist && r.hitCount > 0) '已命中 ${r.hitCount} 次',
+    ];
+    return parts.isEmpty ? null : parts.join(' · ');
+  }
+
+  Future<void> _showMoreMenu(BlockList blockList) async {
+    await showHoboActionSheet(
+      context,
+      title: '规则工具',
+      actions: [
+        (
+          '导出规则（复制 JSON）',
+          () => copyText(context, blockList.exportRulesJson()),
+        ),
+        (
+          '导入规则 JSON',
+          () => _importRulesDialog(blockList),
+        ),
+        if (blockList.rules.any((r) => r.hitCount > 0))
+          (
+            '清零命中统计',
+            () {
+              blockList.resetHitCounts();
+              showHoboToast(context, '命中统计已清零');
+            },
+          ),
+      ],
+    );
+  }
+
+  Future<void> _importRulesDialog(BlockList blockList) async {
+    final raw = await showFloatingDialog<String>(
+      context: context,
+      child: const _ImportBlockRulesDialog(),
+    );
+    if (raw == null || raw.trim().isEmpty || !mounted) return;
+    try {
+      final count = blockList.importRulesJson(raw);
+      showHoboToast(context, '已导入 $count 条规则');
+    } on Object catch (e) {
+      showHoboToast(context, '导入失败：$e', level: BannerLevel.error);
     }
-    if (r.type == BlockRuleType.keyword && r.isRegex) {
-      return '正则表达式';
-    }
-    return null;
   }
 
   List<BlockRule> _filtered(List<BlockRule> all) {
@@ -129,6 +169,11 @@ class _SettingsBlockPageState extends State<SettingsBlockPage> {
                 tooltip: '添加规则',
                 icon: const GlyphIcon(HoboGlyphs.add, size: 22),
               ),
+              IconButton(
+                onPressed: () => _showMoreMenu(blockList),
+                tooltip: '更多',
+                icon: const GlyphIcon(HoboGlyphs.more, size: 22),
+              ),
             ],
       body: ListView(
         padding: EdgeInsets.fromLTRB(
@@ -157,6 +202,24 @@ class _SettingsBlockPageState extends State<SettingsBlockPage> {
                 trailing: Switch(
                   value: settings.blockVideoStatus,
                   onChanged: settings.applyBlockVideoStatus,
+                ),
+              ),
+              HoboRow(
+                title: '屏蔽转发微博',
+                subtitle: '仅看原创动态，隐藏信息流中的转发内容（白名单优先）',
+                leading: const GlyphIcon(HoboGlyphs.repost, size: 20),
+                trailing: Switch(
+                  value: settings.blockRetweetStatus,
+                  onChanged: settings.applyBlockRetweetStatus,
+                ),
+              ),
+              HoboRow(
+                title: '屏蔽推广 / 购物外链',
+                subtitle: '隐藏包含常见电商、返利与带货文案的外链微博（白名单优先）',
+                leading: const GlyphIcon(HoboGlyphs.link, size: 20),
+                trailing: Switch(
+                  value: settings.blockPromoLinks,
+                  onChanged: settings.applyBlockPromoLinks,
                 ),
               ),
             ],
@@ -381,6 +444,64 @@ class _BlockRuleEditorDialogState extends State<_BlockRuleEditorDialog> {
               ),
             ],
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ImportBlockRulesDialog extends StatefulWidget {
+  const _ImportBlockRulesDialog();
+
+  @override
+  State<_ImportBlockRulesDialog> createState() =>
+      _ImportBlockRulesDialogState();
+}
+
+class _ImportBlockRulesDialogState extends State<_ImportBlockRulesDialog> {
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pasteClipboard() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text ?? '';
+    if (!mounted || text.isEmpty) return;
+    _controller.text = text;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: '导入规则 JSON',
+      showRim: false,
+      hasFields: true,
+      actions: [
+        TextButton(
+          onPressed: _pasteClipboard,
+          child: const Text('粘贴'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text),
+          child: const Text('导入'),
+        ),
+      ],
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 260, maxWidth: 340),
+        child: TextField(
+          controller: _controller,
+          autofocus: true,
+          minLines: 4,
+          maxLines: 8,
+          decoration: const InputDecoration(hintText: '粘贴导出的规则 JSON…'),
         ),
       ),
     );

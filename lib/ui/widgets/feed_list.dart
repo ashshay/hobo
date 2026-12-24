@@ -7,6 +7,7 @@ import '../../data/block_rules.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
+import '../routes.dart' show openArticle;
 import 'common.dart';
 import 'image_actions.dart';
 import 'refresh.dart';
@@ -16,15 +17,26 @@ import 'status_card.dart';
 /// 一条可以一直往下翻的微博流。分页游标就是接口回的那个 `since_id` / `max_id`；
 /// 消息中心这类接口回的是页码，用 [FeedController.paged] 建。
 class FeedController extends ChangeNotifier {
-  FeedController(this._loader, {this.pageSize = 20}) : _paged = null;
+  FeedController(
+    this._loader, {
+    this.pageSize = 20,
+    this.keepPreviousOnRefresh = false,
+  }) : _paged = null;
 
   /// 页码翻页的源：没有游标，到底没有由 [FeedPage.hasMore] 说明。
-  FeedController.paged(this._paged, {this.pageSize = 20}) : _loader = null;
+  FeedController.paged(
+    this._paged, {
+    this.pageSize = 20,
+    this.keepPreviousOnRefresh = false,
+  }) : _loader = null;
 
   final Future<FeedPage> Function(String? cursor, {required bool force})?
   _loader;
   final Future<FeedPage> Function(int page, {required bool force})? _paged;
   final int pageSize;
+
+  /// 下拉刷新时是否保留原有内容并在新旧交界处插入分割条。
+  final bool keepPreviousOnRefresh;
 
   final List<Status> items = [];
   String? _cursor;
@@ -36,6 +48,17 @@ class FeedController extends ChangeNotifier {
   bool refreshing = false;
   bool atEnd = false;
   String? error;
+
+  /// 刷新保留旧内容后，插入「以下是上次看到的内容」分割线的目标微博 id。
+  String? newItemsDividerBeforeId;
+  int lastNewCount = 0;
+
+  void clearNewItemsDivider() {
+    if (newItemsDividerBeforeId == null && lastNewCount == 0) return;
+    newItemsDividerBeforeId = null;
+    lastNewCount = 0;
+    _notify();
+  }
 
   bool get started => _started;
   bool get isEmpty => items.isEmpty;
@@ -94,14 +117,35 @@ class FeedController extends ChangeNotifier {
       final page = paged != null
           ? await paged(1, force: true)
           : await _loader!(null, force: true);
-      items
-        ..clear()
-        ..addAll(_dedupe(page.items));
-      _page = 1;
-      _cursor = page.sinceId;
-      atEnd = paged != null
-          ? page.hasMore == false || page.items.isEmpty
-          : page.sinceId == null || page.items.isEmpty;
+      final oldItems = List<Status>.of(items);
+      final freshAll = _dedupeList(page.items);
+      if (keepPreviousOnRefresh && oldItems.isNotEmpty) {
+        final merged = mergeRefreshedStatuses(oldItems, freshAll);
+        items
+          ..clear()
+          ..addAll(merged.items);
+        newItemsDividerBeforeId = merged.dividerBeforeId;
+        lastNewCount = merged.newCount;
+        // 仅在旧内容完全为空或新首屏本来就能衔接续页时覆盖游标，防止丢掉旧列表后面的续页锚点。
+        if (_cursor == null || merged.newCount == 0) {
+          _page = 1;
+          _cursor = page.sinceId ?? _cursor;
+          atEnd = paged != null
+              ? page.hasMore == false || page.items.isEmpty
+              : page.sinceId == null || page.items.isEmpty;
+        }
+      } else {
+        items
+          ..clear()
+          ..addAll(freshAll);
+        newItemsDividerBeforeId = null;
+        lastNewCount = 0;
+        _page = 1;
+        _cursor = page.sinceId;
+        atEnd = paged != null
+            ? page.hasMore == false || page.items.isEmpty
+            : page.sinceId == null || page.items.isEmpty;
+      }
     } on Object catch (e) {
       error = e.toString();
     } finally {
@@ -148,6 +192,14 @@ class FeedController extends ChangeNotifier {
     return [
       for (final status in page)
         if (!seen.contains(status.id)) status,
+    ];
+  }
+
+  List<Status> _dedupeList(List<Status> page) {
+    final seen = <String>{};
+    return [
+      for (final status in page)
+        if (status.id.isEmpty || seen.add(status.id)) status,
     ];
   }
 
@@ -241,6 +293,7 @@ class StatusList extends StatefulWidget {
     this.onOpenVideo,
     this.onLongPressStatus,
     this.onEditHistory,
+    this.onOpenArticle,
     this.onLink,
     this.emptyTitle = '这里还没有内容',
     this.emptyMessage,
@@ -273,6 +326,7 @@ class StatusList extends StatefulWidget {
   final void Function(List<VideoInfo> videos, int index)? onOpenVideo;
   final ValueChanged<Status>? onLongPressStatus;
   final ValueChanged<Status>? onEditHistory;
+  final ValueChanged<ArticleCardInfo>? onOpenArticle;
 
   /// 正文里的链接（`@`、话题、网页、「查看图片」）。
   final ValueChanged<String>? onLink;
@@ -384,19 +438,33 @@ class _StatusListState extends State<StatusList> {
     final controller = widget.controller;
     final hasHeader = widget.headerSliver != null;
     BlockMatcher matcher = BlockMatcher.empty;
+    BlockList? blockList;
     if (widget.applyBlockFilter) {
       try {
-        matcher = context.watch<BlockList>().matcher;
+        blockList = context.watch<BlockList>();
+        matcher = blockList.matcher;
       } on Object {
+        blockList = null;
         matcher = BlockMatcher.empty;
       }
     }
-    final visibleItems = matcher.isActive
-        ? [
-            for (final status in controller.items)
-              if (!matcher.shouldBlockStatus(status)) status,
-          ]
-        : controller.items;
+    final List<Status> visibleItems;
+    if (matcher.isActive) {
+      final filtered = <Status>[];
+      for (final status in controller.items) {
+        if (matcher.shouldBlockStatus(status)) {
+          final hitRuleId = matcher.matchedBlackRuleIdForStatus(status);
+          if (hitRuleId != null && blockList != null) {
+            blockList.recordHit(hitRuleId, status.id);
+          }
+          continue;
+        }
+        filtered.add(status);
+      }
+      visibleItems = filtered;
+    } else {
+      visibleItems = controller.items;
+    }
     if (controller.loading && controller.items.isEmpty && !hasHeader) {
       return const HoboLoading(label: '正在加载…');
     }
@@ -498,7 +566,11 @@ class _StatusListState extends State<StatusList> {
       );
     }
     final status = visibleItems[itemIndex];
+    final showNewDivider =
+        controller.newItemsDividerBeforeId != null &&
+        controller.newItemsDividerBeforeId == status.id;
     final showLastRead =
+        !showNewDivider &&
         widget.lastReadBeforeId != null &&
         widget.lastReadBeforeId == status.id;
     final quotedBlocked =
@@ -510,13 +582,21 @@ class _StatusListState extends State<StatusList> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (showLastRead) const LastReadDivider(),
+          if (showNewDivider)
+            NewContentDivider(
+              newCount: controller.lastNewCount,
+              onTap: controller.clearNewItemsDivider,
+            )
+          else if (showLastRead)
+            const LastReadDivider(),
           StatusCard(
             status: status,
             selected: selection != null && selection == status.id,
             quotedBlocked: quotedBlocked,
             onOpen: () => widget.onOpenStatus?.call(status),
             onOpenQuoted: quotedBlocked ? null : widget.onOpenStatus,
+            onOpenArticle: widget.onOpenArticle ??
+                (article) => openArticle(context, article),
             onUser: widget.onOpenUser,
             onImage: widget.onOpenImage,
             onLongPressImage: _longPressImage,
@@ -558,6 +638,84 @@ class _StatusListState extends State<StatusList> {
         itemCount: widget.leading.length + visibleItems.length + 1,
         itemBuilder: (context, index) =>
             _itemAt(controller, visibleItems, index, selection, matcher),
+      ),
+    );
+  }
+}
+
+/// 下拉刷新保留旧内容后的新旧合并算法（供 [FeedController] 与单测共用）。
+///
+/// - 新鲜条目中未在旧列表出现的放在最前面；
+/// - 旧列表全部保留，并用新鲜数据同步同一条微博的互动计数/点赞态；
+/// - 若存在新增条目，返回旧列表首条的 id 作为「以下是上次看到的内容」分割锚点。
+({List<Status> items, String? dividerBeforeId, int newCount})
+mergeRefreshedStatuses(List<Status> oldItems, List<Status> freshItems) {
+  if (oldItems.isEmpty) {
+    return (items: freshItems, dividerBeforeId: null, newCount: 0);
+  }
+  if (freshItems.isEmpty) {
+    return (items: oldItems, dividerBeforeId: null, newCount: 0);
+  }
+  final freshById = <String, Status>{
+    for (final s in freshItems)
+      if (s.id.isNotEmpty) s.id: s,
+  };
+  final oldIds = <String>{
+    for (final s in oldItems)
+      if (s.id.isNotEmpty) s.id,
+  };
+  final newHead = <Status>[
+    for (final s in freshItems)
+      if (s.id.isEmpty || !oldIds.contains(s.id)) s,
+  ];
+  final refreshedOld = <Status>[
+    for (final s in oldItems) freshById[s.id] ?? s,
+  ];
+  if (newHead.isEmpty) {
+    return (items: refreshedOld, dividerBeforeId: null, newCount: 0);
+  }
+  final anchorId = refreshedOld.first.id;
+  return (
+    items: [...newHead, ...refreshedOld],
+    dividerBeforeId: anchorId.isEmpty ? null : anchorId,
+    newCount: newHead.length,
+  );
+}
+
+/// 「以下是上次看到的内容」分隔条：下拉刷新保留旧内容时插在新旧交界处。
+class NewContentDivider extends StatelessWidget {
+  const NewContentDivider({super.key, this.newCount = 0, this.onTap});
+
+  final int newCount;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final line = scheme.primary.withValues(alpha: 0.35);
+    final label = newCount > 0 ? '新增 $newCount 条 · 以下是上次看到的内容' : '以下是上次看到的内容';
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 2, bottom: 10),
+        child: Row(
+          children: [
+            Expanded(child: Container(height: 1, color: line)),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Text(
+                label,
+                style: AppTextStyle.caption1.of(context).copyWith(
+                  fontSize: 12,
+                  color: scheme.primary,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+            Expanded(child: Container(height: 1, color: line)),
+          ],
+        ),
       ),
     );
   }

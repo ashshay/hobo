@@ -78,6 +78,46 @@ enum ImageBrowseQuality {
   }
 }
 
+/// 移动网络省流模式：关闭 / 仅移动网络 / 始终省流。
+enum DataSaverMode {
+  off('off', '关闭'),
+  cellular('cellular', '仅移动网络'),
+  always('always', '始终省流');
+
+  const DataSaverMode(this.key, this.label);
+
+  final String key;
+  final String label;
+
+  static DataSaverMode fromKey(String? key) {
+    for (final value in values) {
+      if (value.key == key) return value;
+    }
+    return off;
+  }
+}
+
+/// 按用户自定义顺序排列栏目；未出现在 [order] 中的新栏目按原相对顺序追加在末尾。
+List<T> orderFeedTabs<T>(
+  List<T> tabs,
+  String Function(T item) keyOf,
+  List<String>? order,
+) {
+  if (order == null || order.isEmpty || tabs.length <= 1) return List<T>.of(tabs);
+  final rank = <String, int>{
+    for (var i = 0; i < order.length; i++) order[i]: i,
+  };
+  final indexed = <(int, int, T)>[
+    for (var i = 0; i < tabs.length; i++)
+      (rank[keyOf(tabs[i])] ?? (1 << 20), i, tabs[i]),
+  ];
+  indexed.sort((a, b) {
+    final cmp = a.$1.compareTo(b.$1);
+    return cmp != 0 ? cmp : a.$2.compareTo(b.$2);
+  });
+  return [for (final entry in indexed) entry.$3];
+}
+
 /// 评论区排版，与 TiebaFrosted 的「评论区样式」同一个思路。
 ///
 /// [card] 每条评论一张圆角卡片，楼中楼预览、点赞与回复都收在卡片里；
@@ -353,8 +393,11 @@ class Settings extends ChangeNotifier {
   FeedTabSelection _feedTab = const FeedTabSelection(FeedTabItem.follow);
   String _feedTabKey = 'follow';
 
-  /// 首页要显示的栏目 key（`feed_tab_visible`）。null 表示没设置过，全部显示。
+  /// 首页要显示的栏目 key（`feed_tabs_visible`）。null 表示没设置过，全部显示。
   Set<String>? _visibleFeedTabs;
+
+  /// 首页栏目自定义顺序（`feed_tabs_order`）。null 表示默认顺序。
+  List<String>? _feedTabOrder;
   String _localFollowUid = '';
   bool _localMode = false;
   bool _nearbyCustom = false;
@@ -403,16 +446,20 @@ class Settings extends ChangeNotifier {
   /// 评论区松紧：等比缩放楼间距与楼内留白，1.0 就是默认那套。
   double _commentSpacing = 1;
 
+  /// 详情页默认评论排序（按热度 / 按时间）。
+  CommentSort _defaultCommentSort = CommentSort.hot;
+
   /// 屏幕形态：跟随屏幕 / 总是平板 / 总是手机。
   TabletLayout _tabletLayout = TabletLayout.auto;
 
   /// 收藏同步到微博：点收藏时顺手写进微博收藏夹（网页版也看得到）；关掉退回纯本机星标。
   bool _favoriteSync = true;
 
-  /// 按返回键退出 App 前先弹一次确认，防止误触把正在看的东西关掉。
-  bool _confirmExit = true;
+  /// 返回防误触：开启后首次返回提示「再次返回以回到桌面」，默认关闭以保留系统返回桌面预测动画。
+  bool _confirmExit = false;
   bool _quickSwitchAccount = true;
   bool _profileTabAvatar = true;
+  bool _clipboardDetect = false;
 
   /// 消息通知：评论 / 赞两类分别开关，另加横幅与自动检查频率。
   bool _notifyComments = true;
@@ -421,10 +468,14 @@ class Settings extends ChangeNotifier {
   NotifyInterval _notifyInterval = NotifyInterval.fifteen;
   bool _reverseBrowse = false;
   ImageBrowseQuality _imageBrowseQuality = ImageBrowseQuality.standard;
+  DataSaverMode _dataSaverMode = DataSaverMode.off;
+  bool _dataSaverHideImages = false;
   VideoSpeed _videoSpeed = VideoSpeed.normal;
   String _videoQualityPref = '';
   bool _enableBlock = true;
   bool _blockVideoStatus = false;
+  bool _blockRetweetStatus = false;
+  bool _blockPromoLinks = false;
   List<String> _recentEmoticons = const [];
   AppIconShape _iconShape = AppIconShape.rounded;
   Set<HotBoard> _hotBoards = HotBoard.values.toSet();
@@ -550,6 +601,10 @@ class Settings extends ChangeNotifier {
     _feedTabKey = _readString('feed_tab_key', 'follow');
     final storedTabs = _readStringList('feed_tabs_visible');
     if (storedTabs != null) _visibleFeedTabs = storedTabs.toSet();
+    final storedTabOrder = _readStringList('feed_tabs_order');
+    if (storedTabOrder != null && storedTabOrder.isNotEmpty) {
+      _feedTabOrder = storedTabOrder;
+    }
     _localFollowUid = _readString('local_follow_uid', '');
     _localMode = _readBool('local_mode', false);
     _nearbyCustom = _readBool('nearby_custom', false);
@@ -639,11 +694,16 @@ class Settings extends ChangeNotifier {
     _commentSpacing = normalizeCommentSpacing(
       _readDouble('comment_spacing', 1),
     );
+    _defaultCommentSort =
+        _readStringOrNull('default_comment_sort') == CommentSort.time.name
+        ? CommentSort.time
+        : CommentSort.hot;
     _tabletLayout = TabletLayout.fromIndex(_readIntOrNull('tablet_layout'));
     _favoriteSync = _readBool('favorite_sync', true);
-    _confirmExit = _readBool('confirm_exit', true);
+    _confirmExit = _readBool('confirm_exit', false);
     _quickSwitchAccount = _readBool('quick_switch_account', true);
     _profileTabAvatar = _readBool('profile_tab_avatar', true);
+    _clipboardDetect = _readBool('clipboard_detect', false);
     _notifyComments = _readBool('notify_comments', true);
     _notifyLikes = _readBool('notify_likes', true);
     _notifyBanner = _readBool('notify_banner', true);
@@ -654,10 +714,16 @@ class Settings extends ChangeNotifier {
     _imageBrowseQuality = ImageBrowseQuality.fromKey(
       _readStringOrNull('image_browse_quality'),
     );
+    _dataSaverMode = DataSaverMode.fromKey(
+      _readStringOrNull('data_saver_mode'),
+    );
+    _dataSaverHideImages = _readBool('data_saver_hide_images', false);
     _videoSpeed = VideoSpeed.fromRate(_readDoubleOrNull('video_speed'));
     _videoQualityPref = _readString('video_quality_pref', '');
     _enableBlock = _readBool('enable_block', true);
     _blockVideoStatus = _readBool('block_video_status', false);
+    _blockRetweetStatus = _readBool('block_retweet_status', false);
+    _blockPromoLinks = _readBool('block_promo_links', false);
     final rawRecentEmotions = _readStringList('recent_emoticons');
     if (rawRecentEmotions != null) {
       _recentEmoticons = [
@@ -698,6 +764,34 @@ class Settings extends ChangeNotifier {
     notifyListeners();
   }
 
+  Map<String, String> get allUserRemarks => Map.unmodifiable(_userRemarks);
+
+  void mergeUserRemarks(Map<String, String> incoming) {
+    var changed = false;
+    for (final entry in incoming.entries) {
+      final uid = entry.key.trim();
+      final clean = entry.value.trim();
+      if (uid.isEmpty || clean.isEmpty) continue;
+      if (_userRemarks[uid] != clean) {
+        _userRemarks[uid] = clean;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    _prefs.setString('user_remarks', jsonEncode(_userRemarks));
+    notifyListeners();
+  }
+
+  void replaceUserRemarks(Map<String, String> next) {
+    _userRemarks = {
+      for (final entry in next.entries)
+        if (entry.key.trim().isNotEmpty && entry.value.trim().isNotEmpty)
+          entry.key.trim(): entry.value.trim(),
+    };
+    _prefs.setString('user_remarks', jsonEncode(_userRemarks));
+    notifyListeners();
+  }
+
   int get darkMode => _darkMode;
   bool get isDarkMode => _darkMode == 2;
   double get fontScale => _fontScale;
@@ -713,6 +807,10 @@ class Settings extends ChangeNotifier {
   /// 首页可见栏目；null 表示没设置过，全部显示。
   Set<String>? get visibleFeedTabs =>
       _visibleFeedTabs == null ? null : Set.unmodifiable(_visibleFeedTabs!);
+
+  /// 首页栏目自定义排序；null 表示使用默认顺序。
+  List<String>? get feedTabOrder =>
+      _feedTabOrder == null ? null : List.unmodifiable(_feedTabOrder!);
   String get localFollowUid => _localFollowUid;
   bool get localMode => _localMode;
   bool get nearbyCustom => _nearbyCustom;
@@ -793,23 +891,30 @@ class Settings extends ChangeNotifier {
   /// 评论区松紧倍数（0.7–1.6），1.0 是默认间距。
   double get commentSpacing => _commentSpacing;
 
+  CommentSort get defaultCommentSort => _defaultCommentSort;
+
   /// 屏幕形态开关：跟随屏幕 / 总是平板 / 总是手机。
   TabletLayout get tabletLayout => _tabletLayout;
   bool get favoriteSync => _favoriteSync;
   bool get confirmExit => _confirmExit;
   bool get quickSwitchAccount => _quickSwitchAccount;
   bool get profileTabAvatar => _profileTabAvatar;
+  bool get clipboardDetect => _clipboardDetect;
   bool get notifyComments => _notifyComments;
   bool get notifyLikes => _notifyLikes;
   bool get notifyBanner => _notifyBanner;
   NotifyInterval get notifyInterval => _notifyInterval;
   bool get reverseBrowse => _reverseBrowse;
   ImageBrowseQuality get imageBrowseQuality => _imageBrowseQuality;
+  DataSaverMode get dataSaverMode => _dataSaverMode;
+  bool get dataSaverHideImages => _dataSaverHideImages;
   VideoSpeed get videoSpeed => _videoSpeed;
   /// 记忆的上一次视频清晰度偏好（例如 `1080`、`720`、`480` 或标签名）；空串为自动。
   String get videoQualityPref => _videoQualityPref;
   bool get enableBlock => _enableBlock;
   bool get blockVideoStatus => _blockVideoStatus;
+  bool get blockRetweetStatus => _blockRetweetStatus;
+  bool get blockPromoLinks => _blockPromoLinks;
   List<String> get recentEmoticons => List.unmodifiable(_recentEmoticons);
   AppIconShape get iconShape => _iconShape;
   Set<HotBoard> get hotBoards => _hotBoards;
@@ -866,6 +971,21 @@ class Settings extends ChangeNotifier {
   void applyVisibleFeedTabs(Iterable<String> keys) {
     _visibleFeedTabs = {...keys};
     _prefs.setStringList('feed_tabs_visible', _visibleFeedTabs!.toList());
+    notifyListeners();
+  }
+
+  void applyFeedTabOrder(Iterable<String> keys) {
+    final seen = <String>{};
+    final out = <String>[
+      for (final key in keys)
+        if (key.isNotEmpty && seen.add(key)) key,
+    ];
+    _feedTabOrder = out.isEmpty ? null : out;
+    if (_feedTabOrder == null) {
+      _prefs.remove('feed_tabs_order');
+    } else {
+      _prefs.setStringList('feed_tabs_order', _feedTabOrder!);
+    }
     notifyListeners();
   }
 
@@ -1233,6 +1353,13 @@ class Settings extends ChangeNotifier {
     notifyListeners();
   }
 
+  void applyDefaultCommentSort(CommentSort value) {
+    if (_defaultCommentSort == value) return;
+    _defaultCommentSort = value;
+    _prefs.setString('default_comment_sort', value.name);
+    notifyListeners();
+  }
+
   /// 钉住屏幕形态。只影响骨架（侧栏 / 双栏 / 内容列），主壳收到通知后当场重排。
   void applyTabletLayout(TabletLayout value) {
     if (_tabletLayout == value) return;
@@ -1281,6 +1408,13 @@ class Settings extends ChangeNotifier {
     notifyListeners();
   }
 
+  void applyClipboardDetect(bool value) {
+    if (_clipboardDetect == value) return;
+    _clipboardDetect = value;
+    _prefs.setBool('clipboard_detect', value);
+    notifyListeners();
+  }
+
   void applyReverseBrowse(bool value) {
     _reverseBrowse = value;
     _prefs.setBool('reverse_browse', value);
@@ -1290,6 +1424,20 @@ class Settings extends ChangeNotifier {
   void applyImageBrowseQuality(ImageBrowseQuality value) {
     _imageBrowseQuality = value;
     _prefs.setString('image_browse_quality', value.key);
+    notifyListeners();
+  }
+
+  void applyDataSaverMode(DataSaverMode value) {
+    if (_dataSaverMode == value) return;
+    _dataSaverMode = value;
+    _prefs.setString('data_saver_mode', value.key);
+    notifyListeners();
+  }
+
+  void applyDataSaverHideImages(bool value) {
+    if (_dataSaverHideImages == value) return;
+    _dataSaverHideImages = value;
+    _prefs.setBool('data_saver_hide_images', value);
     notifyListeners();
   }
 
@@ -1377,6 +1525,20 @@ class Settings extends ChangeNotifier {
     if (_blockVideoStatus == value) return;
     _blockVideoStatus = value;
     _prefs.setBool('block_video_status', value);
+    notifyListeners();
+  }
+
+  void applyBlockRetweetStatus(bool value) {
+    if (_blockRetweetStatus == value) return;
+    _blockRetweetStatus = value;
+    _prefs.setBool('block_retweet_status', value);
+    notifyListeners();
+  }
+
+  void applyBlockPromoLinks(bool value) {
+    if (_blockPromoLinks == value) return;
+    _blockPromoLinks = value;
+    _prefs.setBool('block_promo_links', value);
     notifyListeners();
   }
 

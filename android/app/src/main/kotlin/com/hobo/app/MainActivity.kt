@@ -1,19 +1,25 @@
 package com.hobo.app
 
 import android.Manifest
+import android.app.PictureInPictureParams
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Rational
 import android.view.View
 import android.view.WindowManager
 import android.webkit.CookieManager
@@ -45,14 +51,25 @@ class MainActivity : FlutterActivity() {
     private val predictiveBackChannelName = "hobo/predictive_back"
     private val playerChannelName = "hobo/player"
     private val updaterChannelName = "hobo/updater"
+    private val networkChannelName = "hobo/network"
+    private val shareChannelName = "hobo/share"
+    private val launchChannelName = "hobo/launch"
+    private var playerChannel: MethodChannel? = null
+    private var launchChannel: MethodChannel? = null
+    private var pendingLaunchAction: Map<String, String>? = null
+    private var initialIntentConsumed = false
     private val storageRequestCode = 0x4d44
 
     // ColorOS / HyperOS / OriginOS 等国产 ROM 默认可能不派发 onBackStarted /
-    // onBackProgressed；在未检测到真实原生进度前，仅在「可返回且开启手势」时
-    // 对左边缘 200dp 拇指区启用手势避让，把滑动交给 Flutter 页内跟手返回。
+    // onBackProgressed；在未确认原生可用时，仅在「可返回且开启手势」时对左右
+    // 边缘 200dp 拇指区启用手势避让，把滑动交给 Flutter 应用内兜底识别器。
     private val predictiveBackEdgeCompat: Boolean by lazy { isDomesticRom() }
     private var predictiveBackEnabled = true
     private var predictiveBackCanPop = false
+    // 应用内兜底是否武装：由 Dart 侧按每次手势的真实结果校准，不再是一次
+    // 成功就永久撤销。原有 nativeBackProgressDetected 只保留诊断含义。
+    private var predictiveBackArmed = true
+    private var predictiveBackNativeUsable = false
     private var nativeBackProgressDetected = false
     private var exclusionLayoutListener: View.OnLayoutChangeListener? = null
 
@@ -168,24 +185,35 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, predictiveBackChannelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    // 启动时告诉 Dart 侧这台机器是不是国产 ROM，以及上次档位。
+                    "probe" -> {
+                        result.success(
+                            mapOf(
+                                "domestic" to predictiveBackEdgeCompat,
+                                "nativeUsable" to predictiveBackNativeUsable,
+                                "sdk" to Build.VERSION.SDK_INT,
+                            )
+                        )
+                    }
                     "setState" -> {
                         predictiveBackEnabled = call.argument<Boolean>("enabled") ?: true
                         predictiveBackCanPop = call.argument<Boolean>("canPop") ?: false
+                        predictiveBackArmed = call.argument<Boolean>("armed") ?: true
+                        predictiveBackNativeUsable =
+                            call.argument<Boolean>("nativeUsable") ?: false
                         updatePredictiveBackExclusion()
                         result.success(null)
                     }
                     "nativeProgressDetected" -> {
-                        if (!nativeBackProgressDetected) {
-                            nativeBackProgressDetected = true
-                            updatePredictiveBackExclusion()
-                        }
+                        nativeBackProgressDetected = true
+                        updatePredictiveBackExclusion()
                         result.success(null)
                     }
                     else -> result.notImplemented()
                 }
             }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, playerChannelName)
-            .setMethodCallHandler { call, result ->
+        playerChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, playerChannelName).apply {
+            setMethodCallHandler { call, result ->
                 try {
                     when (call.method) {
                         "setKeepScreenOn" -> {
@@ -230,12 +258,19 @@ class MainActivity : FlutterActivity() {
                                 .coerceIn(0.0, 1.0)
                             result.success(writeMediaVolume(value))
                         }
+                        "supportsPip" -> result.success(supportsPip())
+                        "enterPip" -> {
+                            val width = call.argument<Number>("width")?.toInt() ?: 16
+                            val height = call.argument<Number>("height")?.toInt() ?: 9
+                            result.success(enterPipMode(width, height))
+                        }
                         else -> result.notImplemented()
                     }
                 } catch (t: Throwable) {
                     result.error("player_failed", t.message, null)
                 }
             }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, updaterChannelName)
             .setMethodCallHandler { call, result ->
                 try {
@@ -254,6 +289,46 @@ class MainActivity : FlutterActivity() {
                     result.error("update_install_failed", t.message ?: "调起安装器失败", null)
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, networkChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "isCellular" -> result.success(isCellularNetwork())
+                    else -> result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, shareChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "shareText" -> {
+                        val text = call.argument<String>("text").orEmpty()
+                        val subject = call.argument<String>("subject")
+                        result.success(shareText(text, subject))
+                    }
+                    "shareFile" -> {
+                        val path = call.argument<String>("path").orEmpty()
+                        val mime = call.argument<String>("mime") ?: "application/octet-stream"
+                        val text = call.argument<String>("text")
+                        result.success(shareSharedFile(path, mime, text))
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        launchChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, launchChannelName).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getInitialAction" -> {
+                        val action = pendingLaunchAction
+                        pendingLaunchAction = null
+                        result.success(action)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+        if (!initialIntentConsumed) {
+            initialIntentConsumed = true
+            pendingLaunchAction = extractLaunchAction(intent)
+        }
         installPredictiveBackLayoutListener()
     }
 
@@ -658,10 +733,13 @@ class MainActivity : FlutterActivity() {
     private fun updatePredictiveBackExclusion() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val decor = window?.decorView ?: return
+        // 只在「国产 ROM + 开关开 + 还能返回 + 仍武装兜底 + 原生尚未确认可用」
+        // 时让出边缘；任何一项变化都立刻收回到空列表，把系统动画还给系统。
         if (!predictiveBackEdgeCompat ||
             !predictiveBackEnabled ||
             !predictiveBackCanPop ||
-            nativeBackProgressDetected
+            !predictiveBackArmed ||
+            predictiveBackNativeUsable
         ) {
             decor.systemGestureExclusionRects = emptyList()
             return
@@ -675,7 +753,12 @@ class MainActivity : FlutterActivity() {
         val rectHeight = maxExcludeHeight.coerceAtMost(height)
         val centerY = (height * 0.62f).toInt()
         val top = (centerY - rectHeight / 2).coerceIn(0, (height - rectHeight).coerceAtLeast(0))
-        decor.systemGestureExclusionRects = listOf(Rect(0, top, stripWidth, top + rectHeight))
+        // 左右两缘都留：左手模式、RTL 与右缘左滑返回同样能拿到跟手。
+        val rects = arrayListOf(Rect(0, top, stripWidth, top + rectHeight))
+        if (width > stripWidth * 2) {
+            rects.add(Rect(width - stripWidth, top, width, top + rectHeight))
+        }
+        decor.systemGestureExclusionRects = rects
     }
 
     private fun readPlayerBrightness(): Double {
@@ -710,6 +793,26 @@ class MainActivity : FlutterActivity() {
         val target = (normalized.coerceIn(0.0, 1.0) * max).roundToInt().coerceIn(0, max)
         audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
         return (target.toDouble() / max.toDouble()).coerceIn(0.0, 1.0)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun isCellularNetwork(): Boolean {
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val active = cm.activeNetwork ?: return false
+                val caps = cm.getNetworkCapabilities(active) ?: return false
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            } else {
+                val info = cm.activeNetworkInfo ?: return false
+                info.isConnected && info.type == ConnectivityManager.TYPE_MOBILE
+            }
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun canRequestPackageInstalls(): Boolean {
@@ -752,6 +855,115 @@ class MainActivity : FlutterActivity() {
         }
         startActivity(intent)
         return "launched"
+    }
+
+    private fun supportsPip(): Boolean {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    }
+
+    private fun enterPipMode(width: Int, height: Int): Boolean {
+        if (!supportsPip() || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        return try {
+            val safeW = if (width > 0) width else 16
+            val safeH = if (height > 0) height else 9
+            val rawRatio = (safeW.toDouble() / safeH.toDouble()).coerceIn(1.0 / 2.39, 2.39)
+            val den = 1000
+            val num = (rawRatio * den).roundToInt().coerceIn(419, 2390)
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(num, den))
+                .build()
+            enterPictureInPictureMode(params)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        playerChannel?.invokeMethod(
+            "onPipChanged",
+            mapOf("enabled" to isInPictureInPictureMode),
+        )
+    }
+
+    private fun shareText(text: String, subject: String?): Boolean {
+        if (text.isBlank()) return false
+        return try {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+                if (!subject.isNullOrBlank()) {
+                    putExtra(Intent.EXTRA_SUBJECT, subject)
+                }
+            }
+            val chooser = Intent.createChooser(intent, "分享")
+            startActivity(chooser)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun shareSharedFile(path: String, mime: String, text: String?): Boolean {
+        if (path.isBlank()) return false
+        return try {
+            val sharedDir = File(cacheDir, "shared").canonicalFile
+            val file = File(path).canonicalFile
+            if (!file.path.startsWith(sharedDir.path + File.separator)) return false
+            if (!file.isFile || file.length() <= 0L) return false
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = mime.ifBlank { "application/octet-stream" }
+                putExtra(Intent.EXTRA_STREAM, uri)
+                if (!text.isNullOrBlank()) {
+                    putExtra(Intent.EXTRA_TEXT, text)
+                }
+                clipData = ClipData.newRawUri("share", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(intent, "分享")
+            startActivity(chooser)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val action = extractLaunchAction(intent) ?: return
+        val channel = launchChannel
+        if (channel != null) {
+            channel.invokeMethod("onAction", action)
+        } else {
+            pendingLaunchAction = action
+        }
+    }
+
+    private fun extractLaunchAction(intent: Intent?): Map<String, String>? {
+        if (intent == null) return null
+        val uri = intent.data ?: return null
+        val scheme = uri.scheme?.lowercase(Locale.US) ?: return null
+        if (scheme == "hobo" && uri.host?.lowercase(Locale.US) == "shortcut") {
+            val id = uri.path?.trim('/') ?: return null
+            return if (id in setOf("compose", "hot_search", "search")) {
+                mapOf("type" to "shortcut", "id" to id)
+            } else {
+                null
+            }
+        }
+        if (intent.action == Intent.ACTION_VIEW && (scheme == "http" || scheme == "https")) {
+            val host = uri.host?.lowercase(Locale.US) ?: return null
+            if (host in setOf("weibo.com", "www.weibo.com", "m.weibo.cn", "weibo.cn")) {
+                return mapOf("type" to "link", "url" to uri.toString())
+            }
+        }
+        return null
     }
 
     override fun onDestroy() {

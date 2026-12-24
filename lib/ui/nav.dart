@@ -39,7 +39,7 @@ Future<T?> pushPage<T>(
     );
   }
   return Navigator.of(context).push<T>(
-    _HoboCardPageRoute<T>(
+    CardPageRoute<T>(
       builder: wrapPage,
       dragBackEnabled: dragBack,
       reduceMotion: reduceMotion,
@@ -68,12 +68,12 @@ Future<T?> openDetail<T>(
     return Navigator.of(context).push<T>(
       context.isM3
           ? SharedAxisPageRoute<T>(
-              builder: (_) => page,
+              builder: (_) => PredictiveBackHost(child: page),
               dragBackEnabled: dragBack,
               reduceMotion: reduceMotion,
             )
           : CardPageRoute<T>(
-              builder: (_) => page,
+              builder: (_) => PredictiveBackHost(child: page),
               dragBackEnabled: dragBack,
               reduceMotion: reduceMotion,
             ),
@@ -93,32 +93,3 @@ Future<T?> openSheet<T>(BuildContext context, WidgetBuilder builder) =>
 /// 弹一个浮层对话框。
 Future<T?> openDialog<T>(BuildContext context, Widget child) =>
     showFloatingDialog<T>(context: context, child: child);
-
-/// 覆写预测性返回的提交 / 取消收尾：
-///
-/// 沿用 [CardRouteMixin.settleTo] 的弹簧从当前进度收尾，避免默认
-/// `reverse(from: 1.0)` 把已滑出的卡片跳回起点再慢速匀速退场。
-class _HoboCardPageRoute<T> extends CardPageRoute<T> {
-  _HoboCardPageRoute({
-    required super.builder,
-    super.dragBackEnabled,
-    super.reduceMotion,
-  });
-
-  @override
-  void handleCommitBackGesture() {
-    if (isCurrent) {
-      navigator?.pop();
-    }
-    navigator?.didStopUserGesture();
-  }
-
-  @override
-  void handleCancelBackGesture() {
-    final ctrl = controller;
-    if (isCurrent && ctrl != null && !ctrl.isCompleted) {
-      settleTo(1);
-    }
-    navigator?.didStopUserGesture();
-  }
-}

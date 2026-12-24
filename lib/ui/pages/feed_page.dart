@@ -5,7 +5,8 @@ import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
-import '../../data/models.dart';
+import '../../data/models.dart' hide FeedPage;
+import '../../data/models.dart' as models show FeedPage;
 import '../../data/repo.dart';
 import '../../data/settings.dart';
 import '../../data/store.dart';
@@ -288,9 +289,10 @@ class _FeedPageState extends State<FeedPage>
   List<FeedTabSelection> _tabsFor() {
     final repo = context.read<Repo>();
     final guest = !repo.hasSession();
-    final tabs = <FeedTabSelection>[
+    final baseTabs = <FeedTabSelection>[
       const FeedTabSelection(FeedTabItem.follow),
       const FeedTabSelection(FeedTabItem.recommend),
+      if (!guest) const FeedTabSelection(FeedTabItem.original),
       if (!guest) const FeedTabSelection(FeedTabItem.circle),
       if (!guest) const FeedTabSelection(FeedTabItem.special),
       if (!guest) const FeedTabSelection(FeedTabItem.secret),
@@ -299,6 +301,11 @@ class _FeedPageState extends State<FeedPage>
       const FeedTabSelection(FeedTabItem.nearby),
       for (final group in _groups) FeedTabSelection(FeedTabItem.group, group),
     ];
+    final tabs = orderFeedTabs(
+      baseTabs,
+      (tab) => tab.key,
+      _settings?.feedTabOrder,
+    );
     final visible = _settings?.visibleFeedTabs;
     if (visible != null) {
       tabs.removeWhere((tab) => !visible.contains(tab.key));
@@ -315,6 +322,7 @@ class _FeedPageState extends State<FeedPage>
 
   bool _requiresLogin(FeedTabItem item) => switch (item) {
     FeedTabItem.follow ||
+    FeedTabItem.original ||
     FeedTabItem.circle ||
     FeedTabItem.special ||
     FeedTabItem.secret ||
@@ -342,6 +350,37 @@ class _FeedPageState extends State<FeedPage>
     });
   }
 
+  Future<models.FeedPage> _loadOriginalFeed(
+    Repo repo,
+    String? cursor, {
+    required bool force,
+  }) async {
+    final originals = <Status>[];
+    final seen = <String>{};
+    var nextCursor = cursor;
+    for (var round = 0; round < 3; round++) {
+      final page = await repo.friends(
+        maxId: nextCursor,
+        force: force && round == 0,
+      );
+      for (final status in page.items) {
+        if (status.retweeted != null) continue;
+        if (status.id.isNotEmpty && !seen.add(status.id)) continue;
+        originals.add(status);
+      }
+      final prev = nextCursor;
+      nextCursor = page.sinceId;
+      if (originals.length >= 10 ||
+          page.items.isEmpty ||
+          nextCursor == null ||
+          nextCursor.isEmpty ||
+          nextCursor == prev) {
+        break;
+      }
+    }
+    return models.FeedPage(originals, nextCursor);
+  }
+
   FeedController _createController(FeedTabSelection selection) {
     final repo = context.read<Repo>();
     switch (selection.item) {
@@ -349,31 +388,43 @@ class _FeedPageState extends State<FeedPage>
           return FeedController(
             (cursor, {required force}) =>
                 repo.friends(maxId: cursor, force: force),
+            keepPreviousOnRefresh: true,
           );
         case FeedTabItem.circle:
           return FeedController(
             (cursor, {required force}) =>
                 repo.circle(maxId: cursor, force: force),
+            keepPreviousOnRefresh: true,
           );
         case FeedTabItem.recommend:
           return FeedController(
             (cursor, {required force}) =>
                 repo.container('102803', sinceId: cursor, force: force),
+            keepPreviousOnRefresh: true,
+          );
+        case FeedTabItem.original:
+          return FeedController(
+            (cursor, {required force}) =>
+                _loadOriginalFeed(repo, cursor, force: force),
+            keepPreviousOnRefresh: true,
           );
         case FeedTabItem.special:
           return FeedController(
             (cursor, {required force}) =>
                 repo.special(maxId: cursor, force: force),
+            keepPreviousOnRefresh: true,
           );
         case FeedTabItem.secret:
           return FeedController(
             (cursor, {required force}) =>
                 repo.secret(maxId: cursor, force: force),
+            keepPreviousOnRefresh: true,
           );
         case FeedTabItem.local:
           return FeedController(
             (cursor, {required force}) =>
                 repo.localFollows(maxId: cursor, force: force),
+            keepPreviousOnRefresh: true,
           );
         case FeedTabItem.favorites:
           return FeedController(
@@ -391,17 +442,19 @@ class _FeedPageState extends State<FeedPage>
                 force: force,
               );
             },
+            keepPreviousOnRefresh: true,
           );
         case FeedTabItem.group:
           final gid = selection.group?.gid ?? '';
           return FeedController(
             (cursor, {required force}) => repo.groupFeed(gid, maxId: cursor),
+            keepPreviousOnRefresh: true,
           );
-        case FeedTabItem.original:
         case FeedTabItem.none:
           return FeedController(
             (cursor, {required force}) =>
                 repo.container('102803', sinceId: cursor, force: force),
+            keepPreviousOnRefresh: true,
           );
     }
   }
@@ -577,9 +630,9 @@ class _FeedPageState extends State<FeedPage>
             feedTabKey: s.feedTab.key,
             // 带上数量前缀：即使旧数据把可见栏目存成空集合，签名也不会是空串
             //（否则 debug 的 assert(visibleSignature.isNotEmpty) 会红屏）。
-            visibleSignature: s.visibleFeedTabs == null
-                ? '*'
-                : '${s.visibleFeedTabs!.length}:${s.visibleFeedTabs!.join('\x00')}',
+            visibleSignature:
+                '${s.visibleFeedTabs == null ? '*' : '${s.visibleFeedTabs!.length}:${s.visibleFeedTabs!.join('\x00')}'}'
+                '|${s.feedTabOrder == null ? '*' : s.feedTabOrder!.join('\x00')}',
             nearbySignature:
                 '${s.nearbyCustom}|${s.nearbyPlaceName}|${s.nearbyPlaceLat}|${s.nearbyPlaceLon}',
             nearbyLabel: s.nearbyCustom && s.nearbyPlaceName.isNotEmpty
@@ -922,6 +975,7 @@ class _FeedPageState extends State<FeedPage>
           openImages(context, pics: pics, index: index),
       onOpenVideo: (videos, index) => openVideos(context, videos, index: index),
       onLink: (url) => handleLink(context, url),
+      onOpenArticle: (article) => openArticle(context, article),
       onEditHistory: (status) => openStatusEditHistory(context, status),
       onLongPressStatus: (status) => showStatusActions(context, status),
     );

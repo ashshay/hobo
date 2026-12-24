@@ -89,9 +89,11 @@ class StatusCard extends StatelessWidget {
     this.onFavorite,
     this.onMore,
     this.onOpenQuoted,
+    this.onOpenArticle,
     this.onEditHistory,
     this.onQuotedEditHistory,
     this.showActions = true,
+    this.showTopBadge = false,
     this.detail = false,
     this.selected = false,
     this.quotedBlocked = false,
@@ -117,12 +119,16 @@ class StatusCard extends StatelessWidget {
   /// 点转发块时打开被引用的原微博。
   final ValueChanged<Status>? onOpenQuoted;
 
+  /// 点头条文章卡片时打开原生阅读页。
+  final ValueChanged<ArticleCardInfo>? onOpenArticle;
+
   /// 点击卡片右上角「已编辑」标签查看编辑历史。
   final VoidCallback? onEditHistory;
 
   /// 点击转发块里的「已编辑」标签查看原博编辑历史。
   final ValueChanged<Status>? onQuotedEditHistory;
   final bool showActions;
+  final bool showTopBadge;
   final bool detail;
 
   /// 平板双栏里右栏正在显示这一条时描一圈主色边，列表和详情对得上。
@@ -146,6 +152,7 @@ class StatusCard extends StatelessWidget {
             status: status,
             onUser: onUser,
             onEditHistory: onEditHistory,
+            showTopBadge: showTopBadge,
           ),
           const SizedBox(height: 8),
           _CollapsibleWeiboText(
@@ -196,6 +203,38 @@ class StatusCard extends StatelessWidget {
                 [Pic(thumb: status.bigPic!.url, large: status.bigPic!.url)],
                 0,
               ),
+            ),
+          ],
+          if (status.article != null) ...[
+            const SizedBox(height: 10),
+            _ArticleCardBlock(
+              article: status.article!,
+              onTap: () {
+                if (onOpenArticle != null) {
+                  onOpenArticle!(status.article!);
+                } else if (status.article!.url.isNotEmpty) {
+                  onLink?.call(status.article!.url);
+                }
+              },
+            ),
+          ] else if (status.webCard != null) ...[
+            const SizedBox(height: 10),
+            _WebCardBlock(
+              card: status.webCard!,
+              onTap: () {
+                if (status.webCard!.url.isNotEmpty) {
+                  onLink?.call(status.webCard!.url);
+                }
+              },
+            ),
+          ],
+          if (status.poiName.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            _PoiTag(
+              name: status.poiName,
+              onTap: status.poiUrl.isEmpty
+                  ? null
+                  : () => onLink?.call(status.poiUrl),
             ),
           ],
           if (status.isVote && !detail) ...[
@@ -365,11 +404,17 @@ class _CollapsibleWeiboTextState extends State<_CollapsibleWeiboText> {
 }
 
 class _Header extends StatelessWidget {
-  const _Header({required this.status, this.onUser, this.onEditHistory});
+  const _Header({
+    required this.status,
+    this.onUser,
+    this.onEditHistory,
+    this.showTopBadge = false,
+  });
 
   final Status status;
   final ValueChanged<User>? onUser;
   final VoidCallback? onEditHistory;
+  final bool showTopBadge;
 
   @override
   Widget build(BuildContext context) {
@@ -454,6 +499,11 @@ class _Header extends StatelessWidget {
             ),
           ),
         ),
+        if (showTopBadge && status.isTop)
+          const Padding(
+            padding: EdgeInsets.only(left: 6),
+            child: _TopBadge(),
+          ),
         if (status.isEdited)
           Padding(
             padding: const EdgeInsets.only(left: 6),
@@ -1214,6 +1264,255 @@ class _BigPicBlock extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+class _TopBadge extends StatelessWidget {
+  const _TopBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: ShapeDecoration(
+        color: scheme.primary.withValues(alpha: 0.14),
+        shape: AppShape.full,
+      ),
+      child: Text(
+        '置顶',
+        style: AppTextStyle.caption2.of(context).copyWith(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w600,
+          color: scheme.primary,
+        ),
+      ),
+    );
+  }
+}
+
+class _ArticleCardBlock extends StatelessWidget {
+  const _ArticleCardBlock({required this.article, required this.onTap});
+
+  final ArticleCardInfo article;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: PressScale(
+        scale: hoboMediaPressScale,
+        child: Container(
+          decoration: ShapeDecoration(
+            color: scheme.surfaceContainerHigh.withValues(alpha: 0.65),
+            shape: styleShape(context, AppCorner.md),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (article.cover.isNotEmpty)
+                AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: RemoteImage(
+                    url: article.cover,
+                    fit: BoxFit.cover,
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: ShapeDecoration(
+                            color: scheme.primary.withValues(alpha: 0.14),
+                            shape: AppShape.full,
+                          ),
+                          child: Text(
+                            '头条文章',
+                            style: AppTextStyle.caption2.of(context).copyWith(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: scheme.primary,
+                            ),
+                          ),
+                        ),
+                        if (article.authorName.isNotEmpty) ...[
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              article.authorName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTextStyle.caption2.of(context).copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      article.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTextStyle.subheadline
+                          .of(context, emphasized: true)
+                          .copyWith(color: scheme.onSurface, height: 1.32),
+                    ),
+                    if (article.summary.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        article.summary,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyle.caption1.of(context).copyWith(
+                          color: scheme.onSurfaceVariant,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WebCardBlock extends StatelessWidget {
+  const _WebCardBlock({required this.card, required this.onTap});
+
+  final WebCardInfo card;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: PressScale(
+        scale: hoboMediaPressScale,
+        child: Container(
+          padding: const EdgeInsets.all(10),
+          decoration: ShapeDecoration(
+            color: scheme.surfaceContainerHigh.withValues(alpha: 0.6),
+            shape: styleShape(context, AppCorner.md),
+          ),
+          child: Row(
+            children: [
+              if (card.cover.isNotEmpty) ...[
+                RemoteImage(
+                  url: card.cover,
+                  width: 56,
+                  height: 56,
+                  radius: context.corner(AppCorner.sm),
+                  fit: BoxFit.cover,
+                ),
+                const SizedBox(width: 10),
+              ] else ...[
+                Container(
+                  width: 44,
+                  height: 44,
+                  alignment: Alignment.center,
+                  decoration: ShapeDecoration(
+                    color: scheme.primary.withValues(alpha: 0.12),
+                    shape: styleShape(context, AppCorner.sm),
+                  ),
+                  child: GlyphIcon(
+                    HoboGlyphs.link,
+                    size: 20,
+                    color: scheme.primary,
+                  ),
+                ),
+                const SizedBox(width: 10),
+              ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      card.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTextStyle.footnote
+                          .of(context, emphasized: true)
+                          .copyWith(color: scheme.onSurface, height: 1.3),
+                    ),
+                    if (card.site.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        card.site,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyle.caption2.of(context).copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PoiTag extends StatelessWidget {
+  const _PoiTag({required this.name, this.onTap});
+
+  final String name;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final tag = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: ShapeDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.65),
+        shape: AppShape.full,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GlyphIcon(HoboGlyphs.location, size: 12, color: scheme.primary),
+          const SizedBox(width: 3),
+          Flexible(
+            child: Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTextStyle.caption2.of(context).copyWith(
+                fontSize: 11,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (onTap == null) return tag;
+    return GestureDetector(onTap: onTap, child: tag);
   }
 }
 

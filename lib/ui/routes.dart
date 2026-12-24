@@ -12,8 +12,10 @@ import '../data/models.dart';
 import '../data/repo.dart';
 import '../data/store.dart';
 import '../data/super_topic_id.dart';
+import '../data/system_share.dart';
 import 'nav.dart';
 import 'pages/chat_page.dart' as chat;
+import 'pages/article_page.dart';
 import 'pages/background_settings_page.dart';
 import 'pages/compose_page.dart';
 import 'pages/detail_page.dart';
@@ -38,6 +40,7 @@ import 'pages/settings_block_page.dart';
 import 'pages/settings_palette_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/ui_style_settings_page.dart';
+import 'pages/user_search_page.dart';
 import 'pages/super_topic_hub_page.dart';
 import 'pages/super_topic_page.dart';
 import 'pages/video_page.dart';
@@ -181,6 +184,19 @@ void openVote(BuildContext context, String voteId, {Status? status}) {
     VotePage(voteId: voteId, status: status),
     selection: voteId,
   );
+}
+
+void openArticle(BuildContext context, ArticleCardInfo card) {
+  openDetail(
+    context,
+    ArticlePage(card: card),
+    selection: card.articleId.isNotEmpty ? card.articleId : card.url,
+  );
+}
+
+void openUserSearch(BuildContext context, User user) {
+  if (user.id.isEmpty) return;
+  pushPage(context, UserSearchPage(user: user));
 }
 
 Future<void> openWeb(BuildContext context, String url, {String title = '网页'}) {
@@ -369,11 +385,13 @@ String statusCopyText(Status status) {
   return [body, line].where((part) => part.isNotEmpty).join('\n\n');
 }
 
-/// 评论的长按菜单：回复、复制（可框选）、屏蔽该用户。
+/// 评论的长按菜单：回复、复制（可框选）、删除（自己的评论）、屏蔽该用户。
 Future<void> showCommentActions(
   BuildContext context,
   Comment comment, {
   VoidCallback? onReply,
+  bool isOwn = false,
+  VoidCallback? onDelete,
 }) async {
   final user = comment.user;
   final name = user?.name ?? '';
@@ -391,7 +409,8 @@ Future<void> showCommentActions(
     actions: [
       if (onReply != null) ('回复', onReply),
       ('复制评论', () => showHoboCopyDialog(context, comment.plainText)),
-      if (blockList != null && user != null && user.id.isNotEmpty)
+      if (isOwn && onDelete != null) ('删除评论', onDelete),
+      if (!isOwn && blockList != null && user != null && user.id.isNotEmpty)
         (
           blocked ? '取消屏蔽该用户' : '屏蔽该用户',
           () {
@@ -512,6 +531,18 @@ Future<void> showStatusActions(BuildContext context, Status status) async {
     (
       '复制链接',
       () => copyText(context, 'https://m.weibo.cn/detail/${status.id}'),
+    ),
+    (
+      '分享微博',
+      () => unawaited(() async {
+        final link = 'https://m.weibo.cn/detail/${status.id}';
+        final text = statusCopyText(status);
+        final payload = text.isEmpty ? link : '$text\n$link';
+        final ok = await SystemShare.shareText(payload);
+        if (!ok && context.mounted) {
+          showHoboToast(context, '当前环境无法调起系统分享', level: BannerLevel.warning);
+        }
+      }()),
     ),
     (
       '生成长图',

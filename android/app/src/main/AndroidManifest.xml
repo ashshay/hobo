@@ -32,6 +32,8 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:enableOnBackInvokedCallback="true"
+            android:supportsPictureInPicture="true"
             android:launchMode="singleTop"
             android:taskAffinity=""
             android:theme="@style/LaunchTheme"
@@ -42,6 +44,20 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <!-- 微博链接深链入口（weibo.com / m.weibo.cn / weibo.cn）。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="weibo.com" />
+                <data android:scheme="http" android:host="weibo.com" />
+                <data android:scheme="https" android:host="www.weibo.com" />
+                <data android:scheme="http" android:host="www.weibo.com" />
+                <data android:scheme="https" android:host="m.weibo.cn" />
+                <data android:scheme="http" android:host="m.weibo.cn" />
+                <data android:scheme="https" android:host="weibo.cn" />
+                <data android:scheme="http" android:host="weibo.cn" />
+            </intent-filter>
         </activity>
         <!-- 两套已经画好形状的启动图标，同一时刻只启用一个（MainActivity.kt 的 hobo/icon 通道）。
              这里刻意不用 adaptive-icon：Android 8+ 的自适应图标由启动器套遮罩，应用改不了形状，
@@ -58,6 +74,9 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity-alias>
         <activity-alias
             android:name=".IconCircle"
@@ -71,6 +90,9 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity-alias>
         <meta-data
             android:name="flutterEmbedding"

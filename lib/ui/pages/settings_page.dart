@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
@@ -5,7 +8,10 @@ import 'package:provider/provider.dart';
 
 import '../../data/api.dart';
 import '../../data/app_icon.dart';
+import '../../data/backup.dart';
+import '../../data/block_rules.dart';
 import '../../data/custom_images.dart';
+import '../../data/follow_tags.dart';
 import '../../data/font_scale.dart';
 import '../../data/image_disk_cache.dart';
 import '../../data/models.dart';
@@ -13,6 +19,7 @@ import '../../data/notice_center.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
 import '../../data/store.dart';
+import '../../data/system_share.dart';
 import '../../data/update.dart';
 import '../../data/update_downloader.dart';
 import '../../platform_support.dart';
@@ -256,7 +263,7 @@ class _SettingsPageState extends State<SettingsPage> {
               if (hoboRuntimeIsAndroid)
                 HoboRow(
                   title: '预测性返回手势',
-                  subtitle: 'Android 14+ 边缘侧滑实时预览缩放与圆角（兼容国产 ROM 边缘避让）',
+                  subtitle: '边缘侧滑实时预览页面与弹层返回（兼容国产 ROM 边缘接管）',
                   leading: const GlyphIcon(Glyphs.chevronBack, size: 20),
                   trailing: Switch(
                     value: settings.predictiveBack,
@@ -314,12 +321,38 @@ class _SettingsPageState extends State<SettingsPage> {
                 onPressed: () => openBlockSettings(context),
               ),
               HoboRow(
+                title: '默认评论排序',
+                subtitle: settings.defaultCommentSort == CommentSort.time
+                    ? '按时间（最新在前）'
+                    : '按热度（默认）',
+                leading: const GlyphIcon(Glyphs.sort, size: 20),
+                showChevron: true,
+                onPressed: () => _pickDefaultCommentSort(settings),
+              ),
+              HoboRow(
                 title: '看图默认画质',
                 subtitle: settings.imageBrowseQuality.label,
                 leading: const GlyphIcon(HoboGlyphs.image, size: 20),
                 showChevron: true,
                 onPressed: () => _pickImageQuality(settings),
               ),
+              HoboRow(
+                title: '省流 / 无图模式',
+                subtitle: _dataSaverSummary(settings),
+                leading: const GlyphIcon(Glyphs.eyeOff, size: 20),
+                showChevron: true,
+                onPressed: () => _pickDataSaver(settings),
+              ),
+              if (settings.dataSaverMode != DataSaverMode.off)
+                HoboRow(
+                  title: '省流时隐藏图片（点按加载）',
+                  subtitle: '开启后只显示占位块，点按单图才下载；关闭则仅禁 GIF 自动加载并降低缩略图清晰度',
+                  leading: const GlyphIcon(HoboGlyphs.image, size: 20),
+                  trailing: Switch(
+                    value: settings.dataSaverHideImages,
+                    onChanged: settings.applyDataSaverHideImages,
+                  ),
+                ),
               HoboRow(
                 title: '视频倍速',
                 subtitle: settings.videoSpeed == VideoSpeed.normal
@@ -405,6 +438,15 @@ class _SettingsPageState extends State<SettingsPage> {
                 trailing: Switch(
                   value: settings.quickSwitchAccount,
                   onChanged: settings.applyQuickSwitchAccount,
+                ),
+              ),
+              HoboRow(
+                title: '剪贴板微博链接检测',
+                subtitle: '切回前台时检测剪贴板中的微博链接并提示打开（默认关闭）',
+                leading: const GlyphIcon(HoboGlyphs.link, size: 20),
+                trailing: Switch(
+                  value: settings.clipboardDetect,
+                  onChanged: settings.applyClipboardDetect,
                 ),
               ),
             ],
@@ -624,6 +666,13 @@ class _SettingsPageState extends State<SettingsPage> {
                 onPressed: () => openDrafts(context),
               ),
               HoboRow(
+                title: '本地备份与恢复',
+                subtitle: '导出或恢复设置、备注、规则、收藏与草稿（不含 Cookie）',
+                leading: const GlyphIcon(HoboGlyphs.share, size: 20),
+                showChevron: true,
+                onPressed: () => _openBackupMenu(settings),
+              ),
+              HoboRow(
                 title: '清除接口缓存',
                 subtitle: '只清网络缓存，不动登录态',
                 leading: const GlyphIcon(HoboGlyphs.delete, size: 20),
@@ -656,11 +705,11 @@ class _SettingsPageState extends State<SettingsPage> {
           if (hoboSupportsExitBackPrompt)
             HoboSection(
               title: '退出',
-              footer: '开启后，在首页按返回键会先弹一次确认；关掉就直接退出。',
+              footer: '关闭时首页直接走系统返回桌面预测动画；开启后首次返回提示“再次返回以回到桌面”，2.5 秒内再次返回同样播放系统动画退出。',
               children: [
                 HoboRow(
                   title: '退出前二次确认',
-                  subtitle: '避免误按返回键把正在看的东西关掉',
+                  subtitle: '开启后滑动一次提示“再次返回以回到桌面”',
                   leading: const GlyphIcon(HoboGlyphs.logout, size: 20),
                   trailing: Switch(
                     value: settings.confirmExit,
@@ -978,10 +1027,11 @@ class _SettingsPageState extends State<SettingsPage> {
       groups = const [];
     }
     if (!mounted) return;
-    // 顺序和首页栏目条一致；「原创」还没有独立数据源，先不放进来。
+    // 默认顺序和首页栏目条一致；再叠加用户已保存的拖动排序。
     const order = [
       FeedTabItem.follow,
       FeedTabItem.recommend,
+      FeedTabItem.original,
       FeedTabItem.circle,
       FeedTabItem.special,
       FeedTabItem.secret,
@@ -989,22 +1039,33 @@ class _SettingsPageState extends State<SettingsPage> {
       FeedTabItem.favorites,
       FeedTabItem.nearby,
     ];
-    final options = <FeedTabSelection>[
+    final baseOptions = <FeedTabSelection>[
       for (final item in order) FeedTabSelection(item),
       for (final group in groups) FeedTabSelection(FeedTabItem.group, group),
     ];
+    final options = orderFeedTabs(
+      baseOptions,
+      (option) => option.key,
+      settings.feedTabOrder,
+    );
     final saved = settings.visibleFeedTabs;
     final initial = saved ?? {for (final option in options) option.key};
-    final picked = await showFloatingDialog<Set<String>>(
+    final result = await showFloatingDialog<
+      ({Set<String> visible, List<String> order})
+    >(
       context: context,
       child: _FeedTabsDialog(options: options, selected: initial),
     );
-    if (picked == null || !mounted) return;
-    // 本次没拉到的关注分组（接口失败）不要因为保存而从已选里消失。
+    if (result == null || !mounted) return;
+    // 本次没拉到的关注分组（接口失败）不要因为保存而从已选或顺序里消失。
     final known = {for (final option in options) option.key};
-    final kept =
+    final keptVisible =
         saved?.where((key) => !known.contains(key)) ?? const <String>{};
-    final keys = {...picked, ...kept};
+    final keys = {...result.visible, ...keptVisible};
+    final keptOrder =
+        settings.feedTabOrder?.where((key) => !known.contains(key)) ??
+        const <String>[];
+    settings.applyFeedTabOrder([...result.order, ...keptOrder]);
     settings.applyVisibleFeedTabs(keys);
     if (!keys.contains(settings.feedTab.key)) {
       final fallback = options.firstWhere(
@@ -1066,6 +1127,17 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  Future<void> _pickDefaultCommentSort(Settings settings) async {
+    await showHoboActionSheet(
+      context,
+      title: '默认评论排序',
+      actions: [
+        ('按热度（默认）', () => settings.applyDefaultCommentSort(CommentSort.hot)),
+        ('按时间（最新在前）', () => settings.applyDefaultCommentSort(CommentSort.time)),
+      ],
+    );
+  }
+
   Future<void> _pickImageQuality(Settings settings) async {
     await showHoboActionSheet(
       context,
@@ -1075,6 +1147,35 @@ class _SettingsPageState extends State<SettingsPage> {
           (quality.label, () => settings.applyImageBrowseQuality(quality)),
       ],
     );
+  }
+
+  String _dataSaverSummary(Settings settings) => switch (settings.dataSaverMode) {
+    DataSaverMode.off => '关闭',
+    DataSaverMode.cellular =>
+      settings.dataSaverHideImages ? '仅移动网络 · 无图占位' : '仅移动网络 · 低清缩略图 / 禁自动动图',
+    DataSaverMode.always =>
+      settings.dataSaverHideImages ? '始终无图占位' : '始终省流 · 低清缩略图 / 禁自动动图',
+  };
+
+  Future<void> _pickDataSaver(Settings settings) async {
+    final picked = await showHoboChoices<DataSaverMode>(
+      context,
+      title: '省流 / 无图模式',
+      choices: [
+        for (final mode in DataSaverMode.values)
+          HoboChoice(
+            value: mode,
+            label: mode.label,
+            subtitle: switch (mode) {
+              DataSaverMode.off => '正常加载列表缩略图与动图',
+              DataSaverMode.cellular => '使用蜂窝流量时自动降级，连上 Wi-Fi 恢复',
+              DataSaverMode.always => '无论 Wi-Fi 或蜂窝网络都启用省流策略',
+            },
+            selected: mode == settings.dataSaverMode,
+          ),
+      ],
+    );
+    if (picked != null) settings.applyDataSaverMode(picked);
   }
 
   Future<void> _pickNotifyInterval(Settings settings) async {
@@ -1179,6 +1280,80 @@ class _SettingsPageState extends State<SettingsPage> {
       }
     } finally {
       if (mounted) setState(() => _checkingUpdate = false);
+    }
+  }
+
+  Future<void> _openBackupMenu(Settings settings) async {
+    final blockList = context.read<BlockList>();
+    final store = context.read<Store>();
+    final followTags = context.read<FollowTags>();
+    String buildJson() => exportBackupJson(
+      settings: settings,
+      blockList: blockList,
+      store: store,
+      followTags: followTags,
+    );
+    await showHoboActionSheet(
+      context,
+      title: '本地备份与恢复（不含 Cookie）',
+      actions: [
+        (
+          '导出备份（复制 JSON）',
+          () => copyText(context, buildJson()),
+        ),
+        (
+          '分享备份文件 (.json)',
+          () async {
+            final bytes = Uint8List.fromList(utf8.encode(buildJson()));
+            final ok = await SystemShare.shareBytes(
+              bytes,
+              filename: 'hobo_backup.json',
+              mime: 'application/json',
+            );
+            if (!ok && mounted) {
+              showHoboToast(context, '当前环境无法调起系统分享', level: BannerLevel.warning);
+            }
+          },
+        ),
+        (
+          '从 JSON 恢复',
+          () => _importBackupDialog(
+            settings: settings,
+            blockList: blockList,
+            store: store,
+            followTags: followTags,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _importBackupDialog({
+    required Settings settings,
+    required BlockList blockList,
+    required Store store,
+    required FollowTags followTags,
+  }) async {
+    final result = await showFloatingDialog<({String raw, bool overwrite})>(
+      context: context,
+      child: const _ImportBackupDialog(),
+    );
+    if (result == null || !mounted) return;
+    try {
+      final summary = applyBackupJson(
+        result.raw,
+        settings: settings,
+        blockList: blockList,
+        store: store,
+        followTags: followTags,
+        overwrite: result.overwrite,
+      );
+      showHoboToast(
+        context,
+        '${result.overwrite ? '已覆盖恢复' : '已合并导入'}：${summary.describe()}',
+      );
+    } on Object catch (e) {
+      showHoboToast(context, '恢复失败：$e', level: BannerLevel.error);
     }
   }
 
@@ -1468,7 +1643,7 @@ class _HotBoardDialogState extends State<_HotBoardDialog> {
   }
 }
 
-/// 微博页栏目多选：勾选并保存后，首页才显示这些栏目。
+/// 微博页栏目管理：支持勾选显隐与拖动调整顺序。
 class _FeedTabsDialog extends StatefulWidget {
   const _FeedTabsDialog({required this.options, required this.selected});
 
@@ -1480,6 +1655,9 @@ class _FeedTabsDialog extends StatefulWidget {
 }
 
 class _FeedTabsDialogState extends State<_FeedTabsDialog> {
+  late final List<FeedTabSelection> _items = List<FeedTabSelection>.of(
+    widget.options,
+  );
   late final Set<String> _selected = {...widget.selected};
   bool _emptyHint = false;
 
@@ -1490,10 +1668,18 @@ class _FeedTabsDialogState extends State<_FeedTabsDialog> {
     });
   }
 
+  void _reorder(int oldIndex, int newIndex) {
+    setState(() {
+      final moved = _items.removeAt(oldIndex);
+      _items.insert(newIndex.clamp(0, _items.length), moved);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
     return AlertDialog(
-      title: '微博页栏目',
+      title: '微博页栏目（可拖动排序）',
       showRim: false,
       actions: [
         TextButton(
@@ -1506,7 +1692,10 @@ class _FeedTabsDialogState extends State<_FeedTabsDialog> {
               setState(() => _emptyHint = true);
               return;
             }
-            Navigator.of(context).pop(_selected);
+            Navigator.of(context).pop((
+              visible: _selected,
+              order: [for (final item in _items) item.key],
+            ));
           },
           child: const Text('保存'),
         ),
@@ -1515,36 +1704,58 @@ class _FeedTabsDialogState extends State<_FeedTabsDialog> {
         constraints: BoxConstraints(
           maxHeight: MediaQuery.sizeOf(context).height * 0.55,
           minWidth: 260,
+          maxWidth: 340,
         ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final option in widget.options)
-                HoboRow(
-                  title: option.label,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 4,
-                    vertical: 2,
-                  ),
-                  onPressed: () => _toggle(option.key),
-                  trailing: Checkbox(
-                    value: _selected.contains(option.key),
-                    onChanged: (_) => _toggle(option.key),
-                  ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: ReorderableList(
+                shrinkWrap: true,
+                itemCount: _items.length,
+                onReorderItem: _reorder,
+                itemBuilder: (context, index) {
+                  final option = _items[index];
+                  return Container(
+                    key: ValueKey('tab-order-${option.key}'),
+                    child: HoboRow(
+                      title: option.label,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 2,
+                      ),
+                      leading: ReorderableDragStartListener(
+                        index: index,
+                        child: Padding(
+                          padding: const EdgeInsets.all(6),
+                          child: GlyphIcon(
+                            HoboGlyphs.list,
+                            size: 16,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                      onPressed: () => _toggle(option.key),
+                      trailing: Checkbox(
+                        value: _selected.contains(option.key),
+                        onChanged: (_) => _toggle(option.key),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            if (_emptyHint)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  '至少保留一个栏目',
+                  style: AppTextStyle.caption1
+                      .of(context)
+                      .copyWith(color: scheme.error),
                 ),
-              if (_emptyHint)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text(
-                    '至少保留一个栏目',
-                    style: AppTextStyle.caption1
-                        .of(context)
-                        .copyWith(color: context.colorScheme.error),
-                  ),
-                ),
-            ],
-          ),
+              ),
+          ],
         ),
       ),
     );
@@ -1735,6 +1946,130 @@ class CommentStylePreview extends StatelessWidget {
             onOpenReplies: () {},
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ImportBackupDialog extends StatefulWidget {
+  const _ImportBackupDialog();
+
+  @override
+  State<_ImportBackupDialog> createState() => _ImportBackupDialogState();
+}
+
+class _ImportBackupDialogState extends State<_ImportBackupDialog> {
+  final TextEditingController _controller = TextEditingController();
+  String? _preview;
+  String? _error;
+  bool _overwrite = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _updatePreview(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      setState(() {
+        _preview = null;
+        _error = null;
+      });
+      return;
+    }
+    try {
+      final parsed = parseBackupJson(trimmed);
+      setState(() {
+        _preview = '检测到 v${parsed.summary.version} 备份：${parsed.summary.describe()}';
+        _error = null;
+      });
+    } on Object catch (e) {
+      setState(() {
+        _preview = null;
+        _error = e.toString();
+      });
+    }
+  }
+
+  Future<void> _paste() async {
+    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
+    if (!mounted || text.isEmpty) return;
+    _controller.text = text;
+    _updatePreview(text);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    return AlertDialog(
+      title: '从 JSON 恢复',
+      showRim: false,
+      hasFields: true,
+      actions: [
+        TextButton(onPressed: _paste, child: const Text('粘贴')),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          onPressed: _preview == null
+              ? null
+              : () => Navigator.of(context).pop((
+                  raw: _controller.text,
+                  overwrite: _overwrite,
+                )),
+          child: const Text('恢复'),
+        ),
+      ],
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 260, maxWidth: 340),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: _controller,
+              autofocus: true,
+              minLines: 4,
+              maxLines: 8,
+              decoration: const InputDecoration(hintText: '粘贴导出的 Hobo 备份 JSON…'),
+              onChanged: _updatePreview,
+            ),
+            const SizedBox(height: 10),
+            HoboCapsule<bool>(
+              value: _overwrite,
+              onChanged: (v) => setState(() => _overwrite = v),
+              segments: const [(false, '合并导入'), (true, '覆盖恢复')],
+            ),
+            if (_preview != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _preview!,
+                style: AppTextStyle.caption1.of(context).copyWith(
+                  color: scheme.primary,
+                ),
+              ),
+            ],
+            if (_error != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _error!,
+                style: AppTextStyle.caption1.of(context).copyWith(
+                  color: scheme.error,
+                ),
+              ),
+            ],
+            const SizedBox(height: 6),
+            Text(
+              '仅恢复本机偏好、备注、规则、标记、收藏与草稿文字，不会触碰登录 Cookie。',
+              style: AppTextStyle.caption1.of(context).copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -10,6 +10,7 @@ import 'package:prism_ui/context.dart';
 import 'package:prism_ui/inherited.dart';
 import 'package:prism_ui/motion.dart';
 import 'package:prism_ui/navigator.dart';
+import 'package:prism_ui/predictive_back.dart';
 import 'package:prism_ui/shape.dart';
 import 'package:prism_ui/surface.dart';
 import 'package:prism_ui/theme_data.dart';
@@ -317,7 +318,8 @@ Future<T?> showM3ModalBottomSheet<T>({
   );
 }
 
-class _M3ModalBottomSheetRoute<T> extends PopupRoute<T> {
+class _M3ModalBottomSheetRoute<T> extends PopupRoute<T>
+    with PredictiveBackMotion<T> {
   _M3ModalBottomSheetRoute({
     required this.builder,
     required this.barrierColor,
@@ -369,7 +371,9 @@ class _M3ModalBottomSheetRoute<T> extends PopupRoute<T> {
         child: AnimatedBuilder(
           animation: curved,
           builder: (context, child) {
-            final t = disable ? 1.0 : curved.value;
+            final t = disable
+                ? 1.0
+                : (predictiveInProgress ? animation.value : curved.value);
             return FractionalTranslation(
               translation: Offset(0, 1 - t),
               child: child,

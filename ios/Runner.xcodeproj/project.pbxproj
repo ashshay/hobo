@@ -16,6 +16,7 @@
 		A11B2C3D4E5F60718293A402 /* HoboNativeHttp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11B2C3D4E5F60718293A412 /* HoboNativeHttp.swift */; };
 		A11B2C3D4E5F60718293A403 /* HoboMediaSaver.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11B2C3D4E5F60718293A413 /* HoboMediaSaver.swift */; };
 		A11B2C3D4E5F60718293A404 /* HoboBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11B2C3D4E5F60718293A414 /* HoboBrowser.swift */; };
+		A11B2C3D4E5F60718293A405 /* HoboShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11B2C3D4E5F60718293A415 /* HoboShare.swift */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
 		97C146FC1CF9000F007C117D /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FA1CF9000F007C117D /* Main.storyboard */; };
 		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
@@ -58,6 +59,7 @@
 		A11B2C3D4E5F60718293A412 /* HoboNativeHttp.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = HoboNativeHttp.swift; sourceTree = "<group>"; };
 		A11B2C3D4E5F60718293A413 /* HoboMediaSaver.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = HoboMediaSaver.swift; sourceTree = "<group>"; };
 		A11B2C3D4E5F60718293A414 /* HoboBrowser.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = HoboBrowser.swift; sourceTree = "<group>"; };
+		A11B2C3D4E5F60718293A415 /* HoboShare.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = HoboShare.swift; sourceTree = "<group>"; };
 		78E0A7A72DC9AD7400C4905E /* FlutterGeneratedPluginSwiftPackage */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = FlutterGeneratedPluginSwiftPackage; path = Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage; sourceTree = "<group>"; };
 		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Release.xcconfig; path = Flutter/Release.xcconfig; sourceTree = "<group>"; };
 		9740EEB21CF90195004384FC /* Debug.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Debug.xcconfig; path = Flutter/Debug.xcconfig; sourceTree = "<group>"; };
@@ -135,6 +137,7 @@
 				A11B2C3D4E5F60718293A412 /* HoboNativeHttp.swift */,
 				A11B2C3D4E5F60718293A413 /* HoboMediaSaver.swift */,
 				A11B2C3D4E5F60718293A414 /* HoboBrowser.swift */,
+				A11B2C3D4E5F60718293A415 /* HoboShare.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 			);
 			path = Runner;
@@ -300,6 +303,7 @@
 				A11B2C3D4E5F60718293A402 /* HoboNativeHttp.swift in Sources */,
 				A11B2C3D4E5F60718293A403 /* HoboMediaSaver.swift in Sources */,
 				A11B2C3D4E5F60718293A404 /* HoboBrowser.swift in Sources */,
+				A11B2C3D4E5F60718293A405 /* HoboShare.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

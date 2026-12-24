@@ -3005,13 +3005,16 @@ class Repo extends ChangeNotifier {
     String text, {
     bool alsoRepost = false,
     bool commentOriginal = false,
+    String picId = '',
   }) async {
+    final cleanPic = picId.trim();
     final ok = await _postOk(
       'https://m.weibo.cn/api/comments/create',
       {
         'id': id,
         'mid': mid.isEmpty ? id : mid,
-        'content': text,
+        'content': text.isEmpty && cleanPic.isNotEmpty ? '图片评论' : text,
+        if (cleanPic.isNotEmpty) 'pic_id': cleanPic,
         if (alsoRepost) 'is_repost': '1',
         if (commentOriginal) 'comment_ori': '1',
       },
@@ -3026,14 +3029,17 @@ class Repo extends ChangeNotifier {
     String cid,
     String text, {
     bool alsoRepost = false,
+    String picId = '',
   }) async {
+    final cleanPic = picId.trim();
     final root = await _postJson(
       'https://m.weibo.cn/api/comments/reply',
       {
         'id': id,
         'mid': mid.isEmpty ? id : mid,
         'cid': cid,
-        'content': text,
+        'content': text.isEmpty && cleanPic.isNotEmpty ? '图片评论' : text,
+        if (cleanPic.isNotEmpty) 'pic_id': cleanPic,
         if (alsoRepost) 'is_repost': '1',
       },
     );
@@ -3044,6 +3050,158 @@ class Repo extends ChangeNotifier {
     final comment = Comment.from(root.obj('data'), depth: 1);
     if (comment == null) throw ApiException('回复失败');
     return comment;
+  }
+
+  /// 删除自己发出的评论：优先走 H5 `comments/destroy`，失败时兼容 `api/comments/destroy`。
+  Future<bool> deleteComment(String cid) async {
+    final clean = cid.trim();
+    if (clean.isEmpty) throw ApiException('评论 ID 为空');
+    final form = {'cid': clean};
+    try {
+      final ok = await _postOk('https://m.weibo.cn/comments/destroy', form);
+      Api.cache?.clear();
+      return ok;
+    } on ApiHttpException catch (e) {
+      if (e.code != 404 && e.code != 405) rethrow;
+    }
+    final ok = await _postOk('https://m.weibo.cn/api/comments/destroy', form);
+    Api.cache?.clear();
+    return ok;
+  }
+
+  /// 微博详情页「转发列表」。
+  Future<({List<Status> items, int nextPage})> repostsTimeline(
+    String id, {
+    int page = 1,
+    bool force = false,
+  }) async {
+    final root = await _get(
+      Api.url('https://m.weibo.cn/api/statuses/repostTimeline', {
+        'id': id,
+        'page': '${math.max(1, page)}',
+      }),
+      cookie(),
+      force: force,
+    );
+    final data = root.obj('data');
+    final rawList = data?.arr('data') ?? const [];
+    final items = <Status>[];
+    for (final raw in rawList) {
+      final status = Status.from(jObj(raw));
+      if (status != null) items.add(status);
+    }
+    final maxPage = data?.intOf('max') ?? 0;
+    final hasNext = items.isNotEmpty && (maxPage <= 0 || page < maxPage);
+    return (items: items, nextPage: hasNext ? page + 1 : 0);
+  }
+
+  /// 微博详情页「赞列表」。
+  Future<({List<AttitudeItem> items, int nextPage})> attitudesTimeline(
+    String id, {
+    int page = 1,
+    bool force = false,
+  }) async {
+    final root = await _get(
+      Api.url('https://m.weibo.cn/api/attitudes/show', {
+        'id': id,
+        'page': '${math.max(1, page)}',
+      }),
+      cookie(),
+      force: force,
+    );
+    final data = root.obj('data');
+    final rawList = data?.arr('data') ?? const [];
+    final items = <AttitudeItem>[];
+    for (final raw in rawList) {
+      final item = AttitudeItem.from(jObj(raw));
+      if (item != null) items.add(item);
+    }
+    final maxPage = data?.intOf('max') ?? 0;
+    final hasNext = items.isNotEmpty && (maxPage <= 0 || page < maxPage);
+    return (items: items, nextPage: hasNext ? page + 1 : 0);
+  }
+
+  /// 拉取头条文章详情（用于原生无广告阅读页）。
+  Future<ArticleDetail?> fetchArticle(ArticleCardInfo card) async {
+    final id = card.articleId.isNotEmpty
+        ? card.articleId
+        : extractArticleId(card.url);
+    if (id.isEmpty) return null;
+    final target = Api.url('https://card.weibo.com/article/m/aj/detail', {
+      'id': id,
+    });
+    final root = await Api.getDesktop(
+      target,
+      cookie(),
+      referer: 'https://card.weibo.com/article/m/show/id/$id',
+    );
+    return parseArticleDetail(
+      root,
+      fallbackTitle: card.title,
+      fallbackUrl: card.url.isNotEmpty
+          ? card.url
+          : 'https://card.weibo.com/article/m/show/id/$id',
+      fallbackCover: card.cover,
+    );
+  }
+
+  /// 个人主页「搜 TA 的微博」：优先桌面端 `searchProfile`，失败回退移动端 `231002`。
+  Future<FeedPage> searchUserStatuses(
+    String uid,
+    String query, {
+    int page = 1,
+    bool force = false,
+  }) async {
+    final q = query.trim();
+    if (uid.trim().isEmpty || q.isEmpty) return const FeedPage([], null);
+    if (hasSession()) {
+      try {
+        final target = Api.url(
+          'https://weibo.com/ajax/statuses/searchProfile',
+          {
+            'uid': uid,
+            'page': '${math.max(1, page)}',
+            'q': q,
+          },
+        );
+        final cookieHeader = _desktopCookie();
+        final xsrf = _desktopXsrf();
+        final root = await Api.getDesktop(
+          target,
+          cookieHeader,
+          referer: 'https://weibo.com/u/$uid',
+          xsrfToken: xsrf.isEmpty ? null : xsrf,
+        );
+        if (root.intOf('ok', 0) == 1 && root.obj('data') != null) {
+          final list = root.obj('data')?.arr('list') ?? const [];
+          final items = <Status>[];
+          for (final raw in list) {
+            final s = Status.from(jObj(raw));
+            if (s != null) items.add(s);
+          }
+          return FeedPage(
+            items,
+            items.isEmpty ? null : '${page + 1}',
+            hasMore: items.isNotEmpty,
+          );
+        }
+      } on Object {
+        // 回退移动端搜索。
+      }
+    }
+    final res = await container(
+      '231002${uid}_-_MIX',
+      extra: {
+        'q': q,
+        if (page > 1) 'page': '$page',
+      },
+      force: force,
+    );
+    return FeedPage(
+      res.items,
+      res.items.isEmpty ? null : '${page + 1}',
+      hasMore: res.items.isNotEmpty,
+    );
   }
 
   Future<bool> repost(

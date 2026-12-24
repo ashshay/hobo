@@ -251,6 +251,18 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
   /// 全屏中：方向锁横屏、系统栏隐藏、顶栏与底栏都浮在画面上。
   bool _fullscreen = false;
 
+  /// 全屏防误触锁定、单视频循环与画中画状态。
+  bool _locked = false;
+  bool _looping = false;
+  bool _supportsPip = false;
+  bool _inPip = false;
+
+  /// 横滑定位进度手势状态。
+  bool _seekDragging = false;
+  Duration _seekStartPosition = Duration.zero;
+  double _seekDeltaX = 0;
+  Duration _seekTarget = Duration.zero;
+
   /// 全屏时控件静止几秒自动淡出，点一下画面再叫回来。
   bool _controlsVisible = true;
   Timer? _hideTimer;
@@ -290,6 +302,8 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     final settings = context.read<Settings>();
     _speed = settings.videoSpeed;
     _quality = selectPreferredVideoQuality(_video, settings.videoQualityPref);
+    VideoDeviceControl.setPipListener(_onPipChanged);
+    unawaited(_probePipSupport());
     unawaited(_preloadDeviceLevels());
     WidgetsBinding.instance.addPostFrameCallback((_) => _init());
   }
@@ -312,6 +326,7 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    VideoDeviceControl.setPipListener(null);
     _hideTimer?.cancel();
     _hudTimer?.cancel();
     if (_keepScreenOn) {
@@ -429,12 +444,113 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _probePipSupport() async {
+    final supported = await VideoDeviceControl.supportsPip();
+    if (!mounted || supported == _supportsPip) return;
+    setState(() => _supportsPip = supported);
+  }
+
+  void _onPipChanged(bool enabled) {
+    if (!mounted || _inPip == enabled) return;
+    setState(() {
+      _inPip = enabled;
+      if (enabled) {
+        _adjustPanelOpen = false;
+        _seekDragging = false;
+      } else {
+        _controlsVisible = true;
+      }
+    });
+    if (!enabled) _bumpControls();
+  }
+
+  Future<void> _enterPip() async {
+    final controller = _controller;
+    final size = controller?.value.size ?? const Size(16, 9);
+    final w = size.width > 0 ? size.width.round() : 16;
+    final h = size.height > 0 ? size.height.round() : 9;
+    final ok = await VideoDeviceControl.enterPip(width: w, height: h);
+    if (!ok && mounted) {
+      showHoboToast(context, '当前设备不支持画中画', level: BannerLevel.warning);
+    }
+  }
+
+  void _toggleLock() {
+    if (!_fullscreen) return;
+    setState(() {
+      _locked = !_locked;
+      _controlsVisible = true;
+      if (_locked) {
+        _adjustPanelOpen = false;
+        _seekDragging = false;
+        _endLongPressSpeed();
+      }
+    });
+    _bumpControls();
+  }
+
+  void _toggleLoop() {
+    final next = !_looping;
+    setState(() => _looping = next);
+    final controller = _controller;
+    if (controller != null && controller.value.isInitialized) {
+      unawaited(controller.setLooping(next));
+    }
+    showHoboToast(context, next ? '已开启单视频循环' : '已关闭单视频循环');
+    _bumpControls();
+  }
+
+  void _onVideoHorizontalDragStart(DragStartDetails details, double width) {
+    final controller = _controller;
+    if (_locked || _inPip || controller == null || !controller.value.isInitialized) {
+      return;
+    }
+    final dx = details.localPosition.dx;
+    // 两侧各留 24dp 边缘给系统/跟手返回，避免抢手势。
+    if (dx < 24 || dx > width - 24) return;
+    if (controller.value.duration <= Duration.zero) return;
+    _endLongPressSpeed();
+    if (_adjustPanelOpen) setState(() => _adjustPanelOpen = false);
+    final start = controller.value.position;
+    setState(() {
+      _seekDragging = true;
+      _seekStartPosition = start;
+      _seekDeltaX = 0;
+      _seekTarget = start;
+    });
+  }
+
+  void _onVideoHorizontalDragUpdate(DragUpdateDetails details, double width) {
+    if (!_seekDragging) return;
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    _seekDeltaX += details.delta.dx;
+    final next = videoScrubTarget(
+      start: _seekStartPosition,
+      duration: controller.value.duration,
+      deltaX: _seekDeltaX,
+      viewportWidth: width,
+    );
+    setState(() => _seekTarget = next);
+  }
+
+  void _onVideoHorizontalDragEnd({bool commit = true}) {
+    if (!_seekDragging) return;
+    final target = _seekTarget;
+    final controller = _controller;
+    setState(() => _seekDragging = false);
+    if (commit && controller != null && controller.value.isInitialized) {
+      unawaited(controller.seekTo(target));
+    }
+    _bumpControls();
+  }
+
   void _onVideoVerticalDragStart(
     DragStartDetails details,
     double width,
     double height,
   ) {
-    if (!VideoDeviceControl.isSupported) return;
+    if (!VideoDeviceControl.isSupported || _locked || _inPip) return;
     _endLongPressSpeed();
     if (_adjustPanelOpen) setState(() => _adjustPanelOpen = false);
     final kind = details.localPosition.dx < width / 2
@@ -599,9 +715,10 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     if (mounted) setState(() => _advancing = false);
   }
 
-  /// 当前这段播完了：还有下一段就自动接上（整条微博连着看完）；同时刷新常亮状态。
+  /// 当前这段播完了：开启单视频循环时由底层重播；否则还有下一段就自动接上。
   void _onControllerTick() {
     _syncKeepScreenOn();
+    if (_looping) return;
     final controller = _controller;
     if (controller == null || !controller.value.isCompleted) return;
     if (_advancing || _index + 1 >= _videos.length) return;
@@ -751,8 +868,9 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
           _error = null;
         });
         await previous?.dispose();
-        // 换清晰度会新建控制器，倍速得重新设一遍。
+        // 换清晰度会新建控制器，倍速与循环状态得重新设一遍。
         await controller.setPlaybackSpeed(_speed.rate);
+        await controller.setLooping(_looping);
         // 播完自动接下一段：多视频微博从第一段一路看完，不必回卡片点第二次。
         controller.addListener(_onControllerTick);
         if (startAt != null && startAt > Duration.zero) {
@@ -867,6 +985,7 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     setState(() {
       _fullscreen = value;
       _controlsVisible = true;
+      if (!value) _locked = false;
     });
     if (value) {
       // 只有横向视频才转屏：竖视频（9:16）硬转成横的只会越看越小。
@@ -1114,28 +1233,36 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
         systemNavigationBarDividerColor: Color(0x00000000),
       ),
       child: PopScope(
-        // 全屏时先把返回键吃掉：第一下退全屏，第二下才关页面。
+        // 全屏时先把返回键吃掉：锁定时只唤醒解锁按钮；否则先退全屏。
         canPop: !_fullscreen,
         onPopInvokedWithResult: (didPop, _) {
-          if (!didPop && _fullscreen) unawaited(_setFullscreen(false));
+          if (!didPop && _fullscreen) {
+            if (_locked) {
+              _bumpControls();
+              showHoboToast(context, '已锁定屏幕，请先点左侧解锁按钮');
+            } else {
+              unawaited(_setFullscreen(false));
+            }
+          }
         },
         child: ColoredBox(
           color: const Color(0xFF000000),
           child: Stack(
             children: [
               Positioned.fill(child: _buildVideo()),
-              Positioned(
-                left: 0,
-                right: 0,
-                top: 0,
-                child: _chrome(
-                  Listener(
-                    onPointerDown: (_) => _bumpControls(),
-                    child: _buildTopBar(context),
+              if (!_inPip && !_locked)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: 0,
+                  child: _chrome(
+                    Listener(
+                      onPointerDown: (_) => _bumpControls(),
+                      child: _buildTopBar(context),
+                    ),
                   ),
                 ),
-              ),
-              if (_boostRate != null)
+              if (!_inPip && _boostRate != null)
                 Positioned(
                   left: 0,
                   right: 0,
@@ -1144,7 +1271,23 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
                     child: Center(child: _BoostSpeedBadge(rate: _boostRate!)),
                   ),
                 ),
-              if (_hudKind != null && _boostRate == null)
+              if (!_inPip && _seekDragging && controller != null)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: Center(
+                      child: _SeekHud(
+                        target: _seekTarget,
+                        duration: controller.value.duration,
+                        deltaSeconds:
+                            (_seekTarget - _seekStartPosition).inSeconds,
+                      ),
+                    ),
+                  ),
+                ),
+              if (!_inPip &&
+                  _hudKind != null &&
+                  _boostRate == null &&
+                  !_seekDragging)
                 Positioned(
                   left: 0,
                   right: 0,
@@ -1155,7 +1298,10 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
-              if (_adjustPanelOpen && VideoDeviceControl.isSupported)
+              if (!_inPip &&
+                  !_locked &&
+                  _adjustPanelOpen &&
+                  VideoDeviceControl.isSupported)
                 Positioned(
                   right: 12 + MediaQuery.paddingOf(context).right,
                   top: topInset + 56,
@@ -1168,7 +1314,18 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
                     onToggleMute: _toggleMute,
                   ),
                 ),
-              if (controller != null)
+              if (!_inPip && _fullscreen)
+                Positioned(
+                  left: 14 + MediaQuery.paddingOf(context).left,
+                  top: 0,
+                  bottom: 0,
+                  child: Center(
+                    child: _chrome(
+                      _LockButton(locked: _locked, onTap: _toggleLock),
+                    ),
+                  ),
+                ),
+              if (!_inPip && !_locked && controller != null)
                 Positioned(
                   left: 0,
                   right: 0,
@@ -1310,6 +1467,27 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
                     .copyWith(fontSize: 13, color: const Color(0xFFFFFFFF)),
               ),
             ),
+          IconButton(
+            onPressed: _toggleLoop,
+            tooltip: _looping ? '关闭单视频循环' : '单视频循环',
+            icon: GlyphIcon(
+              HoboGlyphs.repeat,
+              size: 20,
+              color: _looping
+                  ? context.colorScheme.primary
+                  : const Color(0xFFFFFFFF),
+            ),
+          ),
+          if (_supportsPip && !_inPip)
+            IconButton(
+              onPressed: () => unawaited(_enterPip()),
+              tooltip: '画中画',
+              icon: const GlyphIcon(
+                HoboGlyphs.pip,
+                size: 20,
+                color: Color(0xFFFFFFFF),
+              ),
+            ),
           if (VideoDeviceControl.isSupported)
             IconButton(
               onPressed: _toggleAdjustPanel,
@@ -1381,8 +1559,13 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     return LayoutBuilder(
       builder: (context, constraints) => GestureDetector(
         behavior: HitTestBehavior.opaque,
-        // 面板打开时点画面先收起面板，避免误触发暂停或藏栏。
+        // 面板打开时点画面先收起面板；锁定时仅唤醒/隐藏解锁按钮。
         onTap: () {
+          if (_inPip) return;
+          if (_locked) {
+            _toggleControls();
+            return;
+          }
           if (_adjustPanelOpen) {
             setState(() => _adjustPanelOpen = false);
             _bumpControls();
@@ -1394,27 +1577,47 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
             _toggle();
           }
         },
-        onLongPressStart: (_) {
-          if (_adjustPanelOpen) setState(() => _adjustPanelOpen = false);
-          _bumpControls();
-          _startLongPressSpeed();
-        },
-        onLongPressEnd: (_) => _endLongPressSpeed(),
-        onLongPressCancel: _endLongPressSpeed,
-        onVerticalDragStart: VideoDeviceControl.isSupported
+        onDoubleTap: (_locked || _inPip) ? null : _toggle,
+        onLongPressStart: (_locked || _inPip)
+            ? null
+            : (_) {
+                if (_adjustPanelOpen) setState(() => _adjustPanelOpen = false);
+                _bumpControls();
+                _startLongPressSpeed();
+              },
+        onLongPressEnd: (_locked || _inPip) ? null : (_) => _endLongPressSpeed(),
+        onLongPressCancel: (_locked || _inPip) ? null : _endLongPressSpeed,
+        onHorizontalDragStart: (_locked || _inPip)
+            ? null
+            : (details) =>
+                _onVideoHorizontalDragStart(details, constraints.maxWidth),
+        onHorizontalDragUpdate: (_locked || _inPip)
+            ? null
+            : (details) =>
+                _onVideoHorizontalDragUpdate(details, constraints.maxWidth),
+        onHorizontalDragEnd:
+            (_locked || _inPip) ? null : (_) => _onVideoHorizontalDragEnd(),
+        onHorizontalDragCancel: (_locked || _inPip)
+            ? null
+            : () => _onVideoHorizontalDragEnd(commit: false),
+        onVerticalDragStart:
+            (VideoDeviceControl.isSupported && !_locked && !_inPip)
             ? (details) => _onVideoVerticalDragStart(
                 details,
                 constraints.maxWidth,
                 constraints.maxHeight,
               )
             : null,
-        onVerticalDragUpdate: VideoDeviceControl.isSupported
+        onVerticalDragUpdate:
+            (VideoDeviceControl.isSupported && !_locked && !_inPip)
             ? _onVideoVerticalDragUpdate
             : null,
-        onVerticalDragEnd: VideoDeviceControl.isSupported
+        onVerticalDragEnd:
+            (VideoDeviceControl.isSupported && !_locked && !_inPip)
             ? (_) => _onVideoVerticalDragEnd()
             : null,
-        onVerticalDragCancel: VideoDeviceControl.isSupported
+        onVerticalDragCancel:
+            (VideoDeviceControl.isSupported && !_locked && !_inPip)
             ? _onVideoVerticalDragEnd
             : null,
         child: Center(
@@ -1442,6 +1645,92 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
               ),
               child: VideoPlayer(controller),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SeekHud extends StatelessWidget {
+  const _SeekHud({
+    required this.target,
+    required this.duration,
+    required this.deltaSeconds,
+  });
+
+  final Duration target;
+  final Duration duration;
+  final int deltaSeconds;
+
+  @override
+  Widget build(BuildContext context) {
+    final textStyle = AppTextStyle.caption1.of(context).copyWith(
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+      color: const Color(0xFFFFFFFF),
+    );
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: const ShapeDecoration(
+        color: Color(0xB3000000),
+        shape: AppShape.lg,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '${_ControlsState._time(target)} / ${_ControlsState._time(duration)}',
+            style: textStyle,
+          ),
+          const SizedBox(height: 2),
+          Text(
+            formatSeekDelta(deltaSeconds),
+            style: textStyle.copyWith(
+              fontSize: 11.5,
+              color: const Color(0xCCFFFFFF),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LockButton extends StatelessWidget {
+  const _LockButton({required this.locked, required this.onTap});
+
+  final bool locked;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: locked ? '解锁屏幕' : '锁定屏幕',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          width: 42,
+          height: 42,
+          alignment: Alignment.center,
+          decoration: ShapeDecoration(
+            color: locked ? const Color(0xCC000000) : const Color(0x73000000),
+            shape: AppShape.full.copyWith(
+              side: BorderSide(
+                color: locked
+                    ? context.colorScheme.primary
+                    : const Color(0x33FFFFFF),
+              ),
+            ),
+          ),
+          child: GlyphIcon(
+            locked ? HoboGlyphs.lock : HoboGlyphs.lockOpen,
+            size: 20,
+            color: locked
+                ? context.colorScheme.primary
+                : const Color(0xFFFFFFFF),
           ),
         ),
       ),

@@ -208,7 +208,7 @@ Future<T?> showFrostedHalfSheet<T>({
 }
 
 class FrostedHalfSheetRoute<T> extends PopupRoute<T>
-    with SheetCoverRouteMixin<T> {
+    with SheetCoverRouteMixin<T>, PredictiveBackMotion<T> {
   FrostedHalfSheetRoute({
     required this.builder,
     required this._barrierColor,
@@ -363,6 +363,47 @@ class FrostedHalfSheetRoute<T> extends PopupRoute<T>
       );
     }
     return null;
+  }
+
+  // 系统预测手势和页内拖拽走同一套物理：手势期间绕开非线性曲线 1:1 跟手，
+  // 松手把真实速度交给弹簧，取消回弹、提交按速度收尾。
+  @override
+  bool get predictiveReduceMotion => disableAnimations;
+
+  @override
+  void predictiveStart(PredictiveBackSample sample) {
+    _interactiveDrag = true;
+    _physicsMotion = false;
+    super.predictiveStart(sample);
+  }
+
+  @override
+  void predictiveUpdate(PredictiveBackSample sample) {
+    _interactiveDrag = true;
+    super.predictiveUpdate(sample);
+  }
+
+  @override
+  void predictiveCommit(PredictiveBackSample sample) {
+    _interactiveDrag = false;
+    if (isCurrent) {
+      if (!disableAnimations) {
+        _physicsMotion = true;
+        _pendingDismissVelocity = -math.max(
+          sample.velocity.abs() * 0.9 + 1.4,
+          1.4,
+        );
+      }
+      navigator?.pop();
+    }
+    navigator?.didStopUserGesture();
+  }
+
+  @override
+  void predictiveCancel(PredictiveBackSample sample) {
+    _interactiveDrag = false;
+    _restoreFromDrag(sample.velocity.abs() * 0.9 + 1.8);
+    navigator?.didStopUserGesture();
   }
 
   @override

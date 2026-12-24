@@ -11,6 +11,10 @@ bool get hoboIsIOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 /// 真实运行时是否 iOS（仅用于原生 MethodChannel 门禁，host 单测上保持 false）。
 bool get hoboRuntimeIsIOS => !kIsWeb && Platform.isIOS;
 
+/// 当前 Flutter 目标平台是否是 Android（与 [hoboIsIOS] 同口径，widget 测试可控）。
+bool get hoboIsAndroid =>
+    !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
 /// 真实运行时是否 Android（仅用于原生 MethodChannel 门禁）。
 bool get hoboRuntimeIsAndroid => !kIsWeb && Platform.isAndroid;
 

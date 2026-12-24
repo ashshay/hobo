@@ -50,7 +50,7 @@
       <div>
         <p class="badge">
           <span class="dot" aria-hidden="true"></span>
-          最新版本 <strong>v1.21.0</strong> · build 41
+          最新版本 <strong>v2.0.5</strong> · build 44
         </p>
         <h1>微博客户端，<br><span>换个做法</span>。</h1>
         <p class="hero-lead">
@@ -62,7 +62,7 @@
         <div class="hero-actions">
           <a class="btn btn--primary" href="https://github.com/ashshay/hobo/releases/latest">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M5 21h14"/></svg>
-            下载 v1.21.0
+            下载 v2.0.5
           </a>
           <a class="btn btn--ghost" href="https://github.com/ashshay/hobo">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12 .5C5.73.5.99 5.24.99 11.5c0 4.86 3.15 8.98 7.52 10.44.55.1.75-.24.75-.53v-1.86c-3.06.67-3.7-1.47-3.7-1.47-.5-1.27-1.23-1.61-1.23-1.61-1-.68.08-.67.08-.67 1.11.08 1.7 1.14 1.7 1.14.99 1.69 2.6 1.2 3.23.92.1-.72.39-1.2.7-1.48-2.44-.28-5.01-1.22-5.01-5.45 0-1.2.43-2.19 1.14-2.96-.12-.28-.5-1.4.1-2.92 0 0 .93-.3 3.05 1.13a10.5 10.5 0 0 1 2.77-.37c.94 0 1.89.13 2.78.37 2.11-1.43 3.04-1.13 3.04-1.13.6 1.52.22 2.64.11 2.92.71.77 1.14 1.76 1.14 2.96 0 4.24-2.58 5.17-5.03 5.44.4.34.75 1.01.75 2.04v3.02c0 .3.2.64.76.53a11.01 11.01 0 0 0 7.51-10.44C23.01 5.24 18.27.5 12 .5Z"/></svg>
@@ -202,8 +202,8 @@
             <strong>前往 Releases 下载对应安装包</strong>
             <p>
               打开 <a href="https://github.com/ashshay/hobo/releases/latest">Releases 页面</a>：
-              Android 选择 <code>hobo-1.21.0-universal.apk</code>（手机、平板与模拟器通用），
-              iPhone / iPad 选择 <code>Hobo-1.21.0-41-unsigned.ipa</code>。
+              Android 选择 <code>hobo-2.0.5-universal.apk</code>（手机、平板与模拟器通用）；
+              本版未打包 iOS IPA，历史未签名 iOS 包可在 Releases 列表查看。
             </p>
           </li>
           <li>
@@ -221,11 +221,11 @@
         </ol>
 
         <aside class="panel">
-          <h3>这一版的包（v1.21.0）</h3>
+          <h3>这一版的包（v2.0.5）</h3>
           <dl class="spec">
-            <dt>版本</dt><dd>1.21.0（build 41）</dd>
-            <dt>Android</dt><dd><code>hobo-1.21.0-universal.apk</code> · 全 ABI · 约 60 MB · Android 7.0+</dd>
-            <dt>iOS / iPadOS</dt><dd><code>Hobo-1.21.0-41-unsigned.ipa</code> · arm64 · iOS 15.0+（未签名）</dd>
+            <dt>版本</dt><dd>2.0.5（build 44）</dd>
+            <dt>Android</dt><dd><code>hobo-2.0.5-universal.apk</code> · 全 ABI · 约 62 MB · Android 7.0+</dd>
+            <dt>iOS / iPadOS</dt><dd>本次未打包（历史包见 Releases）</dd>
             <dt>包名 / Bundle ID</dt><dd><code>com.hobo.app</code></dd>
             <dt>Android 签名</dt><dd>debug keystore（仅供测试与自装）</dd>
           </dl>
@@ -236,7 +236,7 @@
           </p>
           <h3>Android 用 adb 安装</h3>
           <pre class="code"><code><span class="c"># 下载后直接覆盖安装</span>
-adb install -r hobo-1.21.0-universal.apk</code></pre>
+adb install -r hobo-2.0.5-universal.apk</code></pre>
         </aside>
       </div>
     </div>
@@ -251,6 +251,16 @@ adb install -r hobo-1.21.0-universal.apk</code></pre>
       </div>
 
       <ol class="log">
+        <li>
+          <h3>2.0.5 <time>2026-12-24</time></h3>
+          <ul>
+            <li><strong>返回桌面动画与详情页优化</strong>：根壳 <code>PopScope</code> 改为动态放行，默认关闭「退出前二次确认」以直出 Android 原生返回桌面预测动画；开启后首次返回提示「再次返回以回到桌面」，2.5 秒内再次返回同样播放系统动画退出。详情页「评论 / 转发 / 赞」胶囊改为整宽三等分不跳动，移除卡片底部冗余操作栏，收藏与 <code>…</code> 并入排序行。</li>
+            <li><strong>信息流、搜索、屏蔽与省流</strong>：搜索新增「综合 / 最新 / 最热」排序；首页栏目支持拖动排序并新增「原创」流；下拉刷新保留旧内容并插入新微博分隔条；屏蔽体系新增转发与推广/购物外链开关、命中次数统计及规则 JSON 导入导出；新增蜂窝省流与无图点按加载模式。</li>
+            <li><strong>详情、文章、评论与主页</strong>：新增默认评论排序、删除自己评论、详情页「评论 / 转发 / 赞」三栏、头条文章原生阅读页、网页摘要卡 / POI / 主页置顶标识、半屏回复单图评论与主页「搜 TA 的微博」。</li>
+            <li><strong>视频、看图与系统分享</strong>：播放页支持横滑定位 + HUD、双击播放/暂停、全屏防误触锁、单视频循环与 Android 画中画（PiP）；看图页原图加载显示百分比与大小；接入系统原生分享（微博文本、原图与长图 PNG）。</li>
+            <li><strong>备份与系统入口</strong>：新增本地 JSON 备份与恢复（不含 Cookie，无 WebDAV，支持预览与合并/覆盖）；新增 Android <code>weibo.com</code> / <code>m.weibo.cn</code> / <code>weibo.cn</code> 深链入口、桌面长按快捷方式（发微博 / 热搜榜 / 搜索，同步挂载双图标 alias）与默认关闭的剪贴板微博链接检测。</li>
+          </ul>
+        </li>
         <li>
           <h3>1.21.0 <time>2026-12-21</time></h3>
           <ul>

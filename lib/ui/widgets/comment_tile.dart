@@ -578,22 +578,25 @@ class _CommentAction extends StatelessWidget {
   }
 }
 
-/// 楼中楼卡片的底色：跟随 TiebaFrosted v1.5.1 的灰调 Monet 取色。
+/// 楼中楼卡片的底色：磨砂风格的灰调 Monet 取色（见 [monetSubPostSurface]）。
 ///
-/// 在抬升一级的底色上叠一层低彩度 `secondaryContainer`（浅色 0.42、深色 0.36），
-/// 壁纸 Monet、自定义强调色与色相循环都会自动反映进来。
+/// 浅色从亮一档的容器阶起调、深色不往更暗里压；叠加比例也压低，
+/// 壁纸 Monet、自定义强调色与色相循环都会自动反映进来，但不会发深。
 Color subPostMonetFill(
   ColorScheme scheme, {
   SurfaceLevel level = SurfaceLevel.card,
   bool isM3 = false,
 }) => monetSubPostSurface(scheme, level.next, isM3: isM3);
 
-/// 楼中楼卡片的形状：圆角 + 主色微描边。横条与展开后的块共用，保证是同一个面。
+/// 楼中楼卡片的形状：圆角 + 中性细描边（磨砂面感，不再用主色勾边）。
+/// 横条与展开后的块共用，保证是同一个面。
 OutlinedBorder replyCardShape(ColorScheme scheme) => AppShape.all(AppCorner.md)
     .copyWith(
       side: BorderSide(
-        color: scheme.primary.withValues(alpha: 0.24),
-        width: 0.9,
+        color: scheme.outlineVariant.withValues(
+          alpha: scheme.brightness == Brightness.dark ? 0.30 : 0.50,
+        ),
+        width: 0.8,
       ),
     );
 
@@ -626,7 +629,7 @@ class _ReplyBlock extends StatelessWidget {
       child: Builder(
         builder: (context) {
           final scheme = context.colorScheme;
-          // 与 TiebaFrosted 一致：在抬升一级的底色上叠低彩度 Monet 容器色。
+          // 磨砂风格：亮底上薄叠一层低彩度 Monet 容器色（不再用过深的容器阶）。
           final fill = subPostMonetFill(
             scheme,
             level: level,

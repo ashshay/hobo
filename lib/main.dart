@@ -14,6 +14,7 @@ import 'data/repo.dart';
 import 'data/settings.dart';
 import 'data/store.dart';
 import 'platform_support.dart';
+import 'ui/predictive_back.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -23,6 +24,10 @@ Future<void> main() async {
     ..maximumSize = 1500
     ..maximumSizeBytes = (hoboIsIOS ? 96 : 150) << 20;
   final prefs = await SharedPreferences.getInstance();
+  // 预测性返回的 ROM 档位：先问原生是不是国产 ROM，再决定排除区与原生档，
+  // 之后每次手势的真实结果都会自校准（见 lib/ui/predictive_back.dart）。
+  unawaited(PredictiveBackCompat.probe());
+  installPredictiveBackProbes();
   final settings = Settings(prefs);
   final dir = await appDataDir();
   final store = await Store.open(dir);

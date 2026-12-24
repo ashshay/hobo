@@ -259,22 +259,92 @@ void main() {
     });
   });
 
-  group('楼中楼 Monet 取色（与 TiebaFrosted 一致）', () {
-    test('浅色/深色均在底色上叠加 secondaryContainer（0.42 / 0.36）', () {
-      for (final brightness in [Brightness.light, Brightness.dark]) {
-        final theme = hoboTheme(
-          brightness: brightness,
-          accentArgb: 0xFF34C759,
-        );
-        final scheme = theme.colorScheme;
-        final expected = Color.alphaBlend(
-          scheme.secondaryContainer.withValues(
-            alpha: brightness == Brightness.dark ? 0.36 : 0.42,
-          ),
-          SurfaceLevel.block.colorOf(scheme),
-        );
-        expect(monetSubPostSurface(scheme, SurfaceLevel.block), expected);
-        expect(subPostMonetFill(scheme, level: SurfaceLevel.card), expected);
+  group('楼中楼 Monet 取色（磨砂样式）', () {
+    /// 改版前的「重」算法：抬升一级容器阶作底、浅色 0.42 / 深色 0.36 叠色
+    /// （M3 用 surfaceContainerHigh，浅色 0.28 / 深色 0.24）。
+    Color oldMonetSubPostSurface(ColorScheme scheme, {bool isM3 = false}) {
+      final dark = scheme.brightness == Brightness.dark;
+      return Color.alphaBlend(
+        scheme.secondaryContainer.withValues(
+          alpha: isM3
+              ? (dark ? 0.24 : 0.28)
+              : (dark ? 0.36 : 0.42),
+        ),
+        isM3 ? scheme.surfaceContainerHigh : SurfaceLevel.block.colorOf(scheme),
+      );
+    }
+
+    test('磨砂公式：亮底 + 淡叠色，浅色/深色、Prism/M3 都与旧算法对齐', () {
+      for (final uiStyle in [UiStyle.prism, UiStyle.material3]) {
+        for (final brightness in Brightness.values) {
+          final dark = brightness == Brightness.dark;
+          final m3 = uiStyle == UiStyle.material3;
+          final theme = hoboTheme(
+            brightness: brightness,
+            accentArgb: 0xFF34C759,
+            uiStyle: uiStyle,
+          );
+          final scheme = theme.colorScheme;
+          final expected = Color.alphaBlend(
+            scheme.secondaryContainer.withValues(
+              alpha: dark ? (m3 ? 0.16 : 0.20) : (m3 ? 0.24 : 0.30),
+            ),
+            dark
+                ? scheme.surfaceContainerHighest
+                : scheme.surfaceBright,
+          );
+          expect(
+            monetSubPostSurface(
+              scheme,
+              SurfaceLevel.block,
+              isM3: m3,
+            ),
+            expected,
+          );
+          expect(
+            subPostMonetFill(scheme, level: SurfaceLevel.card, isM3: m3),
+            expected,
+          );
+        }
+      }
+    });
+
+    test('浅色与深色都不再比旧算法更深，且仍跟随主题种子色', () {
+      for (final uiStyle in [UiStyle.prism, UiStyle.material3]) {
+        for (final brightness in Brightness.values) {
+          final m3 = uiStyle == UiStyle.material3;
+          final mint = hoboTheme(
+            brightness: brightness,
+            accentArgb: 0xFF34C759,
+            uiStyle: uiStyle,
+          ).colorScheme;
+          final rose = hoboTheme(
+            brightness: brightness,
+            accentArgb: 0xFFE0607A,
+            uiStyle: uiStyle,
+          ).colorScheme;
+          final fill = monetSubPostSurface(mint, SurfaceLevel.block, isM3: m3);
+          final old = oldMonetSubPostSurface(mint, isM3: m3);
+          // 新磨砂底色更亮、叠加更淡，所以浅色与深色下的亮度都应高于旧算法。
+          final fillLum = fill.computeLuminance();
+          final oldLum = old.computeLuminance();
+          expect(
+            fillLum,
+            greaterThan(oldLum),
+            reason: '$uiStyle $brightness fill=$fill old=$old',
+          );
+          // 调色仍来自 Monet：两种种子得到不同底色。
+          expect(
+            fill,
+            isNot(
+              equals(
+                monetSubPostSurface(rose, SurfaceLevel.block, isM3: m3),
+              ),
+            ),
+          );
+          // 非背景图模式下必须是不透明色，不能透出底图/下层文字。
+          expect(fill.a, 1.0);
+        }
       }
     });
   });

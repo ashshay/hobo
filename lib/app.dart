@@ -80,6 +80,7 @@ class _HoboAppState extends State<HoboApp> {
     _hue = HueCycleDriver(paused: _huePaused, recover: _scrollGate.reset);
     _hue.addListener(_onHueTick);
     widget.settings.addListener(_onSettingsChanged);
+    PredictiveBack.enabled = widget.settings.predictiveBack;
     _refreshImageMonet();
     _syncHueCycle();
     _ensureBackgroundSeed();
@@ -108,6 +109,7 @@ class _HoboAppState extends State<HoboApp> {
 
   @override
   void dispose() {
+    PredictiveBack.enabled = true;
     widget.settings.removeListener(_onSettingsChanged);
     _hue
       ..removeListener(_onHueTick)
@@ -146,6 +148,7 @@ class _HoboAppState extends State<HoboApp> {
     _syncHueCycle();
     if (!widget.settings.backgroundMonet) _seedTriedPath = '';
     _ensureBackgroundSeed();
+    PredictiveBack.enabled = widget.settings.predictiveBack;
     PredictiveBackCompat.sync(
       enabled: widget.settings.predictiveBack,
       canPop: _canHandlePop,
@@ -370,13 +373,24 @@ class _HoboAppState extends State<HoboApp> {
                         child: ViewScope(
                           size: size,
                           isMobile: true,
-                          child: Stack(
-                            fit: StackFit.expand,
-                            alignment: Alignment.topLeft,
-                            children: [
-                              const HoboAppBackground(),
-                              child ?? const SizedBox.shrink(),
-                            ],
+                          child: ValueListenableBuilder<bool>(
+                            valueListenable:
+                                PredictiveBackCompat.armedListenable,
+                            builder: (context, armed, _) => Stack(
+                              fit: StackFit.expand,
+                              alignment: Alignment.topLeft,
+                              children: [
+                                const HoboAppBackground(),
+                                // 原生让出边缘时由这里接管；原生可用或开关关闭时完全不碰指针。
+                                PredictiveBackEdgeDetector(
+                                  armed:
+                                      armed &&
+                                      settings.predictiveBack &&
+                                      hoboIsAndroid,
+                                  child: child ?? const SizedBox.shrink(),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
@@ -10,6 +11,7 @@ import 'package:prism_ui/prism_ui.dart';
 import '../../data/image_disk_cache.dart';
 import '../../data/media_saver.dart';
 import '../../data/models.dart';
+import '../../data/system_share.dart';
 import '../routes.dart';
 import '../theme.dart' show formatCount;
 import '../widgets/capsule.dart';
@@ -65,6 +67,7 @@ class _LongImagePageState extends State<LongImagePage> {
   bool _showQr = true;
   bool _showStats = true;
   bool _saving = false;
+  bool _sharing = false;
 
   Future<void> _precachePosterImages() async {
     final urls = <String>{
@@ -87,32 +90,35 @@ class _LongImagePageState extends State<LongImagePage> {
     ]);
   }
 
+  Future<Uint8List> _renderPosterBytes() async {
+    await _precachePosterImages();
+    await WidgetsBinding.instance.endOfFrame;
+    final boundary =
+        _captureKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+    if (boundary == null) {
+      throw Exception('长图渲染节点未就绪，请稍后再试');
+    }
+    final ratio = LongImagePage.safePixelRatioFor(boundary.size);
+    final image = await boundary.toImage(pixelRatio: ratio);
+    try {
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (data == null) throw Exception('编码 PNG 失败');
+      return data.buffer.asUint8List();
+    } finally {
+      image.dispose();
+    }
+  }
+
   Future<void> _save() async {
-    if (_saving) return;
+    if (_saving || _sharing) return;
     setState(() => _saving = true);
     try {
-      await _precachePosterImages();
-      await WidgetsBinding.instance.endOfFrame;
-      final boundary =
-          _captureKey.currentContext?.findRenderObject()
-              as RenderRepaintBoundary?;
-      if (boundary == null) {
-        throw Exception('长图渲染节点未就绪，请稍后再试');
-      }
-      final ratio = LongImagePage.safePixelRatioFor(boundary.size);
-      final image = await boundary.toImage(pixelRatio: ratio);
-      try {
-        final data = await image.toByteData(format: ui.ImageByteFormat.png);
-        if (data == null) throw Exception('编码 PNG 失败');
-        final bytes = data.buffer.asUint8List();
-        await MediaSaver.saveImageBytes(
-          bytes,
-          namePrefix: 'hobo_weibo_${widget.status.id}',
-          ext: 'png',
-        );
-      } finally {
-        image.dispose();
-      }
+      final bytes = await _renderPosterBytes();
+      await MediaSaver.saveImageBytes(
+        bytes,
+        namePrefix: 'hobo_weibo_${widget.status.id}',
+        ext: 'png',
+      );
       if (!mounted) return;
       showHoboToast(context, '长图已保存到相册');
     } on Object catch (e) {
@@ -120,6 +126,32 @@ class _LongImagePageState extends State<LongImagePage> {
       showHoboToast(context, '生成长图失败：$e', level: BannerLevel.error);
     } finally {
       if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _share() async {
+    if (_saving || _sharing) return;
+    setState(() => _sharing = true);
+    try {
+      final bytes = await _renderPosterBytes();
+      final statusUrl = widget.status.id.isNotEmpty
+          ? 'https://m.weibo.cn/detail/${widget.status.id}'
+          : '';
+      final ok = await SystemShare.shareBytes(
+        bytes,
+        filename: 'hobo_weibo_${widget.status.id}.png',
+        mime: 'image/png',
+        text: statusUrl.isNotEmpty ? statusUrl : null,
+      );
+      if (!mounted) return;
+      if (!ok) {
+        showHoboToast(context, '当前环境无法调起系统分享', level: BannerLevel.warning);
+      }
+    } on Object catch (e) {
+      if (!mounted) return;
+      showHoboToast(context, '分享长图失败：$e', level: BannerLevel.error);
+    } finally {
+      if (mounted) setState(() => _sharing = false);
     }
   }
 
@@ -188,9 +220,16 @@ class _LongImagePageState extends State<LongImagePage> {
             onPressed: () => copyText(context, statusUrl),
             icon: const GlyphIcon(HoboGlyphs.link, size: 19),
           ),
+        IconButton(
+          tooltip: '分享长图',
+          onPressed: (_saving || _sharing) ? null : () => unawaited(_share()),
+          icon: _sharing
+              ? const ActivityIndicator(size: 16)
+              : const GlyphIcon(HoboGlyphs.share, size: 19),
+        ),
         HoboBarAction(
           label: _saving ? '生成中…' : '保存',
-          onPressed: _saving ? null : () => unawaited(_save()),
+          onPressed: (_saving || _sharing) ? null : () => unawaited(_save()),
         ),
       ],
       body: Column(

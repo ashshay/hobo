@@ -60,4 +60,31 @@ class FollowTags extends ChangeNotifier {
   }
 
   FollowTag? tagOf(String uid) => _tags[uid];
+
+  Map<String, FollowTag> get all => Map.unmodifiable(_tags);
+
+  void mergeAll(Map<String, FollowTag> incoming) {
+    if (incoming.isEmpty) return;
+    var changed = false;
+    for (final entry in incoming.entries) {
+      if (entry.key.isEmpty) continue;
+      if (_tags[entry.key] != entry.value) {
+        _tags[entry.key] = entry.value;
+        _store.setFollowTag(entry.key, entry.value);
+        changed = true;
+      }
+    }
+    if (changed) notifyListeners();
+  }
+
+  void replaceAll(Map<String, FollowTag> next) {
+    _tags
+      ..clear()
+      ..addAll({
+        for (final entry in next.entries)
+          if (entry.key.isNotEmpty) entry.key: entry.value,
+      });
+    _store.replaceFollowTags(_tags);
+    notifyListeners();
+  }
 }

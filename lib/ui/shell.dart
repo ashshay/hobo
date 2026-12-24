@@ -8,6 +8,8 @@ import 'package:provider/provider.dart';
 
 import '../data/notice_center.dart';
 import '../data/custom_images.dart';
+import '../data/launch_action.dart';
+import '../data/network_type.dart';
 import '../data/repo.dart';
 import '../data/settings.dart';
 import '../data/update.dart';
@@ -24,6 +26,18 @@ import 'widgets/glyphs.dart';
 import 'widgets/remote_image.dart';
 import 'widgets/update_dialog.dart';
 
+/// 计算主壳根路由是否放行系统返回（返回 `true` 时 Android 才播放原生「返回桌面」预测动画）。
+bool shouldShellCanPop({
+  required bool isIOS,
+  required bool twoPaneHasDetail,
+  required bool confirmExit,
+  required bool exitArmed,
+}) {
+  if (isIOS) return true;
+  if (twoPaneHasDetail) return false;
+  return !confirmExit || exitArmed;
+}
+
 /// 应用外壳：四栏页面 + 居中的四格底栏。
 class HoboShell extends StatefulWidget {
   const HoboShell({super.key});
@@ -39,9 +53,13 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
   final DetailPaneController _detailPane = DetailPaneController();
   bool _autoUpdateTriggered = false;
 
-  /// 退出确认对话框开着的时候，连续按返回不再叠第二个。
-  bool _exitPrompting = false;
+  /// 开启「退出前二次确认」时，首次返回置位 2.5 秒：期间放行系统返回，
+  /// 第二次返回可直接触发系统原生「返回桌面」预测动画。
+  bool _exitArmed = false;
+  Timer? _exitTimer;
+  static const _exitArmDuration = Duration(milliseconds: 2500);
   NoticeCenter? _notices;
+  final ClipboardLinkTracker _clipboardTracker = ClipboardLinkTracker();
 
   /// 前台每 60 分钟检查一次网页心跳是否到期；真正是否发请求由 Repo 按 6 小时节流。
   Timer? _heartbeatTimer;
@@ -52,8 +70,11 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _startHeartbeatTimer();
+    LaunchBridge.attach(_handleLaunchAction);
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(NetworkType.refresh());
       unawaited(_checkAutoUpdate());
+      unawaited(_consumeInitialLaunchAction());
       if (!mounted) return;
       // 通知中心起来以后自己排定时拉取，新通知回到这里弹横幅。
       final center = context.read<NoticeCenter>();
@@ -82,11 +103,16 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
     _notices?.setForeground(state == AppLifecycleState.resumed);
     if (state == AppLifecycleState.resumed) {
       if (!mounted) return;
+      unawaited(NetworkType.refresh());
       unawaited(context.read<Repo>().refreshSessionIfStale(syncWebView: false));
+      unawaited(_checkClipboardLink());
       _startHeartbeatTimer();
     } else if (state == AppLifecycleState.paused) {
       _heartbeatTimer?.cancel();
       _heartbeatTimer = null;
+      _exitTimer?.cancel();
+      _exitTimer = null;
+      if (_exitArmed && mounted) setState(() => _exitArmed = false);
     }
   }
 
@@ -143,9 +169,60 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
     setState(() => _index = index);
   }
 
+  Future<void> _consumeInitialLaunchAction() async {
+    final action = await LaunchBridge.consumeInitialAction();
+    if (action == null || !mounted) return;
+    _handleLaunchAction(action);
+  }
+
+  void _handleLaunchAction(LaunchAction action) {
+    if (!mounted) return;
+    switch (action.kind) {
+      case LaunchActionKind.link:
+        unawaited(handleLink(context, action.value));
+      case LaunchActionKind.compose:
+        unawaited(openCompose(context));
+      case LaunchActionKind.hotSearch:
+        unawaited(() async {
+          final query = await openHotBoard(context);
+          if (query != null && query.isNotEmpty && mounted) {
+            openSearch(context, query: query);
+          }
+        }());
+      case LaunchActionKind.search:
+        openSearch(context);
+    }
+  }
+
+  Future<void> _checkClipboardLink() async {
+    if (!mounted) return;
+    final settings = context.read<Settings>();
+    if (!settings.clipboardDetect) return;
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    if (!mounted) return;
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    String? raw;
+    try {
+      raw = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    } on Object {
+      return;
+    }
+    if (!mounted) return;
+    final link = extractWeiboLinkFromClipboard(raw);
+    if (!_clipboardTracker.shouldPrompt(link) || link == null) return;
+    BannerHost.maybeOf(context)?.show(
+      '检测到微博链接，点击打开',
+      onTap: () {
+        if (mounted) unawaited(handleLink(context, link));
+      },
+    );
+  }
+
   @override
   void dispose() {
+    LaunchBridge.detach();
     _heartbeatTimer?.cancel();
+    _exitTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _detailPane.dispose();
     if (_notices?.onHeadsUp == _onHeadsUp) _notices?.onHeadsUp = null;
@@ -218,28 +295,23 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
     );
   }
 
-  /// 返回键在壳层没有可退的页面了：问一句再退，还是直接退，看设置。
-  Future<void> _requestExit() async {
-    if (_exitPrompting) return;
-    // iOS 不允许应用主动退出；壳层没有系统返回键触发这里，兜底直接不处理。
-    if (hoboIsIOS) return;
-    if (!context.read<Settings>().confirmExit) {
-      await SystemNavigator.pop();
-      return;
-    }
-    _exitPrompting = true;
-    try {
-      final ok = await showHoboConfirm(
-        context,
-        title: '退出 Hobo?',
-        confirmText: '是',
-        cancelText: '否',
-        destructive: true,
-      );
-      if (ok == true && mounted) await SystemNavigator.pop();
-    } finally {
-      _exitPrompting = false;
-    }
+  void _disarmExit() {
+    _exitTimer?.cancel();
+    _exitTimer = null;
+    if (_exitArmed && mounted) setState(() => _exitArmed = false);
+  }
+
+  /// 首次返回提示「再次返回以回到桌面」，并在 2.5 秒内临时放行系统返回，
+  /// 让第二次返回能直接播放 Android 原生返回桌面预测动画。
+  void _armExitPrompt() {
+    if (hoboIsIOS || !mounted) return;
+    _exitTimer?.cancel();
+    setState(() => _exitArmed = true);
+    showHoboToast(context, '再次返回以回到桌面');
+    _exitTimer = Timer(_exitArmDuration, () {
+      _exitTimer = null;
+      if (mounted && _exitArmed) setState(() => _exitArmed = false);
+    });
   }
 
   @override
@@ -262,6 +334,7 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
       :glassStyle,
       :dockStyle,
       :autoHideBottomBar,
+      :confirmExit,
       :backdrop,
     ) = context
         .select<
@@ -275,6 +348,7 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
             NavigationDockGlassStyle glassStyle,
             NavigationDockStyle dockStyle,
             bool autoHideBottomBar,
+            bool confirmExit,
             bool backdrop,
           })
         >(
@@ -287,6 +361,7 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
             glassStyle: s.navigationDockGlassStyle,
             dockStyle: s.navigationDockStyle,
             autoHideBottomBar: s.autoHideBottomBar,
+            confirmExit: s.confirmExit,
             backdrop: storedImageExists(s.backgroundImagePath),
           ),
         );
@@ -324,18 +399,32 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
     // 10 寸以上的平板（短边 ≥ 600dp 且够宽）把详情放右栏：左列表点一条，
     // 右栏就地展开，来回比较不用退页面。手机形态这个分支不存在。
     final twoPane = context.canShowTwoPane;
-    return PopScope(
-      // 壳层是栈底：返回键落到这里就是要退出 App，先问一句再走。
-      // 设置里关掉「退出前二次确认」时直接交给系统。
-      // 双栏时先让右栏退：右栏自己的页面栈 → 清空右栏 → 才轮到退出确认。
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        if (twoPane && _detailPane.hasContent) {
-          _detailPane.handleBack();
-          return;
-        }
-        unawaited(_requestExit());
+    return ListenableBuilder(
+      listenable: _detailPane,
+      // 与 TiebaFrosted 一致：平时不抢占根返回，让 Android 播放原生返回桌面预测动画；
+      // 仅在平板右栏有内容或开启二次确认且尚未触发首次提示时才拦截。
+      builder: (context, child) {
+        final hasRightDetail = twoPane && _detailPane.hasContent;
+        return PopScope(
+          canPop: shouldShellCanPop(
+            isIOS: hoboIsIOS,
+            twoPaneHasDetail: hasRightDetail,
+            confirmExit: confirmExit,
+            exitArmed: _exitArmed,
+          ),
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop) return;
+            if (hasRightDetail) {
+              _disarmExit();
+              _detailPane.handleBack();
+              return;
+            }
+            if (confirmExit && !_exitArmed) {
+              _armExitPrompt();
+            }
+          },
+          child: child!,
+        );
       },
       child: Surface(
         // 背景图模式下壳层本身不再铺一层页面底色：页面只叠一层半透明表面，

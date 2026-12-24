@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_compose_short">发微博</string>
+    <string name="shortcut_compose_long">发布新微博</string>
+    <string name="shortcut_hot_short">热搜榜</string>
+    <string name="shortcut_hot_long">打开微博热搜榜</string>
+    <string name="shortcut_search_short">搜索</string>
+    <string name="shortcut_search_long">搜索微博与用户</string>
+</resources>

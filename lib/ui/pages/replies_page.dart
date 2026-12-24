@@ -129,8 +129,37 @@ class _RepliesPageState extends State<RepliesPage> {
     showHoboToast(context, result.alsoReposted ? '回复已发送并转发' : '回复已发送');
   }
 
+  Future<void> _deleteReply(Comment target, {bool isRoot = false}) async {
+    final ok = await showHoboConfirm(
+      context,
+      title: '删除这条评论？',
+      message: '删除后无法恢复',
+      confirmText: '删除',
+      destructive: true,
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await context.read<Repo>().deleteComment(target.id);
+      if (!mounted) return;
+      if (isRoot) {
+        showHoboToast(context, '评论已删除');
+        Navigator.of(context).pop();
+        return;
+      }
+      setState(() {
+        _replies.removeWhere((r) => r.id == target.id);
+        if (_total > 0) _total -= 1;
+      });
+      showHoboToast(context, '回复已删除');
+    } on Object catch (e) {
+      if (!mounted) return;
+      showHoboToast(context, '删除失败：$e', level: BannerLevel.error);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final ownUid = context.read<Repo>().session?.uid ?? '';
     final total = _total > 0 ? _total : widget.comment.replyCount;
     final (:commentStyle, :commentSpacing) = context.select<
       Settings,
@@ -175,6 +204,10 @@ class _RepliesPageState extends State<RepliesPage> {
                     context,
                     widget.comment,
                     onReply: () => _replyTo(widget.comment),
+                    isOwn: ownUid.isNotEmpty &&
+                        ownUid == widget.comment.user?.id,
+                    onDelete: () =>
+                        _deleteReply(widget.comment, isRoot: true),
                   ),
                   onReply: () => _replyTo(widget.comment),
                   onLike: null,
@@ -243,6 +276,8 @@ class _RepliesPageState extends State<RepliesPage> {
                       context,
                       reply,
                       onReply: () => _replyTo(reply),
+                      isOwn: ownUid.isNotEmpty && ownUid == reply.user?.id,
+                      onDelete: () => _deleteReply(reply),
                     ),
                     onReply: () => _replyTo(reply),
                   );

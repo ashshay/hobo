@@ -17,5 +17,6 @@ import UIKit
     HoboNativeHttp().register(with: messenger)
     HoboMediaSaver().register(with: messenger)
     HoboBrowser().register(with: messenger)
+    HoboShare().register(with: messenger)
   }
 }

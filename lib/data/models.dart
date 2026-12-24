@@ -786,6 +786,133 @@ class BigPicInfo {
   final String scheme;
 }
 
+/// 头条文章卡片（`page_info.type == article` 或 `ttarticle`）。
+class ArticleCardInfo {
+  const ArticleCardInfo({
+    required this.title,
+    this.summary = '',
+    this.cover = '',
+    this.url = '',
+    this.articleId = '',
+    this.authorName = '',
+  });
+
+  final String title;
+  final String summary;
+  final String cover;
+  final String url;
+  final String articleId;
+  final String authorName;
+
+  Map<String, dynamic> toJson() => {
+    'title': title,
+    if (summary.isNotEmpty) 'summary': summary,
+    if (cover.isNotEmpty) 'cover': cover,
+    if (url.isNotEmpty) 'url': url,
+    if (articleId.isNotEmpty) 'articleId': articleId,
+    if (authorName.isNotEmpty) 'authorName': authorName,
+  };
+
+  static ArticleCardInfo? fromJson(Map<String, dynamic>? o) {
+    if (o == null) return null;
+    final title = o.str('title').trim();
+    if (title.isEmpty) return null;
+    return ArticleCardInfo(
+      title: title,
+      summary: o.str('summary'),
+      cover: o.str('cover'),
+      url: o.str('url'),
+      articleId: o.str('articleId'),
+      authorName: o.str('authorName'),
+    );
+  }
+}
+
+/// 头条文章详情（原生阅读页使用）。
+class ArticleDetail {
+  const ArticleDetail({
+    required this.title,
+    this.author,
+    this.createdAt = '',
+    this.cover = '',
+    this.bodyHtml = '',
+    this.readCount = '',
+    this.sourceUrl = '',
+  });
+
+  final String title;
+  final User? author;
+  final String createdAt;
+  final String cover;
+  final String bodyHtml;
+  final String readCount;
+  final String sourceUrl;
+}
+
+/// 外链网页摘要卡（`page_info.type == webpage` 等）。
+class WebCardInfo {
+  const WebCardInfo({
+    required this.title,
+    this.summary = '',
+    this.cover = '',
+    required this.url,
+    this.site = '',
+  });
+
+  final String title;
+  final String summary;
+  final String cover;
+  final String url;
+  final String site;
+
+  Map<String, dynamic> toJson() => {
+    'title': title,
+    if (summary.isNotEmpty) 'summary': summary,
+    if (cover.isNotEmpty) 'cover': cover,
+    'url': url,
+    if (site.isNotEmpty) 'site': site,
+  };
+
+  static WebCardInfo? fromJson(Map<String, dynamic>? o) {
+    if (o == null) return null;
+    final url = o.str('url').trim();
+    final title = o.str('title').trim();
+    if (url.isEmpty && title.isEmpty) return null;
+    return WebCardInfo(
+      title: title.isEmpty ? url : title,
+      summary: o.str('summary'),
+      cover: o.str('cover'),
+      url: url,
+      site: o.str('site'),
+    );
+  }
+}
+
+/// 详情页点赞列表单项。
+class AttitudeItem {
+  const AttitudeItem({
+    required this.id,
+    this.user,
+    this.createdAt = '',
+  });
+
+  final String id;
+  final User? user;
+  final String createdAt;
+
+  static AttitudeItem? from(Map<String, dynamic>? o) {
+    if (o == null) return null;
+    final user = User.from(o.obj('user'));
+    final id = firstNonEmpty([o.str('id'), user?.id ?? '']);
+    if (id.isEmpty && user == null) return null;
+    return AttitudeItem(
+      id: id,
+      user: user,
+      createdAt: normalizeWeiboTime(o.str('created_at')),
+    );
+  }
+}
+
 class VoteOption {
   const VoteOption({
     required this.id,
@@ -1034,6 +1161,11 @@ class Status {
     this.isVote = false,
     this.voteId,
     this.visibility,
+    this.article,
+    this.webCard,
+    this.poiName = '',
+    this.poiUrl = '',
+    this.isTop = false,
   });
 
   final String id;
@@ -1058,6 +1190,11 @@ class Status {
   final bool isVote;
   final String? voteId;
   final StatusVisibility? visibility;
+  final ArticleCardInfo? article;
+  final WebCardInfo? webCard;
+  final String poiName;
+  final String poiUrl;
+  final bool isTop;
 
   /// 本条微博的全部配图（不含视频封面），顺序与接口一致。
   List<Pic> get pics => [
@@ -1120,6 +1257,11 @@ class Status {
       isVote: isVote,
       voteId: voteId,
       visibility: visibility,
+      article: article,
+      webCard: webCard,
+      poiName: poiName,
+      poiUrl: poiUrl,
+      isTop: isTop,
     );
   }
 
@@ -1166,6 +1308,11 @@ class Status {
       if (isEdited) 'edited': true,
       'is_vote': isVote ? 1 : 0,
       'vote_id': voteId,
+      if (article != null) 'hobo_article': article!.toJson(),
+      if (webCard != null) 'hobo_web_card': webCard!.toJson(),
+      if (poiName.isNotEmpty) 'hobo_poi_name': poiName,
+      if (poiUrl.isNotEmpty) 'hobo_poi_url': poiUrl,
+      if (isTop) 'isTop': 1,
     };
   }
 
@@ -1229,6 +1376,22 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
       page?.str('type') == '23' ||
       voteId != null;
 
+  final article =
+      ArticleCardInfo.fromJson(o.obj('hobo_article')) ??
+      _parseArticleCard(page);
+  final webCard =
+      WebCardInfo.fromJson(o.obj('hobo_web_card')) ??
+      (article == null && bigPic == null && !isVote && pageVideo == null
+          ? _parseWebCard(page)
+          : null);
+  final poi = _parsePoi(o, page);
+  final titleText = (o.obj('title')?.str('text') ?? '').trim();
+  final isTop =
+      o.intOf('mblogtype') == 1 ||
+      o.intOf('isTop') == 1 ||
+      o.boolean('is_top') ||
+      titleText == '置顶';
+
   final editCount = o.intOf('edit_count', o.intOf('editCount'));
   final editAt = firstNonEmpty([o.str('edit_at'), o.str('editAt')]).trim();
   final edited =
@@ -1259,6 +1422,11 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
     isVote: isVote,
     voteId: voteId,
     visibility: parseStatusVisibility(o),
+    article: article,
+    webCard: webCard,
+    poiName: poi.name,
+    poiUrl: poi.url,
+    isTop: isTop,
   );
 }
 
@@ -3410,4 +3578,186 @@ DateTime? _parseWeiboDate(String text) {
   }
   final local = DateTime.utc(year, month, day, hour, minute, second);
   return local.subtract(offset);
+}
+
+/// 从 `page_info.object_id` 或头条文章 URL 中提取文章 ID（如 `230940...`）。
+String extractArticleId(String rawUrl, [String objectId = '']) {
+  for (final source in [objectId, rawUrl]) {
+    final trimmed = source.trim();
+    if (trimmed.isEmpty) continue;
+    final colonMatch = RegExp(r'(?:1022:)?(230940\d+)').firstMatch(trimmed);
+    if (colonMatch != null) return colonMatch.group(1)!;
+    final idParam = RegExp(r'[?&]id=(\d{6,})').firstMatch(trimmed);
+    if (idParam != null) return idParam.group(1)!;
+    final pathId = RegExp(r'/article/m/show/id/(\d{6,})').firstMatch(trimmed);
+    if (pathId != null) return pathId.group(1)!;
+  }
+  return '';
+}
+
+ArticleCardInfo? _parseArticleCard(Map<String, dynamic>? page) {
+  if (page == null) return null;
+  final type = page.str('type').toLowerCase();
+  final objectType = page.str('object_type').toLowerCase();
+  final rawUrl = firstNonEmpty([page.str('page_url'), page.str('url')]);
+  final url = unwrapSinaUrl(rawUrl) ?? rawUrl;
+  final lowerUrl = url.toLowerCase();
+  final isArticle =
+      type == 'article' ||
+      objectType == 'article' ||
+      lowerUrl.contains('ttarticle') ||
+      lowerUrl.contains('card.weibo.com/article');
+  if (!isArticle) return null;
+  final title = firstNonEmpty([
+    page.str('page_title'),
+    page.str('title'),
+    page.str('content1'),
+  ]).trim();
+  if (title.isEmpty) return null;
+  final summary = firstNonEmpty([
+    page.str('content2'),
+    page.str('content3'),
+    page.str('summary'),
+  ]).trim();
+  final articleId = extractArticleId(
+    url,
+    firstNonEmpty([page.str('object_id'), page.str('page_id')]),
+  );
+  return ArticleCardInfo(
+    title: title,
+    summary: summary == title ? '' : summary,
+    cover: _pagePicUrl(page),
+    url: url,
+    articleId: articleId,
+    authorName: firstNonEmpty([
+      page.str('content1'),
+      page.obj('user')?.str('screen_name') ?? '',
+    ]).trim(),
+  );
+}
+
+WebCardInfo? _parseWebCard(Map<String, dynamic>? page) {
+  if (page == null) return null;
+  final type = page.str('type').toLowerCase();
+  final objectType = page.str('object_type').toLowerCase();
+  if (type == 'video' ||
+      objectType == 'video' ||
+      objectType == 'story' ||
+      type == 'place' ||
+      type == 'bigpic' ||
+      objectType == 'bigpic' ||
+      objectType == 'hudongvote' ||
+      type == '23') {
+    return null;
+  }
+  final rawUrl = firstNonEmpty([page.str('page_url'), page.str('url')]);
+  final url = unwrapSinaUrl(rawUrl) ?? rawUrl;
+  final resolved = resolveWeiboLink(url) ?? url;
+  if (resolved.isEmpty) return null;
+  final lower = resolved.toLowerCase();
+  if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
+    return null;
+  }
+  final title = firstNonEmpty([
+    page.str('page_title'),
+    page.str('title'),
+    page.str('content1'),
+  ]).trim();
+  if (title.isEmpty) return null;
+  final summary = firstNonEmpty([
+    page.str('content2'),
+    page.str('content3'),
+  ]).trim();
+  final host = Uri.tryParse(resolved)?.host ?? '';
+  return WebCardInfo(
+    title: title,
+    summary: summary == title ? '' : summary,
+    cover: _pagePicUrl(page),
+    url: resolved,
+    site: firstNonEmpty([page.str('site'), host]),
+  );
+}
+
+({String name, String url}) _parsePoi(
+  Map<String, dynamic> o,
+  Map<String, dynamic>? page,
+) {
+  final cachedName = o.str('hobo_poi_name').trim();
+  if (cachedName.isNotEmpty) {
+    return (name: cachedName, url: o.str('hobo_poi_url').trim());
+  }
+  final tags = o.arr('tag_struct');
+  if (tags != null) {
+    for (final raw in tags) {
+      final tag = jObj(raw);
+      if (tag == null) continue;
+      final oid = tag.str('oid');
+      final tagType = tag.intOf('tag_type');
+      if (tagType == 1 || oid.contains('100101')) {
+        final name = firstNonEmpty([
+          tag.str('tag_name'),
+          tag.str('name'),
+        ]).trim();
+        if (name.isNotEmpty) {
+          return (name: name, url: tag.str('tag_scheme').trim());
+        }
+      }
+    }
+  }
+  if (page != null && page.str('type').toLowerCase() == 'place') {
+    final name = firstNonEmpty([
+      page.str('page_title'),
+      page.str('content1'),
+    ]).trim();
+    if (name.isNotEmpty) {
+      return (name: name, url: page.str('page_url').trim());
+    }
+  }
+  final direct = o.str('poi_name').trim();
+  if (direct.isNotEmpty) {
+    return (name: direct, url: '');
+  }
+  return (name: '', url: '');
+}
+
+/// 解析头条文章详情响应（兼容 `card.weibo.com/article/m/aj/detail` 与 `ttarticle`）。
+ArticleDetail? parseArticleDetail(
+  Map<String, dynamic>? root, {
+  required String fallbackTitle,
+  required String fallbackUrl,
+  String fallbackCover = '',
+}) {
+  if (root == null) return null;
+  final data = root.obj('data') ?? root;
+  final body = firstNonEmpty([
+    data.str('content'),
+    data.str('html'),
+    data.str('body'),
+  ]).trim();
+  final title = firstNonEmpty([
+    data.str('title'),
+    fallbackTitle,
+  ]).trim();
+  if (title.isEmpty && body.isEmpty) return null;
+  final userObj = data.obj('userinfo') ?? data.obj('user');
+  final rawCover = firstNonEmpty([
+    data.str('cover_img'),
+    data.str('image'),
+    fallbackCover,
+  ]);
+  final readRaw = data.str('read_count').trim();
+  final readCount = readRaw.isEmpty
+      ? (data.intOf('read_count') > 0 ? '${data.intOf('read_count')}' : '')
+      : readRaw;
+  return ArticleDetail(
+    title: title.isEmpty ? '头条文章' : title,
+    author: User.from(userObj),
+    createdAt: normalizeWeiboTime(
+      firstNonEmpty([data.str('create_at'), data.str('created_at')]),
+    ),
+    cover: normalizeMediaUrl(rawCover),
+    bodyHtml: body,
+    readCount: readCount,
+    sourceUrl: fallbackUrl,
+  );
 }

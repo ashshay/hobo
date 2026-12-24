@@ -3,6 +3,9 @@
 /// 规则模型与匹配语义对齐 TiebaFrosted v1.6.0，持久化在 `Store` 的 `blocks.json`。
 library;
 
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 
 import 'models.dart';
@@ -38,6 +41,7 @@ class BlockRule {
     this.isRegex = false,
     this.isWhitelist = false,
     this.createdAt = 0,
+    this.hitCount = 0,
   });
 
   final int id;
@@ -50,6 +54,9 @@ class BlockRule {
   final bool isWhitelist;
   final int createdAt;
 
+  /// 本机累计命中次数（仅统计黑名单/白名单生效时匹配到的不同条目）。
+  final int hitCount;
+
   String get displayTitle => label.trim().isNotEmpty ? label.trim() : value;
 
   BlockRule copyWith({
@@ -60,6 +67,7 @@ class BlockRule {
     bool? isRegex,
     bool? isWhitelist,
     int? createdAt,
+    int? hitCount,
   }) => BlockRule(
     id: id ?? this.id,
     type: type ?? this.type,
@@ -68,6 +76,7 @@ class BlockRule {
     isRegex: isRegex ?? this.isRegex,
     isWhitelist: isWhitelist ?? this.isWhitelist,
     createdAt: createdAt ?? this.createdAt,
+    hitCount: hitCount ?? this.hitCount,
   );
 
   Map<String, dynamic> toJson() => {
@@ -78,6 +87,7 @@ class BlockRule {
     if (isRegex) 'is_regex': true,
     if (isWhitelist) 'is_whitelist': true,
     'created_at': createdAt,
+    if (hitCount > 0) 'hit_count': hitCount,
   };
 
   factory BlockRule.fromJson(Map<String, dynamic> o) {
@@ -104,8 +114,44 @@ class BlockRule {
       isRegex: asBool(o['is_regex']),
       isWhitelist: asBool(o['is_whitelist']),
       createdAt: asInt(o['created_at']),
+      hitCount: asInt(o['hit_count']).clamp(0, 1 << 30),
     );
   }
+}
+
+/// 常见的购物 / 返利 / 带货推广特征域名与链接关键字。
+final _promoLinkPattern = RegExp(
+  r'(taobao\.com|tmall\.com|tb\.cn|uland\.taobao\.com|click\.simba\.taobao\.com|'
+  r's\.click\.taobao\.com|jd\.com|3\.cn|union-click\.jd\.com|pinduoduo\.com|'
+  r'yangkeduo\.com|pddpic\.com|vip\.com|suning\.com|xiaohongshu\.com/goods|'
+  r'weibo\.com/aj/v6/buy|mall\.weibo\.com|e\.weibo\.com)',
+  caseSensitive: false,
+);
+
+/// 明显的带货推广文案提示（保守匹配，降低误伤正常分享的概率）。
+final _promoPhrasePattern = RegExp(
+  r'(领券立减|点击购买|秒杀链接|小黄车|商品链接|同款链接|券后价|直达链接|淘口令)',
+  caseSensitive: false,
+);
+
+/// 判断单条微博（含转发原博）是否疑似推广 / 购物外链。
+bool looksLikePromoLinkStatus(Status status) {
+  bool check(Status s) {
+    if (s.textHtml.isNotEmpty && _promoLinkPattern.hasMatch(s.textHtml)) {
+      return true;
+    }
+    final plain = s.plainText;
+    if (plain.isNotEmpty &&
+        (_promoLinkPattern.hasMatch(plain) ||
+            _promoPhrasePattern.hasMatch(plain))) {
+      return true;
+    }
+    return false;
+  }
+
+  if (check(status)) return true;
+  final rt = status.retweeted;
+  return rt != null && check(rt);
 }
 
 class _CompiledRule {
@@ -172,6 +218,8 @@ class BlockMatcher {
   BlockMatcher({
     required this.enabled,
     required this.blockVideoStatus,
+    this.blockRetweetStatus = false,
+    this.blockPromoLinks = false,
     required List<BlockRule> rules,
   }) : _white = [
          for (final r in rules)
@@ -185,39 +233,68 @@ class BlockMatcher {
   static final BlockMatcher empty = BlockMatcher(
     enabled: false,
     blockVideoStatus: false,
+    blockRetweetStatus: false,
+    blockPromoLinks: false,
     rules: const [],
   );
 
   final bool enabled;
   final bool blockVideoStatus;
+  final bool blockRetweetStatus;
+  final bool blockPromoLinks;
   final List<_CompiledRule> _white;
   final List<_CompiledRule> _black;
 
-  bool get isActive => enabled && (blockVideoStatus || _black.isNotEmpty);
+  bool get isActive =>
+      enabled &&
+      (blockVideoStatus ||
+          blockRetweetStatus ||
+          blockPromoLinks ||
+          _black.isNotEmpty);
 
   /// 判断单条微博是否应隐藏。白名单命中优先放行。
-  bool shouldBlockStatus(Status status) {
+  bool shouldBlockStatus(Status status) => _evaluateStatus(status) == true;
+
+  /// 返回命中的黑名单规则 id（若由白名单放行或内置开关命中则返回 null）。
+  int? matchedBlackRuleIdForStatus(Status status) {
+    if (!enabled) return null;
+    if (_findMatchStatus(_white, status) != null) return null;
+    return _findMatchStatus(_black, status);
+  }
+
+  /// 返回命中的规则 id（白名单优先）及其是否应隐藏。
+  bool? _evaluateStatus(Status status) {
     if (!enabled) return false;
-    if (_matchesStatusWith(_white, status)) return false;
+    if (_findMatchStatus(_white, status) != null) return false;
+    if (blockRetweetStatus && status.retweeted != null) return true;
     if (blockVideoStatus &&
-        (status.videos.isNotEmpty || status.retweeted?.videos.isNotEmpty == true)) {
+        (status.videos.isNotEmpty ||
+            status.retweeted?.videos.isNotEmpty == true)) {
       return true;
     }
-    return _matchesStatusWith(_black, status);
+    if (blockPromoLinks && looksLikePromoLinkStatus(status)) return true;
+    return _findMatchStatus(_black, status) != null;
   }
 
   /// 判断被转发的原微博本身是否命中屏蔽（仅看原博内容与作者）。
   bool shouldBlockQuoted(Status quoted) {
     if (!enabled) return false;
-    if (_matchesStatusWith(_white, quoted)) return false;
-    return _matchesStatusWith(_black, quoted);
+    if (_findMatchStatus(_white, quoted) != null) return false;
+    if (blockPromoLinks && looksLikePromoLinkStatus(quoted)) return true;
+    return _findMatchStatus(_black, quoted) != null;
   }
 
   /// 判断单条评论（或楼中楼回复）是否应隐藏。
   bool shouldBlockComment(Comment comment) {
     if (!enabled) return false;
-    if (_matchesCommentWith(_white, comment)) return false;
-    return _matchesCommentWith(_black, comment);
+    if (_findMatchComment(_white, comment) != null) return false;
+    return _findMatchComment(_black, comment) != null;
+  }
+
+  int? matchedBlackRuleIdForComment(Comment comment) {
+    if (!enabled) return null;
+    if (_findMatchComment(_white, comment) != null) return null;
+    return _findMatchComment(_black, comment);
   }
 
   /// 判断热搜条目是否应隐藏（仅关键词/正则/话题规则生效）。
@@ -238,8 +315,8 @@ class BlockMatcher {
     return false;
   }
 
-  bool _matchesStatusWith(List<_CompiledRule> rules, Status status) {
-    if (rules.isEmpty) return false;
+  int? _findMatchStatus(List<_CompiledRule> rules, Status status) {
+    if (rules.isEmpty) return null;
     final text = status.plainText;
     final rt = status.retweeted;
     final rtText = rt?.plainText ?? '';
@@ -247,21 +324,21 @@ class BlockMatcher {
       switch (c.rule.type) {
         case BlockRuleType.user:
           if (c.matchesUser(status.user) || c.matchesUser(rt?.user)) {
-            return true;
+            return c.rule.id;
           }
         case BlockRuleType.keyword:
         case BlockRuleType.topic:
           if (c.matchesText(text) ||
               (rtText.isNotEmpty && c.matchesText(rtText))) {
-            return true;
+            return c.rule.id;
           }
       }
     }
-    return false;
+    return null;
   }
 
-  bool _matchesCommentWith(List<_CompiledRule> rules, Comment comment) {
-    if (rules.isEmpty) return false;
+  int? _findMatchComment(List<_CompiledRule> rules, Comment comment) {
+    if (rules.isEmpty) return null;
     final text = comment.plainText;
     final reply = comment.reply;
     final replyText = reply?.plainText ?? '';
@@ -269,17 +346,17 @@ class BlockMatcher {
       switch (c.rule.type) {
         case BlockRuleType.user:
           if (c.matchesUser(comment.user) || c.matchesUser(reply?.user)) {
-            return true;
+            return c.rule.id;
           }
         case BlockRuleType.keyword:
         case BlockRuleType.topic:
           if (c.matchesText(text) ||
               (replyText.isNotEmpty && c.matchesText(replyText))) {
-            return true;
+            return c.rule.id;
           }
       }
     }
-    return false;
+    return null;
   }
 }
 
@@ -298,6 +375,8 @@ class BlockList extends ChangeNotifier {
   late List<BlockRule> _rules;
   int _nextId = 1;
   BlockMatcher _matcher = BlockMatcher.empty;
+  final Set<String> _countedHitKeys = <String>{};
+  Timer? _hitSaveTimer;
   bool _disposed = false;
 
   List<BlockRule> get rules => List.unmodifiable(_rules);
@@ -305,7 +384,9 @@ class BlockList extends ChangeNotifier {
 
   void _onSettingsChanged() {
     if (_matcher.enabled != _settings.enableBlock ||
-        _matcher.blockVideoStatus != _settings.blockVideoStatus) {
+        _matcher.blockVideoStatus != _settings.blockVideoStatus ||
+        _matcher.blockRetweetStatus != _settings.blockRetweetStatus ||
+        _matcher.blockPromoLinks != _settings.blockPromoLinks) {
       _rebuildMatcher();
       if (!_disposed) notifyListeners();
     }
@@ -315,6 +396,8 @@ class BlockList extends ChangeNotifier {
     _matcher = BlockMatcher(
       enabled: _settings.enableBlock,
       blockVideoStatus: _settings.blockVideoStatus,
+      blockRetweetStatus: _settings.blockRetweetStatus,
+      blockPromoLinks: _settings.blockPromoLinks,
       rules: _rules,
     );
   }
@@ -325,9 +408,116 @@ class BlockList extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  /// 记录一次规则命中（按 `ruleId:itemKey` 去重且防抖落盘，不触发构建期 notifyListeners）。
+  void recordHit(int ruleId, String itemKey) {
+    if (ruleId <= 0 || itemKey.isEmpty || _disposed) return;
+    if (_countedHitKeys.length > 4000) _countedHitKeys.clear();
+    if (!_countedHitKeys.add('$ruleId:$itemKey')) return;
+    final idx = _rules.indexWhere((r) => r.id == ruleId);
+    if (idx < 0) return;
+    final old = _rules[idx];
+    _rules[idx] = old.copyWith(hitCount: old.hitCount + 1);
+    _hitSaveTimer?.cancel();
+    _hitSaveTimer = Timer(const Duration(seconds: 2), () {
+      if (!_disposed) _store.saveBlocks(_rules);
+    });
+  }
+
+  /// 清零所有规则的命中统计。
+  void resetHitCounts() {
+    var changed = false;
+    for (var i = 0; i < _rules.length; i++) {
+      if (_rules[i].hitCount != 0) {
+        _rules[i] = _rules[i].copyWith(hitCount: 0);
+        changed = true;
+      }
+    }
+    _countedHitKeys.clear();
+    if (changed) _persistAndNotify();
+  }
+
+  /// 单独导出规则 JSON（不含账号 Cookie）。
+  String exportRulesJson() => const JsonEncoder.withIndent('  ').convert({
+    'schema': 'hobo-block-rules',
+    'version': 1,
+    'exported_at': DateTime.now().millisecondsSinceEpoch,
+    'enable_block': _settings.enableBlock,
+    'block_video_status': _settings.blockVideoStatus,
+    'block_retweet_status': _settings.blockRetweetStatus,
+    'block_promo_links': _settings.blockPromoLinks,
+    'rules': [for (final r in _rules) r.toJson()],
+  });
+
+  /// 导入规则 JSON（兼容纯数组或 `hobo-block-rules` 包装对象），返回实际新增/更新条数。
+  int importRulesJson(String raw, {bool replace = false}) {
+    final decoded = jsonDecode(raw);
+    final List<dynamic> list;
+    if (decoded is List) {
+      list = decoded;
+    } else if (decoded is Map && decoded['rules'] is List) {
+      list = decoded['rules'] as List<dynamic>;
+    } else {
+      throw const FormatException('无法识别的规则 JSON 格式');
+    }
+    if (replace) {
+      _rules.clear();
+      _nextId = 1;
+      _countedHitKeys.clear();
+    }
+    var count = 0;
+    for (final item in list) {
+      if (item is! Map) continue;
+      final rule = BlockRule.fromJson({
+        for (final e in item.entries) e.key.toString(): e.value,
+      });
+      if (rule.value.trim().isEmpty) continue;
+      if (rule.type == BlockRuleType.keyword &&
+          rule.isRegex &&
+          validateBlockRegex(rule.value) != null) {
+        continue;
+      }
+      final existingIdx = _rules.indexWhere(
+        (r) =>
+            r.type == rule.type &&
+            r.isWhitelist == rule.isWhitelist &&
+            r.isRegex == rule.isRegex &&
+            r.value.toLowerCase() == rule.value.toLowerCase(),
+      );
+      if (existingIdx >= 0) {
+        _rules[existingIdx] = _rules[existingIdx].copyWith(
+          label: rule.label.isNotEmpty
+              ? rule.label
+              : _rules[existingIdx].label,
+        );
+      } else {
+        _rules.add(
+          rule.copyWith(
+            id: _nextId++,
+            createdAt: rule.createdAt > 0
+                ? rule.createdAt
+                : DateTime.now().millisecondsSinceEpoch,
+          ),
+        );
+      }
+      count++;
+    }
+    _persistAndNotify();
+    return count;
+  }
+
+  /// 供整包恢复逻辑直接替换全部规则。
+  void replaceAllRules(List<BlockRule> nextRules) {
+    _rules = [for (final r in nextRules) if (r.value.trim().isNotEmpty) r];
+    _nextId =
+        _rules.fold<int>(0, (maxId, r) => r.id > maxId ? r.id : maxId) + 1;
+    _countedHitKeys.clear();
+    _persistAndNotify();
+  }
+
   @override
   void dispose() {
     _disposed = true;
+    _hitSaveTimer?.cancel();
     _settings.removeListener(_onSettingsChanged);
     super.dispose();
   }

@@ -369,7 +369,7 @@ void main() {
             )
             .where((s) => s.shape == replyCardShape(scheme))
             .toList();
-        expect(cards, isNotEmpty, reason: '楼中楼块/横条必须带主色描边的圆角卡');
+        expect(cards, isNotEmpty, reason: '楼中楼块/横条必须是带细描边的圆角卡');
         expect(cards.every((s) => s.fill == block.fill), isTrue);
       });
     }

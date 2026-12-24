@@ -168,23 +168,31 @@ ThemeData hoboTheme({
   );
 }
 
-/// 楼中楼背景的 Monet 取色：在当前表面层级的底色上叠一层由主题种子色生成的
+/// 楼中楼背景的 Monet 取色：在「磨砂」式的浅色底上薄薄叠一层由主题种子色生成的
 /// 灰调容器（[ColorScheme.secondaryContainer]）。
 ///
-/// 与 TiebaFrosted 2.0 保持同一套算法：
-/// 主色容器彩度过高，大块铺底会抢眼；这里改用同一种子色里彩度更低的
-/// `secondaryContainer` 并压低叠加比例，只留一点主题色调。
+/// 以前直接取抬升一级的容器阶（浅色下 `block` 是 surfaceContainer，比卡面暗一档），
+/// 再叠 42% 的 secondaryContainer，Monet 取色后整块会发灰发深，像压了一块深色砖。
+/// 现在改成：
+/// - 浅色：从最亮的容器阶（surfaceBright）起调，只掺淡薄一层（Prism 0.30、M3 0.24），
+///   得到偏白的毛玻璃色，不再落在比卡面暗一档的容器阶上；
+/// - 深色：底色抬到最亮的容器阶（surfaceContainerHighest）再薄叠一点主题色，
+///   不往更暗里压；叠加比例 Prism 0.20、M3 0.16，只留一点壁纸色调。
+/// 壁纸 Monet、自定义强调色、色相循环与背景图取色都会通过当前 [ColorScheme] 自动带入。
+///
+/// [level] 保留给调用方按表面层级传参，磨砂样式下不再按层级压暗底色。
 Color monetSubPostSurface(
   ColorScheme scheme,
   SurfaceLevel level, {
   bool isM3 = false,
 }) {
-  final base = isM3 ? scheme.surfaceContainerHigh : level.colorOf(scheme);
   final dark = scheme.brightness == Brightness.dark;
+  final base = dark ? scheme.surfaceContainerHighest : scheme.surfaceBright;
+  final alpha = dark
+      ? (isM3 ? 0.16 : 0.20)
+      : (isM3 ? 0.24 : 0.30);
   return Color.alphaBlend(
-    scheme.secondaryContainer.withValues(
-      alpha: isM3 ? (dark ? 0.24 : 0.28) : (dark ? 0.36 : 0.42),
-    ),
+    scheme.secondaryContainer.withValues(alpha: alpha),
     base,
   );
 }

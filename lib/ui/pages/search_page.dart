@@ -56,6 +56,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
   bool _updatingInput = false;
   int _suggestSeq = 0;
   _SearchMode _mode = _SearchMode.feed;
+  SearchSort _sort = SearchSort.comprehensive;
   List<String> _suggestions = const [];
   List<User> _followedCandidates = const [];
   List<HotItem> _hot = const [];
@@ -202,22 +203,37 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
       _mounted
         ..clear()
         ..add(_SearchMode.feed);
-      _feed = FeedController((cursor, {required force}) async {
-        final page = int.tryParse(cursor ?? '1') ?? 1;
-        final result = await context.read<Repo>().search(
-          query,
-          page: page,
-          force: force,
-        );
-        return FeedPage(
-          result.items,
-          result.items.isEmpty ? null : '${page + 1}',
-        );
-      });
+      _feed = _createSearchFeed(query, _sort);
       _users = null;
       _topics = const [];
     });
     _pager.jumpToPage(0);
+    _feed?.ensureLoaded();
+  }
+
+  FeedController _createSearchFeed(String query, SearchSort sort) {
+    return FeedController((cursor, {required force}) async {
+      final page = int.tryParse(cursor ?? '1') ?? 1;
+      final result = await context.read<Repo>().search(
+        query,
+        page: page,
+        sort: sort,
+        force: force,
+      );
+      return FeedPage(
+        result.items,
+        result.items.isEmpty ? null : '${page + 1}',
+      );
+    });
+  }
+
+  void _switchSort(SearchSort sort) {
+    if (sort == _sort || _query.isEmpty) return;
+    _feed?.dispose();
+    setState(() {
+      _sort = sort;
+      _feed = _createSearchFeed(_query, sort);
+    });
     _feed?.ensureLoaded();
   }
 
@@ -331,6 +347,35 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
           controller: feed,
           padding: EdgeInsets.fromLTRB(16, 0, 16, 24),
           dockInset: false,
+          leading: [
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: SizedBox(
+                height: 36,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: SearchSort.values.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 8),
+                  itemBuilder: (context, index) {
+                    final sort = SearchSort.values[index];
+                    final selected = sort == _sort;
+                    if (context.isM3) {
+                      return FilterChip(
+                        label: sort.label,
+                        selected: selected,
+                        onSelected: (_) => _switchSort(sort),
+                      );
+                    }
+                    return Chip(
+                      label: sort.label,
+                      selected: selected,
+                      onPressed: () => _switchSort(sort),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ],
           emptyTitle: '没有找到「$_query」',
           onOpenStatus: (status) => openStatus(context, status),
           onOpenUser: (user) => openUser(context, user),
@@ -338,6 +383,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
               openImages(context, pics: pics, index: index),
           onOpenVideo: (videos, index) => openVideos(context, videos, index: index),
           onLink: (url) => handleLink(context, url),
+          onOpenArticle: (article) => openArticle(context, article),
           onEditHistory: (status) => openStatusEditHistory(context, status),
           onLongPressStatus: (status) => showStatusActions(context, status),
         );

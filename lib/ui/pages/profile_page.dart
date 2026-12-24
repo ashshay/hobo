@@ -593,6 +593,11 @@ class _ProfilePageState extends State<ProfilePage>
     );
     final isSelf = _isSelf;
     final actions = <ProfileHeaderAction>[
+      (
+        glyph: Glyphs.search,
+        tooltip: '搜 TA 的微博',
+        onPressed: () => openUserSearch(context, user),
+      ),
       (glyph: HoboGlyphs.more, tooltip: '更多', onPressed: () => _showMore(user)),
       if (!widget.showBack)
         (
@@ -749,8 +754,10 @@ class _ProfilePageState extends State<ProfilePage>
       key: ValueKey(status.id.isEmpty ? status.mid : status.id),
       child: StatusCard(
         status: status,
+        showTopBadge: true,
         onOpen: () => _openStatus(status),
         onOpenQuoted: _openStatus,
+        onOpenArticle: (article) => openArticle(context, article),
         onUser: _openUser,
         onImage: (pics, index) => openImages(
           context,

@@ -6,7 +6,7 @@ import 'dart:ui' show lerpDouble;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
-import 'package:prism_ui/prism_ui.dart';
+import 'package:prism_ui/prism_ui.dart' hide PredictiveBackHost;
 import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
 
@@ -15,6 +15,8 @@ import '../../data/media_saver.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
+import '../../data/system_share.dart';
+import '../predictive_back.dart';
 import '../widgets/common.dart';
 import '../widgets/glyphs.dart';
 import '../widgets/image_actions.dart' show formatBatchSaveSummary;
@@ -23,11 +25,28 @@ import '../widgets/status_card.dart' show picHeroTag;
 
 enum _LiveState { idle, loading, ready, failed }
 
+/// 格式化看图原图下载进度（如 `68% · 2.1 / 3.1 MB` 或未知总长时的 `1.4 MB`）。
+String formatImageProgress(int loaded, int? total) {
+  if (loaded <= 0 && (total == null || total <= 0)) return '';
+  String fmt(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).round()} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  final safeLoaded = loaded < 0 ? 0 : loaded;
+  if (total != null && total > 0) {
+    final pct = (safeLoaded * 100 / total).clamp(0, 100).round();
+    return '$pct% · ${fmt(safeLoaded)} / ${fmt(total)}';
+  }
+  return fmt(safeLoaded);
+}
+
 /// 专用于看图页的半透明淡入路由：
 ///
 /// 相比通用的 [CardPageRoute] 侧滑推入，看图路由保持底层页面静止，背景蒙层随 Hero
 /// 展开平滑变黑，退出或下拉拖拽关闭时无缝飞回缩略图原位。
-class ImageViewerRoute extends PageRoute<void> {
+class ImageViewerRoute extends PageRoute<void> with PredictiveBackMotion<void> {
   ImageViewerRoute({
     required this.pics,
     this.initialIndex = 0,
@@ -72,19 +91,28 @@ class ImageViewerRoute extends PageRoute<void> {
   Duration get reverseTransitionDuration => const Duration(milliseconds: 240);
 
   @override
+  bool get predictiveReduceMotion {
+    final nav = navigator;
+    if (nav == null) return false;
+    return MediaQuery.maybeDisableAnimationsOf(nav.context) ?? false;
+  }
+
+  @override
   Widget buildPage(
     BuildContext context,
     Animation<double> animation,
     Animation<double> secondaryAnimation,
   ) {
-    return ImageViewerPage(
-      pics: pics,
-      initialIndex: initialIndex,
-      routeAnimation: animation,
-      sourceCornerRadius: sourceCornerRadius,
-      status: status,
-      statusIds: statusIds,
-      onOpenStatus: onOpenStatus,
+    return PredictiveBackHost(
+      child: ImageViewerPage(
+        pics: pics,
+        initialIndex: initialIndex,
+        routeAnimation: animation,
+        sourceCornerRadius: sourceCornerRadius,
+        status: status,
+        statusIds: statusIds,
+        onOpenStatus: onOpenStatus,
+      ),
     );
   }
 
@@ -1004,6 +1032,74 @@ class _ImageViewerPageState extends State<ImageViewerPage>
     }
   }
 
+  Future<void> _sharePic(Pic pic) async {
+    final url = pic.large.isNotEmpty ? pic.large : pic.thumb;
+    if (url.isEmpty) return;
+    try {
+      final uri = Uri.tryParse(url);
+      final host = uri?.host.toLowerCase() ?? '';
+      Map<String, String>? headers;
+      if (host == 'weibo.com' || host.endsWith('.weibo.com')) {
+        final cookie = context.read<Repo>().cookie();
+        if (cookie != null && cookie.isNotEmpty) {
+          headers = {'Cookie': cookie, 'User-Agent': 'Mozilla/5.0'};
+        }
+      }
+      final bytes = await ImageDiskCache.load(url, headers: headers);
+      final ext = _detectImageExt(url, bytes);
+      final mime = switch (ext) {
+        'png' => 'image/png',
+        'gif' => 'image/gif',
+        'webp' => 'image/webp',
+        _ => 'image/jpeg',
+      };
+      final ok = await SystemShare.shareBytes(
+        bytes,
+        filename: 'hobo_image.$ext',
+        mime: mime,
+      );
+      if (!ok && mounted) {
+        showHoboToast(context, '当前环境无法调起系统分享', level: BannerLevel.warning);
+      }
+    } on Object catch (e) {
+      if (mounted) {
+        showHoboToast(context, '分享图片失败：$e', level: BannerLevel.error);
+      }
+    }
+  }
+
+  static String _detectImageExt(String url, Uint8List bytes) {
+    if (bytes.length >= 8 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      return 'png';
+    }
+    if (bytes.length >= 6 &&
+        bytes[0] == 0x47 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46) {
+      return 'gif';
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return 'webp';
+    }
+    final lower = url.toLowerCase().split('?').first;
+    if (lower.endsWith('.png')) return 'png';
+    if (lower.endsWith('.gif')) return 'gif';
+    if (lower.endsWith('.webp')) return 'webp';
+    return 'jpg';
+  }
+
   /// 更多操作菜单：静图由长按触发，实况图由顶栏「更多」触发（长按让给实况播放）。
   Future<void> _showActions(int index) async {
     final pic = widget.pics[index.clamp(0, widget.pics.length - 1)];
@@ -1023,6 +1119,7 @@ class _ImageViewerPageState extends State<ImageViewerPage>
           ('保存图片', _saveCurrentStill),
         if (widget.pics.length > 1)
           ('一键保存所有图片（${widget.pics.length} 张）', _saveAll),
+        ('分享图片', () => unawaited(_sharePic(pic))),
         (
           '复制图片链接',
           () {
@@ -1046,6 +1143,7 @@ class _ImageViewerPageState extends State<ImageViewerPage>
   Widget build(BuildContext context) {
     final current = _currentPic;
     final routeAnim = widget.routeAnimation ?? kAlwaysCompleteAnimation;
+    final modalRoute = ModalRoute.of(context);
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final showChrome = _chrome && !_draggingDismiss && !_dismissing;
 
@@ -1066,6 +1164,9 @@ class _ImageViewerPageState extends State<ImageViewerPage>
         animation: routeAnim,
         builder: (context, child) {
           final rawT = disableAnimations ? 1.0 : routeAnim.value;
+          final predictivePreview =
+              modalRoute is PredictiveBackMotion<dynamic> &&
+              modalRoute.predictiveInProgress;
           final scrimT = Curves.easeOutCubic.transform(rawT.clamp(0.0, 1.0));
           final backdropAlpha = (scrimT * _dragBackdropFactor).clamp(0.0, 1.0);
           final chromeRouteOpacity = disableAnimations
@@ -1082,6 +1183,7 @@ class _ImageViewerPageState extends State<ImageViewerPage>
                 child: _wrapNonHeroEntrance(
                   rawT: rawT,
                   disableAnimations: disableAnimations,
+                  predictivePreview: predictivePreview,
                   child: child!,
                 ),
               ),
@@ -1245,9 +1347,19 @@ class _ImageViewerPageState extends State<ImageViewerPage>
   Widget _wrapNonHeroEntrance({
     required double rawT,
     required bool disableAnimations,
+    required bool predictivePreview,
     required Widget child,
   }) {
-    if (disableAnimations || _currentPic.heroTag.isNotEmpty || rawT >= 1.0) {
+    if (disableAnimations || rawT >= 1.0) {
+      return child;
+    }
+    if (predictivePreview && _currentPic.heroTag.isNotEmpty) {
+      return Transform.scale(
+        scale: lerpDouble(0.90, 1.0, rawT.clamp(0.0, 1.0))!,
+        child: child,
+      );
+    }
+    if (_currentPic.heroTag.isNotEmpty) {
       return child;
     }
     final curved = Curves.easeOutCubic.transform(rawT.clamp(0.0, 1.0));
@@ -1524,6 +1636,75 @@ class _ProgressiveViewerImageState extends State<_ProgressiveViewerImage> {
           fit: widget.fit,
           filterQuality: FilterQuality.medium,
           gaplessPlayback: true,
+          loadingBuilder: (context, child, progress) {
+            if (progress == null) return child;
+            final loaded = progress.cumulativeBytesLoaded;
+            final total = progress.expectedTotalBytes;
+            final label = formatImageProgress(loaded, total);
+            final ratio = (total != null && total > 0)
+                ? (loaded / total).clamp(0.0, 1.0).toDouble()
+                : null;
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                child,
+                Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    decoration: const ShapeDecoration(
+                      color: Color(0x99000000),
+                      shape: AppShape.lg,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (ratio != null)
+                          SizedBox(
+                            width: 112,
+                            height: 3.5,
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(2),
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  const ColoredBox(color: Color(0x4DFFFFFF)),
+                                  FractionallySizedBox(
+                                    alignment: Alignment.centerLeft,
+                                    widthFactor: ratio,
+                                    child: const ColoredBox(
+                                      color: Color(0xFFFFFFFF),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )
+                        else
+                          const ActivityIndicator(
+                            size: 18,
+                            color: Color(0xFFFFFFFF),
+                          ),
+                        if (label.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            label,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              color: Color(0xFFFFFFFF),
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
           frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
             if (wasSynchronouslyLoaded || frame != null) {
               if (!_largeLoaded) {

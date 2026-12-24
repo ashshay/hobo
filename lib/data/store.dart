@@ -548,6 +548,56 @@ class Store {
     _pruneOrphanDraftImages(const []);
   }
 
+  static Map<String, dynamic> _draftMetadataToJson(Draft d) => {
+    'text': d.text,
+    'time': d.time,
+    if (d.kind != DraftKind.compose) 'kind': d.kind.name,
+    if (d.draftKey.isNotEmpty) 'draftKey': d.draftKey,
+    if (d.targetId.isNotEmpty) 'targetId': d.targetId,
+    if (d.targetMid.isNotEmpty) 'targetMid': d.targetMid,
+    if (d.targetParentId.isNotEmpty) 'targetParentId': d.targetParentId,
+    if (d.targetGid.isNotEmpty) 'targetGid': d.targetGid,
+    if (d.targetName.isNotEmpty) 'targetName': d.targetName,
+    if (d.targetAvatar.isNotEmpty) 'targetAvatar': d.targetAvatar,
+    if (d.targetSnippet.isNotEmpty) 'targetSnippet': d.targetSnippet,
+    if (d.alsoForwardOrComment) 'alsoForwardOrComment': true,
+  };
+
+  /// 用备份里的草稿元数据替换本地草稿（不导入不可移植的本机图片路径）。
+  void replaceDrafts(List<Draft> items) {
+    final out = [
+      for (final d in items.take(80))
+        if (d.text.trim().isNotEmpty) _draftMetadataToJson(d),
+    ];
+    _write('drafts.json', out, flush: true);
+    _pruneOrphanDraftImages(out);
+  }
+
+  /// 合并备份里的草稿元数据，按 `draftKey` 或 `(kind, time, text)` 去重。
+  void mergeDrafts(List<Draft> items) {
+    if (items.isEmpty) return;
+    final existing = _readArray('drafts.json');
+    final keys = <String>{
+      for (final o in existing)
+        if ((o['draftKey']?.toString() ?? '').isNotEmpty)
+          o['draftKey'].toString(),
+    };
+    final sigs = <String>{
+      for (final o in existing)
+        '${o['kind'] ?? 'compose'}|${_toInt(o['time'])}|${o['text'] ?? ''}',
+    };
+    final out = List<Map<String, dynamic>>.from(existing);
+    for (final d in items) {
+      if (out.length >= 80) break;
+      if (d.text.trim().isEmpty) continue;
+      if (d.draftKey.isNotEmpty && !keys.add(d.draftKey)) continue;
+      final sig = '${d.kind.name}|${d.time}|${d.text}';
+      if (!sigs.add(sig)) continue;
+      out.add(_draftMetadataToJson(d));
+    }
+    _write('drafts.json', out, flush: true);
+  }
+
   void _pruneOrphanDraftImages(List<Map<String, dynamic>> drafts) {
     final keep = <String>{};
     for (final o in drafts) {
@@ -711,6 +761,19 @@ class Store {
     ], flush: true);
   }
 
+  void replaceFavorites(List<Status> statuses) {
+    final seen = <String>{};
+    final out = <Map<String, dynamic>>[];
+    for (final status in statuses) {
+      if (out.length >= 500) break;
+      if (status.id.isEmpty || !seen.add(status.id)) continue;
+      out.add(
+        (status.favorited ? status : status.copyWith(favorited: true)).toJson(),
+      );
+    }
+    _write('favorites.json', out, flush: true);
+  }
+
   bool toggleFavorite(Status status) {
     if (isFavorite(status.id)) {
       removeFavorite(status.id);
@@ -742,6 +805,13 @@ class Store {
     final o = _readFollowTags();
     o[uid] = tag?.key ?? '';
     _write('follows.json', o);
+  }
+
+  void replaceFollowTags(Map<String, FollowTag> tags) {
+    _write('follows.json', {
+      for (final entry in tags.entries)
+        if (entry.key.isNotEmpty) entry.key: entry.value.key,
+    }, flush: true);
   }
 
   // ---- 已关注博主索引（供搜索候选项即时推荐） ----

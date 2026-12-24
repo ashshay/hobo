@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
@@ -100,6 +102,8 @@ class _ReplySheetState extends State<_ReplySheet>
   bool _alsoToggle = false;
   bool _commentOriginal = false;
   WeiboVisibility _visibility = WeiboVisibility.public;
+  XFile? _pickedImage;
+  Uint8List? _imageBytes;
   InlineTrigger? _trigger;
   String? _error;
 
@@ -130,9 +134,9 @@ class _ReplySheetState extends State<_ReplySheet>
 
   bool get _canSubmit {
     if (_submitting) return false;
-    // 转发允许留空，评论和回复必须有内容。
+    // 转发允许留空，评论和回复有文字或配图即可提交。
     if (widget.mode == ReplySheetMode.repost) return true;
-    return _text.text.trim().isNotEmpty;
+    return _text.text.trim().isNotEmpty || _imageBytes != null;
   }
 
   @override
@@ -293,6 +297,34 @@ class _ReplySheetState extends State<_ReplySheet>
     if (!_showEmoji) _focus.requestFocus();
   }
 
+  Future<void> _pickImage() async {
+    try {
+      final file = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 88,
+        maxWidth: 2048,
+      );
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      if (!mounted || bytes.isEmpty) return;
+      setState(() {
+        _pickedImage = file;
+        _imageBytes = bytes;
+        _error = null;
+      });
+    } on Object catch (e) {
+      if (mounted) setState(() => _error = '选图失败：$e');
+    }
+  }
+
+  static String _mimeOfPath(String path) {
+    final lower = path.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    return 'image/jpeg';
+  }
+
   Future<void> _submit() async {
     if (!_canSubmit) return;
     final repo = context.read<Repo>();
@@ -306,6 +338,12 @@ class _ReplySheetState extends State<_ReplySheet>
       _error = null;
     });
     try {
+      var picId = '';
+      if (widget.mode != ReplySheetMode.repost && _imageBytes != null) {
+        final mime =
+            _pickedImage?.mimeType ?? _mimeOfPath(_pickedImage?.path ?? '');
+        picId = await repo.uploadImage(_imageBytes!, mime: mime);
+      }
       Comment? created;
       switch (widget.mode) {
         case ReplySheetMode.comment:
@@ -315,6 +353,7 @@ class _ReplySheetState extends State<_ReplySheet>
             text,
             alsoRepost: _alsoToggle,
             commentOriginal: _commentOriginal,
+            picId: picId,
           );
         case ReplySheetMode.reply:
           created = await repo.replyComment(
@@ -323,6 +362,7 @@ class _ReplySheetState extends State<_ReplySheet>
             widget.targetComment?.id ?? '',
             text,
             alsoRepost: _alsoToggle,
+            picId: picId,
           );
         case ReplySheetMode.repost:
           await repo.repost(
@@ -496,6 +536,52 @@ class _ReplySheetState extends State<_ReplySheet>
             ),
           ),
         ),
+        if (_imageBytes != null && widget.mode != ReplySheetMode.repost)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Stack(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(
+                      context.corner(AppCorner.sm),
+                    ),
+                    child: Image.memory(
+                      _imageBytes!,
+                      width: 72,
+                      height: 72,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  Positioned(
+                    right: 2,
+                    top: 2,
+                    child: GestureDetector(
+                      onTap: () => setState(() {
+                        _pickedImage = null;
+                        _imageBytes = null;
+                      }),
+                      child: Container(
+                        width: 20,
+                        height: 20,
+                        alignment: Alignment.center,
+                        decoration: const ShapeDecoration(
+                          color: Color(0xB3000000),
+                          shape: AppShape.full,
+                        ),
+                        child: const GlyphIcon(
+                          Glyphs.close,
+                          size: 11,
+                          color: Color(0xFFFFFFFF),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         if (_trigger != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 4, 14, 4),
@@ -549,6 +635,18 @@ class _ReplySheetState extends State<_ReplySheet>
           ),
           child: Row(
             children: [
+              if (widget.mode != ReplySheetMode.repost)
+                IconButton(
+                  onPressed: _submitting ? null : _pickImage,
+                  tooltip: '添加图片',
+                  icon: GlyphIcon(
+                    HoboGlyphs.image,
+                    size: 22,
+                    color: _imageBytes != null
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
+                  ),
+                ),
               IconButton(
                 onPressed: () => _setEmoji(!_showEmoji),
                 tooltip: '表情',
