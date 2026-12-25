@@ -33,6 +33,7 @@ class RepliesPage extends StatefulWidget {
 
 class _RepliesPageState extends State<RepliesPage> {
   final List<Comment> _replies = [];
+  late Comment _root = widget.comment;
   String _maxId = '0';
   int _maxIdType = 0;
   int _total = 0;
@@ -105,16 +106,16 @@ class _RepliesPageState extends State<RepliesPage> {
     final pseudoStatus = Status(
       id: widget.statusId,
       mid: widget.mid,
-      textHtml: widget.comment.textHtml,
+      textHtml: _root.textHtml,
       createdAt: '',
       source: '',
-      user: widget.comment.user,
+      user: _root.user,
     );
     final result = await showReplySheet(
       context,
       mode: ReplySheetMode.reply,
       status: pseudoStatus,
-      targetComment: target.id == widget.comment.id ? target : widget.comment,
+      targetComment: target.id == _root.id ? target : _root,
     );
     if (result == null || !mounted) return;
     final created = result.comment;
@@ -127,6 +128,40 @@ class _RepliesPageState extends State<RepliesPage> {
       _load();
     }
     showHoboToast(context, result.alsoReposted ? '回复已发送并转发' : '回复已发送');
+  }
+
+  /// 楼中楼和顶上那条被回复的评论共用同一套点赞逻辑：先乐观更新，
+  /// 失败时把原值放回去。之前这里的 CommentTile 没有传 onLike，
+  /// 按钮画出来了但点下去什么都不发生。
+  Future<void> _likeComment(Comment target) async {
+    final repo = context.read<Repo>();
+    final next = !target.liked;
+    final updated = target.copyWith(
+      liked: next,
+      likes: target.likes + (next ? 1 : -1),
+    );
+    final previousRoot = _root;
+    final previousReplies = List<Comment>.of(_replies);
+    setState(() {
+      if (target.id == _root.id) {
+        _root = updated;
+      } else {
+        final index = _replies.indexWhere((r) => r.id == target.id);
+        if (index >= 0) _replies[index] = updated;
+      }
+    });
+    try {
+      await repo.likeComment(target.id, liked: target.liked);
+    } on Object catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _root = previousRoot;
+        _replies
+          ..clear()
+          ..addAll(previousReplies);
+      });
+      showHoboToast(context, e.toString(), level: BannerLevel.error);
+    }
   }
 
   Future<void> _deleteReply(Comment target, {bool isRoot = false}) async {
@@ -160,7 +195,7 @@ class _RepliesPageState extends State<RepliesPage> {
   @override
   Widget build(BuildContext context) {
     final ownUid = context.read<Repo>().session?.uid ?? '';
-    final total = _total > 0 ? _total : widget.comment.replyCount;
+    final total = _total > 0 ? _total : _root.replyCount;
     final (:commentStyle, :commentSpacing) = context.select<
       Settings,
       ({CommentStyle commentStyle, double commentSpacing})
@@ -188,7 +223,7 @@ class _RepliesPageState extends State<RepliesPage> {
               delegate: SliverChildListDelegate([
                 // 被回复的那一层评论放在最上面。
                 CommentTile(
-                  comment: widget.comment,
+                  comment: _root,
                   authorId: widget.authorId,
                   // 整页下面就是全部回复，原评论里再摆一遍预览会重复。
                   showReplies: false,
@@ -202,15 +237,15 @@ class _RepliesPageState extends State<RepliesPage> {
                       showImageActions(context, pics: pics, index: index),
                   onLongPress: () => showCommentActions(
                     context,
-                    widget.comment,
-                    onReply: () => _replyTo(widget.comment),
+                    _root,
+                    onReply: () => _replyTo(_root),
                     isOwn: ownUid.isNotEmpty &&
-                        ownUid == widget.comment.user?.id,
+                        ownUid == _root.user?.id,
                     onDelete: () =>
-                        _deleteReply(widget.comment, isRoot: true),
+                        _deleteReply(_root, isRoot: true),
                   ),
-                  onReply: () => _replyTo(widget.comment),
-                  onLike: null,
+                  onReply: () => _replyTo(_root),
+                  onLike: () => _likeComment(_root),
                 ),
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 10),
@@ -280,6 +315,7 @@ class _RepliesPageState extends State<RepliesPage> {
                       onDelete: () => _deleteReply(reply),
                     ),
                     onReply: () => _replyTo(reply),
+                    onLike: () => _likeComment(reply),
                   );
                 },
               ),

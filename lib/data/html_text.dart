@@ -4,6 +4,9 @@ library;
 
 import 'dart:collection';
 
+import 'links.dart';
+import 'super_topic_id.dart';
+
 sealed class WeiboSegment {
   const WeiboSegment();
 }
@@ -15,10 +18,17 @@ class WeiboTextSegment extends WeiboSegment {
 }
 
 class WeiboLinkSegment extends WeiboSegment {
-  const WeiboLinkSegment({required this.text, required this.url});
+  const WeiboLinkSegment({
+    required this.text,
+    required this.url,
+    this.isSuperTopic = false,
+  });
 
   final String text;
   final String url;
+
+  /// 是否指向超话容器（`100808` + 32 位十六进制）。
+  final bool isSuperTopic;
 }
 
 class WeiboEmojiSegment extends WeiboSegment {
@@ -190,7 +200,12 @@ List<WeiboSegment> parseWeiboHtml(String html) {
           appendPlainWithMentions(text);
         }
       } else {
-        segments.add(WeiboLinkSegment(text: text, url: url));
+        final unwrapped = unwrapSinaUrl(url) ?? url;
+        final resolved = resolveWeiboLink(unwrapped) ?? unwrapped;
+        final isSuper = superTopicId(resolved) != null;
+        segments.add(
+          WeiboLinkSegment(text: text, url: url, isSuperTopic: isSuper),
+        );
       }
       continue;
     }
@@ -222,6 +237,120 @@ List<WeiboSegment> parseWeiboHtml(String html) {
   }
   _parseCache[html] = result;
   return result;
+}
+
+/// 将正文首尾连续的超话链接从片段列表中剥离出来（保留正文中间语义相关的超话提及）。
+///
+/// 严格依赖 [WeiboLinkSegment.isSuperTopic]（即 `100808` + 32 位十六进制容器校验），
+/// 不会误伤普通 `#话题#`、`@用户` 或外链。
+({
+  List<WeiboSegment> segments,
+  List<({String containerId, String title, String url})> superTopics,
+})
+splitEdgeSuperTopics(String html) {
+  final source = parseWeiboHtml(html);
+  if (source.isEmpty) {
+    return (
+      segments: const <WeiboSegment>[],
+      superTopics: const <({String containerId, String title, String url})>[],
+    );
+  }
+
+  String? topicIdOf(WeiboSegment seg) {
+    if (seg is! WeiboLinkSegment || !seg.isSuperTopic) return null;
+    final unwrapped = unwrapSinaUrl(seg.url) ?? seg.url;
+    final resolved = resolveWeiboLink(unwrapped) ?? unwrapped;
+    return superTopicId(resolved);
+  }
+
+  bool isBlank(WeiboSegment seg) =>
+      seg is WeiboTextSegment && seg.text.trim().isEmpty;
+
+  String cleanTopicTitle(String raw) =>
+      raw.replaceAll(RegExp(r'^#+|#+$'), '').replaceAll('\u00a0', ' ').trim();
+
+  final extracted = <({String containerId, String title, String url})>[];
+  final seen = <String>{};
+  void collect(WeiboLinkSegment seg, String cid) {
+    final title = cleanTopicTitle(seg.text);
+    if (title.isEmpty || !seen.add(cid)) return;
+    extracted.add((containerId: cid, title: title, url: seg.url));
+  }
+
+  // 剥离开头连续的超话链接（以及它们之间的纯空白）。
+  var start = 0;
+  var consumedStartTopic = false;
+  while (start < source.length) {
+    var cursor = start;
+    while (cursor < source.length && isBlank(source[cursor])) {
+      cursor++;
+    }
+    if (cursor >= source.length) break;
+    final cid = topicIdOf(source[cursor]);
+    if (cid == null) break;
+    collect(source[cursor] as WeiboLinkSegment, cid);
+    start = cursor + 1;
+    consumedStartTopic = true;
+  }
+
+  // 剥离结尾连续的超话链接（以及它们之间的纯空白）。
+  var end = source.length;
+  var consumedEndTopic = false;
+  while (end > start) {
+    var cursor = end - 1;
+    while (cursor >= start && isBlank(source[cursor])) {
+      cursor--;
+    }
+    if (cursor < start) break;
+    final cid = topicIdOf(source[cursor]);
+    if (cid == null) break;
+    collect(source[cursor] as WeiboLinkSegment, cid);
+    end = cursor;
+    consumedEndTopic = true;
+  }
+
+  if (extracted.isEmpty) {
+    return (
+      segments: source,
+      superTopics: const <({String containerId, String title, String url})>[],
+    );
+  }
+
+  final body = source.sublist(start, end).toList();
+  // 去掉因剥离首尾超话而遗留的多余前导/尾随空白或换行。
+  if (consumedStartTopic) {
+    while (body.isNotEmpty && isBlank(body.first)) {
+      body.removeAt(0);
+    }
+    if (body.isNotEmpty && body.first is WeiboTextSegment) {
+      final trimmed = (body.first as WeiboTextSegment).text.trimLeft();
+      if (trimmed.isEmpty) {
+        body.removeAt(0);
+      } else {
+        body[0] = WeiboTextSegment(trimmed);
+      }
+    }
+  }
+  if (consumedEndTopic) {
+    while (body.isNotEmpty && isBlank(body.last)) {
+      body.removeLast();
+    }
+    if (body.isNotEmpty && body.last is WeiboTextSegment) {
+      final trimmed = (body.last as WeiboTextSegment).text.trimRight();
+      if (trimmed.isEmpty) {
+        body.removeLast();
+      } else {
+        body[body.length - 1] = WeiboTextSegment(trimmed);
+      }
+    }
+  }
+
+  return (
+    segments: List<WeiboSegment>.unmodifiable(body),
+    superTopics: List<({String containerId, String title, String url})>.unmodifiable(
+      extracted,
+    ),
+  );
 }
 
 /// 纯文本：链接只留文字，表情留 alt。

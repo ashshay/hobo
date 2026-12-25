@@ -15,6 +15,7 @@ import '../../data/settings.dart';
 import '../../data/video_device_control.dart';
 import '../../platform_support.dart';
 import '../routes.dart';
+import '../system_ui.dart';
 import '../widgets/common.dart';
 import '../widgets/glyphs.dart';
 import '../widgets/video_seek_bar.dart';
@@ -83,12 +84,36 @@ bool shouldRefreshVideoBeforePlayback(
   return false;
 }
 
+/// 关注流 / 移动端接口只给 `stream_url_hd` / `stream_url` 两档；
+/// 桌面端详情同一视频的 `playback_list` 才带完整分辨率、文件大小与更多档位。
+/// 打开这种只有两档的视频时，回源一次桌面详情补齐清晰度菜单。
+bool needsVideoQualityEnrichment(VideoInfo video) =>
+    video.statusId.trim().isNotEmpty && video.qualities.length <= 2;
+
+/// 视频是否已经播到结尾。播完后 `isCompleted` 为 true；个别平台组合下
+/// position 已经到 duration 但标志没置上，也按终点处理。
+bool videoPlaybackAtEnd(VideoPlayerValue value) =>
+    value.isCompleted ||
+    (value.duration > Duration.zero && value.position >= value.duration);
+
 /// 回源拿到新鲜清晰度列表后，尽量对齐用户刚才选中（或偏好）的那一档清晰度。
 VideoQuality? matchQualityAfterRefresh(
   VideoInfo fresh,
   VideoQuality? preferred,
 ) {
   if (preferred == null || fresh.qualities.isEmpty) return fresh.current;
+  // 移动端只给「标清 / 高清」这种不带分辨率的标签，桌面端则是
+  // 「标清 480p / 高清 720p」；标签对不上时先按 URL 的文件名认回同一档，
+  // 不然会退回 fresh.current（最高档），界面显示与实际播放的清晰度不符。
+  final preferredPath = Uri.tryParse(
+    normalizeMediaUrl(preferred.url),
+  )?.pathSegments.lastOrNull;
+  if (preferredPath != null && preferredPath.isNotEmpty) {
+    for (final q in fresh.qualities) {
+      final path = Uri.tryParse(normalizeMediaUrl(q.url))?.pathSegments.lastOrNull;
+      if (path == preferredPath) return q;
+    }
+  }
   final targetLabel = preferred.label.trim();
   if (targetLabel.isNotEmpty) {
     for (final q in fresh.qualities) {
@@ -230,6 +255,9 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
 
   /// 播完自动接下一段时防止重入。
   bool _advancing = false;
+
+  /// 播完后点重播会新建控制器，避免重复点击叠出多个初始化。
+  bool _replaying = false;
   late VideoQuality? _quality = _video.current;
   late VideoSpeed _speed = VideoSpeed.normal;
 
@@ -242,6 +270,9 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
 
   /// 防止连续切条/切清晰度时旧的异步初始化结果覆盖新状态。
   int _initEpoch = 0;
+
+  /// 已经为第几个视频回源补过清晰度，避免每次切档 / 重建都重复请求。
+  final Set<int> _qualityEnrichTried = {};
 
   /// 长按临时倍速；松手或取消时清零并恢复到 [_speed]。
   double? _boostRate;
@@ -342,9 +373,7 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     // 本页把状态栏图标改成了白色，回退后要恢复成当前主题那一档
     // （prism 只在主题变化时下发一次，不会替我们收尾）。
     SystemChrome.setSystemUIOverlayStyle(
-      _themeBrightness == Brightness.dark
-          ? SystemUiOverlayStyle.light
-          : SystemUiOverlayStyle.dark,
+      hoboSystemUiOverlayStyle(_themeBrightness),
     );
     _controller?.removeListener(_onControllerTick);
     _controller?.dispose();
@@ -502,7 +531,10 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
 
   void _onVideoHorizontalDragStart(DragStartDetails details, double width) {
     final controller = _controller;
-    if (_locked || _inPip || controller == null || !controller.value.isInitialized) {
+    if (_locked ||
+        _inPip ||
+        controller == null ||
+        !controller.value.isInitialized) {
       return;
     }
     final dx = details.localPosition.dx;
@@ -655,13 +687,13 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
       video.qualities.length > 2 ||
       video.qualities.any((q) => q.height >= 1080 || q.width >= 1920);
 
-  Future<VideoInfo?> _refreshVideoInfo() async {
+  Future<VideoInfo?> _refreshVideoInfo({bool? preferDesktop}) async {
     final statusId = _video.statusId.trim();
     if (statusId.isEmpty) return null;
     try {
       final status = await context.read<Repo>().refreshStatusForVideo(
         statusId,
-        preferDesktop: _preferDesktopRefresh(_video),
+        preferDesktop: preferDesktop ?? _preferDesktopRefresh(_video),
       );
       final freshList = status?.videos.isNotEmpty == true
           ? status!.videos
@@ -683,6 +715,25 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     } on Object {
       return null;
     }
+  }
+
+  /// 只有两档清晰度的视频（关注流移动端接口）在开播后补一次桌面端详情，
+  /// 把 `playback_list` 里的多档分辨率、文件大小填进清晰度菜单。
+  void _maybeEnrichQualities() {
+    if (!mounted) return;
+    if (!needsVideoQualityEnrichment(_video)) return;
+    if (!_qualityEnrichTried.add(_index)) return;
+    unawaited(_enrichQualities(_index, _video.qualities.length));
+  }
+
+  Future<void> _enrichQualities(int index, int beforeCount) async {
+    final fresh = await _refreshVideoInfo(preferDesktop: true);
+    if (!mounted || index != _index || fresh == null) return;
+    if (fresh.qualities.length <= beforeCount) return;
+    setState(() {
+      _videos[index] = fresh;
+      _quality = matchQualityAfterRefresh(fresh, _quality);
+    });
   }
 
   /// 切到本条的另一个视频：先停旧控制器，再按新地址走一次 [_init]。
@@ -878,6 +929,7 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
         }
         if (play) await controller.play();
         _syncKeepScreenOn();
+        _maybeEnrichQualities();
         return true;
       } on Object catch (e) {
         lastError = e;
@@ -907,7 +959,11 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     if (!mounted || epoch != _initEpoch) return false;
     if (_controller != null) {
       setState(() => _loading = false);
-      showHoboToast(context, '切换清晰度失败：$lastError', level: BannerLevel.error);
+      showHoboToast(
+        context,
+        '${_replaying ? '重新播放' : '切换清晰度'}失败：$lastError',
+        level: BannerLevel.error,
+      );
       return false;
     }
     setState(() {
@@ -921,6 +977,12 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     final controller = _controller;
     if (controller == null) return;
     _endLongPressSpeed();
+    final value = controller.value;
+    if (!value.isPlaying && videoPlaybackAtEnd(value)) {
+      unawaited(_replayFromStart());
+      _syncKeepScreenOn();
+      return;
+    }
     setState(() {
       if (controller.value.isPlaying) {
         controller.pause();
@@ -929,6 +991,23 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
       }
     });
     _syncKeepScreenOn();
+  }
+
+  /// 播完后的重播不走 `controller.play()`：video_player 的 Android 端会先在
+  /// ExoPlayer STATE_ENDED 上 seek 回 0，部分机型会卡在缓冲里很久
+  /// （flutter/packages#11422 未合并）。这里直接新建控制器重新初始化。
+  Future<void> _replayFromStart() async {
+    if (_replaying) return;
+    _replaying = true;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      await _init(startAt: null, play: true);
+    } finally {
+      _replaying = false;
+    }
   }
 
   void _startLongPressSpeed() {
@@ -1309,7 +1388,8 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
                     brightness: _brightness,
                     volume: _volume,
                     keepScreenOn: _keepScreenOn,
-                    onBrightnessChanged: (v) => setState(() => _applyBrightness(v)),
+                    onBrightnessChanged: (v) =>
+                        setState(() => _applyBrightness(v)),
                     onVolumeChanged: (v) => setState(() => _applyVolume(v)),
                     onToggleMute: _toggleMute,
                   ),
@@ -1585,18 +1665,21 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
                 _bumpControls();
                 _startLongPressSpeed();
               },
-        onLongPressEnd: (_locked || _inPip) ? null : (_) => _endLongPressSpeed(),
+        onLongPressEnd: (_locked || _inPip)
+            ? null
+            : (_) => _endLongPressSpeed(),
         onLongPressCancel: (_locked || _inPip) ? null : _endLongPressSpeed,
         onHorizontalDragStart: (_locked || _inPip)
             ? null
             : (details) =>
-                _onVideoHorizontalDragStart(details, constraints.maxWidth),
+                  _onVideoHorizontalDragStart(details, constraints.maxWidth),
         onHorizontalDragUpdate: (_locked || _inPip)
             ? null
             : (details) =>
-                _onVideoHorizontalDragUpdate(details, constraints.maxWidth),
-        onHorizontalDragEnd:
-            (_locked || _inPip) ? null : (_) => _onVideoHorizontalDragEnd(),
+                  _onVideoHorizontalDragUpdate(details, constraints.maxWidth),
+        onHorizontalDragEnd: (_locked || _inPip)
+            ? null
+            : (_) => _onVideoHorizontalDragEnd(),
         onHorizontalDragCancel: (_locked || _inPip)
             ? null
             : () => _onVideoHorizontalDragEnd(commit: false),
@@ -1665,11 +1748,13 @@ class _SeekHud extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final textStyle = AppTextStyle.caption1.of(context).copyWith(
-      fontSize: 13,
-      fontWeight: FontWeight.w600,
-      color: const Color(0xFFFFFFFF),
-    );
+    final textStyle = AppTextStyle.caption1
+        .of(context)
+        .copyWith(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: const Color(0xFFFFFFFF),
+        );
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       decoration: const ShapeDecoration(
@@ -1904,10 +1989,7 @@ class _DeviceAdjustPanel extends StatelessWidget {
               keepScreenOn ? '播放时屏幕常亮已开启 · 也可在画面左右竖滑' : '已暂停，允许自动息屏 · 可在画面左右竖滑',
               style: AppTextStyle.caption1
                   .of(context)
-                  .copyWith(
-                    fontSize: 10.5,
-                    color: const Color(0x99FFFFFF),
-                  ),
+                  .copyWith(fontSize: 10.5, color: const Color(0x99FFFFFF)),
             ),
           ),
         ],
@@ -1948,11 +2030,7 @@ class _DeviceAdjustPanel extends StatelessWidget {
           icon,
         const SizedBox(width: 4),
         Expanded(
-          child: _LevelSlider(
-            value: value,
-            min: min,
-            onChanged: onChanged,
-          ),
+          child: _LevelSlider(value: value, min: min, onChanged: onChanged),
         ),
         const SizedBox(width: 6),
         SizedBox(

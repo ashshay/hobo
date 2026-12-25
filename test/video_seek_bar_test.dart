@@ -82,6 +82,27 @@ void main() {
     expect(seeks.last.inSeconds, closeTo(30, 2));
   });
 
+  testWidgets('拖动中只更新预览，松手才提交一次 seek', (tester) async {
+    final seeks = <Duration>[];
+    await tester.pumpWidget(
+      _host(onSeek: seeks.add, onScrubChanged: (_) {}),
+    );
+
+    final rect = tester.getRect(find.byType(VideoSeekBar));
+    final gesture = await tester.startGesture(
+      Offset(rect.left + 30, rect.center.dy),
+    );
+    await gesture.moveBy(const Offset(60, 0));
+    await tester.pump();
+    await gesture.moveBy(const Offset(90, 0));
+    await tester.pump();
+    expect(seeks, isEmpty, reason: '拖动中每帧都 seekTo 会把 ExoPlayer 打进缓冲');
+    await gesture.up();
+    await tester.pump();
+    expect(seeks.length, 1);
+    expect(seeks.single.inSeconds, closeTo(72, 4));
+  });
+
   testWidgets('进度条命中区有 32dp 高（原来只有 4dp）', (tester) async {
     await tester.pumpWidget(
       _host(onSeek: (_) {}, onScrubChanged: (_) {}),

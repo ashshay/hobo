@@ -20,6 +20,7 @@ import 'ui/localizations.dart';
 import 'ui/predictive_back.dart';
 import 'ui/scroll_activity.dart';
 import 'ui/shell.dart';
+import 'ui/system_ui.dart';
 import 'ui/theme.dart';
 import 'ui/widgets/app_background.dart';
 import 'platform_support.dart';
@@ -353,43 +354,54 @@ class _HoboAppState extends State<HoboApp> {
                 final reduceMotion =
                     (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ||
                     settings.reduceMotion;
-                return ScrollActivityListener(
-                  gate: _scrollGate,
-                  child: MediaQuery(
-                    data: MediaQuery.of(context)
-                        .copyWith(disableAnimations: reduceMotion),
-                    child: ScrollConfiguration(
-                      // Android 的拉伸回弹会在每帧做 ImageFiltered 采样，模拟器的软件 GPU
-                      // 顶不住（画面冻结）。这里统一用夹边滚动，去掉这层逐帧滤镜。
-                      behavior: const _HoboScrollBehavior(),
-                      // 「平板模式」决定这一棵树的形态：auto 交给屏幕尺寸，tablet / phone
-                      // 直接钉死。触屏的弹窗口径不变，所以手机上强制平板也不会变桌面式弹窗。
-                      child: AdaptiveLayoutScope(
-                        layout: switch (settings.tabletLayout) {
-                          TabletLayout.auto => AdaptiveLayout.auto,
-                          TabletLayout.tablet => AdaptiveLayout.tablet,
-                          TabletLayout.phone => AdaptiveLayout.phone,
-                        },
-                        child: ViewScope(
-                          size: size,
-                          isMobile: true,
-                          child: ValueListenableBuilder<bool>(
-                            valueListenable:
-                                PredictiveBackCompat.armedListenable,
-                            builder: (context, armed, _) => Stack(
-                              fit: StackFit.expand,
-                              alignment: Alignment.topLeft,
-                              children: [
-                                const HoboAppBackground(),
-                                // 原生让出边缘时由这里接管；原生可用或开关关闭时完全不碰指针。
-                                PredictiveBackEdgeDetector(
-                                  armed:
-                                      armed &&
-                                      settings.predictiveBack &&
-                                      hoboIsAndroid,
-                                  child: child ?? const SizedBox.shrink(),
-                                ),
-                              ],
+                final overlayStyle = hoboSystemUiOverlayStyle(
+                  Theme.of(context).brightness,
+                );
+                // prism_ui 的主题构建里会下发 SystemUiOverlayStyle.light/dark，
+                // 它们的导航条底色是黑色；这里在同一帧用透明样式覆盖回去。
+                if (hoboIsAndroid || hoboIsIOS) {
+                  SystemChrome.setSystemUIOverlayStyle(overlayStyle);
+                }
+                return AnnotatedRegion<SystemUiOverlayStyle>(
+                  value: overlayStyle,
+                  child: ScrollActivityListener(
+                    gate: _scrollGate,
+                    child: MediaQuery(
+                      data: MediaQuery.of(context)
+                          .copyWith(disableAnimations: reduceMotion),
+                      child: ScrollConfiguration(
+                        // Android 的拉伸回弹会在每帧做 ImageFiltered 采样，模拟器的软件 GPU
+                        // 顶不住（画面冻结）。这里统一用夹边滚动，去掉这层逐帧滤镜。
+                        behavior: const _HoboScrollBehavior(),
+                        // 「平板模式」决定这一棵树的形态：auto 交给屏幕尺寸，tablet / phone
+                        // 直接钉死。触屏的弹窗口径不变，所以手机上强制平板也不会变桌面式弹窗。
+                        child: AdaptiveLayoutScope(
+                          layout: switch (settings.tabletLayout) {
+                            TabletLayout.auto => AdaptiveLayout.auto,
+                            TabletLayout.tablet => AdaptiveLayout.tablet,
+                            TabletLayout.phone => AdaptiveLayout.phone,
+                          },
+                          child: ViewScope(
+                            size: size,
+                            isMobile: true,
+                            child: ValueListenableBuilder<bool>(
+                              valueListenable:
+                                  PredictiveBackCompat.armedListenable,
+                              builder: (context, armed, _) => Stack(
+                                fit: StackFit.expand,
+                                alignment: Alignment.topLeft,
+                                children: [
+                                  const HoboAppBackground(),
+                                  // 原生让出边缘时由这里接管；原生可用或开关关闭时完全不碰指针。
+                                  PredictiveBackEdgeDetector(
+                                    armed:
+                                        armed &&
+                                        settings.predictiveBack &&
+                                        hoboIsAndroid,
+                                    child: child ?? const SizedBox.shrink(),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ),

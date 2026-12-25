@@ -607,12 +607,23 @@ class Api {
 
   /// 向微博领一个访客身份，返回可直接塞进 `Cookie` 头的 `SUB=…; SUBP=…`。
   /// m.weibo.cn 的只读接口不带 cookie 一律 HTTP 432，带上它就能像未登录网页版一样读。
-  static Future<String> genVisitor() async {
+  ///
+  /// [endpoint] 只给测试换成本地假服务器用，正常调用不传。
+  static Future<String> genVisitor({
+    String endpoint = 'https://visitor.passport.weibo.cn/visitor/genvisitor2',
+  }) async {
     final response = await _send(
-      'https://visitor.passport.weibo.cn/visitor/genvisitor2',
+      endpoint,
       method: 'POST',
       form: {'cb': 'visitor_gray_callback', 'tid': '', 'from': 'weibo'},
-      headers: {'User-Agent': webUa, 'Referer': 'https://m.weibo.cn/'},
+      headers: {
+        'User-Agent': webUa,
+        'Referer': 'https://m.weibo.cn/',
+        // Dio 对 Map 请求体默认按 JSON 发送；访客接口只认
+        // application/x-www-form-urlencoded，缺这一行时接口回 200 空响应，
+        // 解析不到 sub 就提示「领取访客身份失败」。
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      },
     );
     final text = response.data?.toString() ?? '';
     if (response.statusCode == null ||

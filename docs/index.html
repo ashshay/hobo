@@ -50,7 +50,7 @@
       <div>
         <p class="badge">
           <span class="dot" aria-hidden="true"></span>
-          最新版本 <strong>v2.0.5</strong> · build 44
+          最新版本 <strong>v2.0.6</strong> · build 45
         </p>
         <h1>微博客户端，<br><span>换个做法</span>。</h1>
         <p class="hero-lead">
@@ -62,7 +62,7 @@
         <div class="hero-actions">
           <a class="btn btn--primary" href="https://github.com/ashshay/hobo/releases/latest">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M5 21h14"/></svg>
-            下载 v2.0.5
+            下载 v2.0.6
           </a>
           <a class="btn btn--ghost" href="https://github.com/ashshay/hobo">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12 .5C5.73.5.99 5.24.99 11.5c0 4.86 3.15 8.98 7.52 10.44.55.1.75-.24.75-.53v-1.86c-3.06.67-3.7-1.47-3.7-1.47-.5-1.27-1.23-1.61-1.23-1.61-1-.68.08-.67.08-.67 1.11.08 1.7 1.14 1.7 1.14.99 1.69 2.6 1.2 3.23.92.1-.72.39-1.2.7-1.48-2.44-.28-5.01-1.22-5.01-5.45 0-1.2.43-2.19 1.14-2.96-.12-.28-.5-1.4.1-2.92 0 0 .93-.3 3.05 1.13a10.5 10.5 0 0 1 2.77-.37c.94 0 1.89.13 2.78.37 2.11-1.43 3.04-1.13 3.04-1.13.6 1.52.22 2.64.11 2.92.71.77 1.14 1.76 1.14 2.96 0 4.24-2.58 5.17-5.03 5.44.4.34.75 1.01.75 2.04v3.02c0 .3.2.64.76.53a11.01 11.01 0 0 0 7.51-10.44C23.01 5.24 18.27.5 12 .5Z"/></svg>
@@ -193,7 +193,7 @@
       <div class="section-head">
         <p class="eyebrow">安装</p>
         <h2>Android 与 iOS 都能装</h2>
-        <p>Android 提供全 ABI 通用包（arm64 / armv7 / x86_64），iPhone 与 iPad 提供由 GitHub Actions 自动构建的未签名 IPA。</p>
+        <p>Android 起自 v2.0.6 提供 <code>arm64</code> 精简包与全 ABI 通用包（arm64 / armv7 / x86_64），iPhone 与 iPad 提供由 GitHub Actions 自动构建的未签名 IPA。</p>
       </div>
 
       <div class="install">
@@ -202,8 +202,8 @@
             <strong>前往 Releases 下载对应安装包</strong>
             <p>
               打开 <a href="https://github.com/ashshay/hobo/releases/latest">Releases 页面</a>：
-              Android 选择 <code>hobo-2.0.5-universal.apk</code>（手机、平板与模拟器通用）；
-              本版未打包 iOS IPA，历史未签名 iOS 包可在 Releases 列表查看。
+              Android 手机推荐下载体积更小的 <code>hobo-2.0.6-arm64.apk</code>，平板 / 32 位设备 / 模拟器选择 <code>hobo-2.0.6-universal.apk</code>；
+              iOS 下载 <code>Hobo-2.0.6-45-unsigned.ipa</code>。
             </p>
           </li>
           <li>
@@ -221,11 +221,12 @@
         </ol>
 
         <aside class="panel">
-          <h3>这一版的包（v2.0.5）</h3>
+          <h3>这一版的包（v2.0.6）</h3>
           <dl class="spec">
-            <dt>版本</dt><dd>2.0.5（build 44）</dd>
-            <dt>Android</dt><dd><code>hobo-2.0.5-universal.apk</code> · 全 ABI · 约 62 MB · Android 7.0+</dd>
-            <dt>iOS / iPadOS</dt><dd>本次未打包（历史包见 Releases）</dd>
+            <dt>版本</dt><dd>2.0.6（build 45）</dd>
+            <dt>Android ARM64</dt><dd><code>hobo-2.0.6-arm64.apk</code> · 22.6 MB · 主流手机推荐 · Android 7.0+</dd>
+            <dt>Android 通用</dt><dd><code>hobo-2.0.6-universal.apk</code> · 62.4 MB · 全 ABI（arm64 / armv7 / x86_64）</dd>
+            <dt>iOS / iPadOS</dt><dd><code>Hobo-2.0.6-45-unsigned.ipa</code> · CI 自动构建未签名包</dd>
             <dt>包名 / Bundle ID</dt><dd><code>com.hobo.app</code></dd>
             <dt>Android 签名</dt><dd>debug keystore（仅供测试与自装）</dd>
           </dl>
@@ -236,7 +237,7 @@
           </p>
           <h3>Android 用 adb 安装</h3>
           <pre class="code"><code><span class="c"># 下载后直接覆盖安装</span>
-adb install -r hobo-2.0.5-universal.apk</code></pre>
+adb install -r hobo-2.0.6-arm64.apk</code></pre>
         </aside>
       </div>
     </div>
@@ -251,6 +252,15 @@ adb install -r hobo-2.0.5-universal.apk</code></pre>
       </div>
 
       <ol class="log">
+        <li>
+          <h3>2.0.6 <time>2026-12-25</time></h3>
+          <ul>
+            <li><strong>帖子排版优化（方案 B）</strong>：多视频与图文混排不再按类型拆段叠罗汉（1+1 左视频右图、3 视频 1+2、4+ 视频及 3+ 项混排采用首个视频置顶 16:9 + 下方缩略条与 <code>+N</code> 原位展开 3 列网格）；单视频补齐底部暗角渐变标题与右下 <code>▶ 时长</code> 胶囊；放宽大屏/平板 1+1 与 1+2 高度上限避免竖版海报裁切。</li>
+            <li><strong>超话标签与去重</strong>：解析 <code>tag_struct</code>、正文首尾超话链接与 <code>page_info</code> 的 <code>【超话】</code> 网页摘要卡，主卡收敛为正文上方双环钻石眉标、转发块收进头部右侧紧凑徽标；正文内联超话保留图标；超话详情页自身流自动去重隐藏同名超话。</li>
+            <li><strong>Android 分包发布与 iOS IPA</strong>：自本版起 Android 同时发布 <code>arm64</code> 精简包与 <code>universal</code> 通用包（回应 #24），内建更新器自动按设备 ABI 匹配；同步触发 GitHub Actions 构建 <code>Hobo-2.0.6-45-unsigned.ipa</code>。</li>
+            <li><strong>集中问题修复</strong>：修复看图双指缩放被单指手势抢占（#27）、小米澎湃OS 手势小白条变黑（#3、#26）、楼中楼点赞无响应与 Prism 详情页缺失评论入口（#25）、搜索历史折叠/展开（#21）、纯本地访客模式 <code>Content-Type</code> 缺失（#2）、拖动视频进度条卡住 / 播完重播卡住 / 关注流视频清晰度补齐 / 动图详情重复 / 主页混入他人微博 / 折叠名裁切（#20）。</li>
+          </ul>
+        </li>
         <li>
           <h3>2.0.5 <time>2026-12-24</time></h3>
           <ul>

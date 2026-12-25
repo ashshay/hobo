@@ -6,6 +6,7 @@ import '../../data/font_scale.dart';
 import '../../data/html_text.dart';
 import '../../data/links.dart';
 import '../../data/models.dart';
+import '../../data/super_topic_id.dart';
 import '../font_tuning.dart';
 import '../theme.dart';
 import 'author_remark.dart';
@@ -97,6 +98,7 @@ class StatusCard extends StatelessWidget {
     this.detail = false,
     this.selected = false,
     this.quotedBlocked = false,
+    this.hiddenSuperTopicId,
   });
 
   final Status status;
@@ -137,9 +139,25 @@ class StatusCard extends StatelessWidget {
   /// 被转发的原微博是否命中屏蔽规则（为真时折叠原博内容为低调占位）。
   final bool quotedBlocked;
 
+  /// 当前上下文正在浏览的超话容器 ID（在超话详情页内传入，避免重复显示该超话标）。
+  final String? hiddenSuperTopicId;
+
   @override
   Widget build(BuildContext context) {
     final user = status.user;
+    final edge = splitEdgeSuperTopics(status.textHtml);
+    final webCardTopic = _webCardSuperTopic(status.webCard);
+    final superTopics = _resolveSuperTopics(
+      status,
+      edge.superTopics,
+      hiddenSuperTopicId,
+      extra: webCardTopic,
+    );
+    final displayWebCard = webCardTopic == null ? status.webCard : null;
+    final hasBottomMeta =
+        (status.visibility != null && !status.visibility!.isPublic) ||
+        status.poiName.isNotEmpty ||
+        (status.isVote && !detail);
     return HoboCard(
       onPressed: onOpen,
       onLongPress: onLongPress,
@@ -154,36 +172,44 @@ class StatusCard extends StatelessWidget {
             onEditHistory: onEditHistory,
             showTopBadge: showTopBadge,
           ),
-          const SizedBox(height: 8),
-          _CollapsibleWeiboText(
-            html: status.textHtml,
-            plainText: status.plainText,
-            style: context.tuneText(
-              AppTextStyle.body,
-              FontCategory.body,
-              fontSize: 16,
-              height: 1.42,
-              color: context.colorScheme.onSurface,
-            ),
-            collapsedMaxLines: detail ? 400 : 10,
-            collapsible: !detail,
-            onLink: onLink,
-            onLinkSegment: onLink == null
-                ? null
-                : (url, text) {
-                    if (_isViewImageLink(text)) {
-                      final pics = _viewImageTargets(status, url);
-                      if (pics.isNotEmpty) {
-                        onImage?.call(pics, 0);
-                        return;
-                      }
-                    }
-                    onLink?.call(url);
-                  },
-          ),
-          if (status.visibility != null && !status.visibility!.isPublic) ...[
+          if (superTopics.isNotEmpty) ...[
             const SizedBox(height: 8),
-            _VisibilityTag(label: status.visibility!.label),
+            _SuperTopicRow(
+              topics: superTopics,
+              onTap: onLink == null
+                  ? null
+                  : (topic) => onLink!(topic.resolvedUrl),
+            ),
+          ],
+          if (edge.segments.isNotEmpty) ...[
+            SizedBox(height: superTopics.isNotEmpty ? 6 : 8),
+            _CollapsibleWeiboText(
+              html: status.textHtml,
+              segments: edge.segments,
+              plainText: status.plainText,
+              style: context.tuneText(
+                AppTextStyle.body,
+                FontCategory.body,
+                fontSize: 16,
+                height: 1.42,
+                color: context.colorScheme.onSurface,
+              ),
+              collapsedMaxLines: detail ? 400 : 10,
+              collapsible: !detail,
+              onLink: onLink,
+              onLinkSegment: onLink == null
+                  ? null
+                  : (url, text) {
+                      if (_isViewImageLink(text)) {
+                        final pics = _viewImageTargets(status, url);
+                        if (pics.isNotEmpty) {
+                          onImage?.call(pics, 0);
+                          return;
+                        }
+                      }
+                      onLink?.call(url);
+                    },
+            ),
           ],
           if (status.media.isNotEmpty) ...[
             const SizedBox(height: 10),
@@ -217,29 +243,36 @@ class StatusCard extends StatelessWidget {
                 }
               },
             ),
-          ] else if (status.webCard != null) ...[
+          ] else if (displayWebCard != null) ...[
             const SizedBox(height: 10),
             _WebCardBlock(
-              card: status.webCard!,
+              card: displayWebCard,
               onTap: () {
-                if (status.webCard!.url.isNotEmpty) {
-                  onLink?.call(status.webCard!.url);
+                if (displayWebCard.url.isNotEmpty) {
+                  onLink?.call(displayWebCard.url);
                 }
               },
             ),
           ],
-          if (status.poiName.isNotEmpty) ...[
+          if (hasBottomMeta) ...[
             const SizedBox(height: 8),
-            _PoiTag(
-              name: status.poiName,
-              onTap: status.poiUrl.isEmpty
-                  ? null
-                  : () => onLink?.call(status.poiUrl),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (status.poiName.isNotEmpty)
+                  _PoiTag(
+                    name: status.poiName,
+                    onTap: status.poiUrl.isEmpty
+                        ? null
+                        : () => onLink?.call(status.poiUrl),
+                  ),
+                if (status.isVote && !detail) _VoteTag(voteId: status.voteId),
+                if (status.visibility != null && !status.visibility!.isPublic)
+                  _VisibilityTag(label: status.visibility!.label),
+              ],
             ),
-          ],
-          if (status.isVote && !detail) ...[
-            const SizedBox(height: 10),
-            _VoteTag(voteId: status.voteId),
           ],
           if (status.retweeted != null) ...[
             const SizedBox(height: 10),
@@ -268,6 +301,7 @@ class StatusCard extends StatelessWidget {
                 status: status.retweeted!,
                 heroScope: 'rt:${status.id}:${status.retweeted!.id}',
                 collapsible: !detail,
+                hiddenSuperTopicId: hiddenSuperTopicId,
                 onOpen: onOpenQuoted == null
                     ? null
                     : () => onOpenQuoted!(status.retweeted!),
@@ -304,6 +338,7 @@ class StatusCard extends StatelessWidget {
 class _CollapsibleWeiboText extends StatefulWidget {
   const _CollapsibleWeiboText({
     required this.html,
+    this.segments,
     required this.plainText,
     required this.style,
     required this.collapsedMaxLines,
@@ -313,6 +348,7 @@ class _CollapsibleWeiboText extends StatefulWidget {
   });
 
   final String html;
+  final List<WeiboSegment>? segments;
   final String plainText;
   final TextStyle style;
   final int collapsedMaxLines;
@@ -328,8 +364,8 @@ class _CollapsibleWeiboTextState extends State<_CollapsibleWeiboText> {
   bool _expanded = false;
 
   String _measureText() {
-    if (widget.plainText.isNotEmpty) return widget.plainText;
-    final segments = parseWeiboHtml(widget.html);
+    final segments = widget.segments ?? parseWeiboHtml(widget.html);
+    if (segments.isEmpty) return widget.plainText;
     final buffer = StringBuffer();
     for (final seg in segments) {
       switch (seg) {
@@ -349,6 +385,7 @@ class _CollapsibleWeiboTextState extends State<_CollapsibleWeiboText> {
     if (!widget.collapsible) {
       return WeiboText(
         html: widget.html,
+        segments: widget.segments,
         style: widget.style,
         maxLines: widget.collapsedMaxLines,
         onLink: widget.onLink,
@@ -377,6 +414,7 @@ class _CollapsibleWeiboTextState extends State<_CollapsibleWeiboText> {
           children: [
             WeiboText(
               html: widget.html,
+              segments: widget.segments,
               style: widget.style,
               maxLines: _expanded ? 400 : widget.collapsedMaxLines,
               onLink: widget.onLink,
@@ -562,6 +600,158 @@ class _EditedTag extends StatelessWidget {
           padding: const EdgeInsets.symmetric(vertical: 4),
           child: pill,
         ),
+      ),
+    );
+  }
+}
+
+/// 兼容旧缓存：若 `status.webCard` 仍是一张指向超话容器的 `【超话】` 网页摘要卡，
+/// 提升为超话眉标并隐藏冗余灰卡。
+SuperTopicBadge? _webCardSuperTopic(WebCardInfo? card) {
+  if (card == null) return null;
+  final raw = card.url.trim();
+  if (raw.isEmpty) return null;
+  final unwrapped = unwrapSinaUrl(raw) ?? raw;
+  final resolved = resolveWeiboLink(unwrapped) ?? unwrapped;
+  var cid = superTopicId(resolved);
+  if (cid == null) {
+    final uri = Uri.tryParse(resolved);
+    if (uri != null &&
+        uri.host.toLowerCase() == 'm.weibo.cn' &&
+        uri.path.startsWith('/p/')) {
+      cid = normalizedSuperTopicId(uri.path.substring('/p/'.length).split('/').first);
+    }
+  }
+  if (cid == null) return null;
+  final title = card.title
+      .replaceFirst(RegExp(r'^(?:【超话】|\[超话\])\s*'), '')
+      .replaceAll(RegExp(r'^#+|#+$'), '')
+      .replaceAll('\u00a0', ' ')
+      .trim();
+  if (title.isEmpty) return null;
+  return SuperTopicBadge(containerId: cid, title: title, url: card.url);
+}
+
+/// 汇总一条微博的结构化超话（来自 `tag_struct` 与缓存）及正文首尾剥离出的超话，
+/// 按容器 ID 去重并排除当前所在超话页面上下文（[hiddenSuperTopicId]）。
+List<SuperTopicBadge> _resolveSuperTopics(
+  Status status,
+  List<({String containerId, String title, String url})> edgeTopics,
+  String? hiddenSuperTopicId, {
+  SuperTopicBadge? extra,
+}) {
+  final hidden = hiddenSuperTopicId == null
+      ? null
+      : normalizedSuperTopicId(hiddenSuperTopicId);
+  final out = <SuperTopicBadge>[];
+  final seen = <String>{};
+  void add(String rawCid, String title, String url) {
+    final cid = normalizedSuperTopicId(rawCid) ?? rawCid.trim().toLowerCase();
+    if (cid.isEmpty || cid == hidden || !seen.add(cid)) return;
+    final cleanTitle = title.trim();
+    if (cleanTitle.isEmpty) return;
+    out.add(SuperTopicBadge(containerId: cid, title: cleanTitle, url: url));
+  }
+
+  for (final topic in status.superTopics) {
+    add(topic.containerId, topic.title, topic.url);
+  }
+  for (final edge in edgeTopics) {
+    add(edge.containerId, edge.title, edge.url);
+  }
+  if (extra != null) add(extra.containerId, extra.title, extra.url);
+  return out;
+}
+
+class _SuperTopicRow extends StatelessWidget {
+  const _SuperTopicRow({required this.topics, this.onTap});
+
+  final List<SuperTopicBadge> topics;
+  final ValueChanged<SuperTopicBadge>? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final topic in topics)
+          _SuperTopicChip(
+            topic: topic,
+            onTap: onTap == null ? null : () => onTap!(topic),
+          ),
+      ],
+    );
+  }
+}
+
+/// 超话胶囊：复用 [HoboGlyphs.superTopic] 双环钻石图标。
+/// 方案 B 中作为主卡正文上方眉标，转发块则使用 [compact] 轻量样式。
+class _SuperTopicChip extends StatelessWidget {
+  const _SuperTopicChip({
+    required this.topic,
+    this.onTap,
+    this.compact = false,
+  });
+
+  final SuperTopicBadge topic;
+  final VoidCallback? onTap;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final dark = scheme.brightness == Brightness.dark;
+    final fg = scheme.primary;
+    final bg = scheme.primary.withValues(alpha: dark ? 0.16 : 0.10);
+    final borderSide = compact
+        ? BorderSide.none
+        : BorderSide(color: scheme.primary.withValues(alpha: dark ? 0.30 : 0.22));
+    final chip = Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 6 : 8,
+        vertical: compact ? 2 : 3,
+      ),
+      decoration: ShapeDecoration(
+        color: bg,
+        shape: RoundedSuperellipseBorder(
+          borderRadius: AppRadius.full,
+          side: borderSide,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GlyphIcon(HoboGlyphs.superTopic, size: compact ? 10 : 12, color: fg),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              topic.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTextStyle.caption1.of(context).copyWith(
+                fontSize: compact ? 10.5 : 12,
+                fontWeight: FontWeight.w500,
+                height: 1.25,
+                color: fg,
+              ),
+            ),
+          ),
+          if (!compact) ...[
+            const SizedBox(width: 1),
+            GlyphIcon(Glyphs.chevronForward, size: 11, color: fg),
+          ],
+        ],
+      ),
+    );
+    if (onTap == null) return chip;
+    return Semantics(
+      button: true,
+      label: '进入超话 ${topic.title}',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: chip,
       ),
     );
   }
@@ -889,12 +1079,15 @@ class _PicTile extends StatelessWidget {
   }
 }
 
-/// 卡片上的媒体区：按接口顺序铺图片与视频。
-///
-/// 一条微博可能是纯图、纯视频，也可能是「图 + 视频 + 图」的混排 ——
-/// 相邻的同类媒体合成一块（多张图走九宫格，多个视频走视频墙），
-/// 顺序与微博客户端一致。多视频微博在这里就能看到一共几个。
-class StatusMediaView extends StatelessWidget {
+/// 卡片上的媒体区（方案 B）：
+/// - 纯图片：保持原样走 [PicGrid]（不改变纯图帖行为与 Hero tag）；
+/// - 单视频：自适应比例（钳制 `[0.75, 16/9]`）+ 底部暗角渐变标题 + 右下 `▶ 时长`；
+/// - 2 个视频：2 列并排（均明确横屏用 `4:3`，否则 `4:5`），画面中央通透；
+/// - 1 视频 + 1 图：`1 大 + 1 小` 横排（视频居左主位 `1.35:1`，图片居右）；
+/// - 3 个视频：`1 大 + 2 小` 焦点栅格；
+/// - 4+ 个视频 / 3+ 项混排：首个视频置顶 `16:9` 主画幅 + 下方等宽缩略条（最多 4 格，
+///   多余项在第 4 格叠加 `+N`，点 `+N` 或底部提示可原位展开为 3 列 `1:1` 完整网格）。
+class StatusMediaView extends StatefulWidget {
   const StatusMediaView({
     super.key,
     required this.media,
@@ -902,6 +1095,7 @@ class StatusMediaView extends StatelessWidget {
     this.onImage,
     this.onLongPressImage,
     this.onVideo,
+    this.compact = false,
   });
 
   final List<StatusMedia> media;
@@ -914,168 +1108,580 @@ class StatusMediaView extends StatelessWidget {
   /// 打开播放器：带上这条微博的全部视频与当前是第几个。
   final void Function(List<VideoInfo> videos, int index)? onVideo;
 
+  /// 转发块内使用紧凑尺寸。
+  final bool compact;
+
+  @override
+  State<StatusMediaView> createState() => _StatusMediaViewState();
+}
+
+class _StatusMediaViewState extends State<StatusMediaView> {
+  static const double _gap = 3.0;
+  static const double _innerRadius = 4.0;
+  bool _expanded = false;
+
+  @override
+  void didUpdateWidget(covariant StatusMediaView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.media.length != widget.media.length ||
+        oldWidget.heroScope != widget.heroScope) {
+      _expanded = false;
+    }
+  }
+
+  ({
+    List<_IndexedMedia> items,
+    List<Pic> pics,
+    List<VideoInfo> videos,
+  })
+  _indexMedia() {
+    final hero = widget.heroScope != null && widget.heroScope!.isNotEmpty;
+    final scope = widget.heroScope;
+    final items = <_IndexedMedia>[];
+    final pics = <Pic>[];
+    final videos = <VideoInfo>[];
+    for (final raw in widget.media) {
+      if (raw.video != null) {
+        final v = raw.video!;
+        final vIdx = videos.length;
+        videos.add(v);
+        items.add(_IndexedMedia.video(v, vIdx));
+      } else if (raw.pic != null) {
+        var p = raw.pic!;
+        final pIdx = pics.length;
+        if (hero && scope != null && p.heroTag.isEmpty) {
+          p = p.withHeroTag('$scope#p$pIdx:${picHeroTag(p)}');
+        }
+        pics.add(p);
+        items.add(_IndexedMedia.pic(p, pIdx));
+      }
+    }
+    return (items: items, pics: pics, videos: videos);
+  }
+
+  static bool _isVideoLandscape(VideoInfo video) {
+    final q = video.current;
+    if (q == null || q.width <= 0 || q.height <= 0) return false;
+    return q.width / q.height > 1.2;
+  }
+
+  static double? _videoAspect(VideoInfo video) {
+    final q = video.current;
+    if (q == null || q.width <= 0 || q.height <= 0) return null;
+    return (q.width / q.height).clamp(0.75, 16 / 9);
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (media.isEmpty) return const SizedBox.shrink();
-    final videos = [
-      for (final item in media)
-        if (item.video != null) item.video!,
-    ];
-    final hero = heroScope != null && heroScope!.isNotEmpty;
+    if (widget.media.isEmpty) return const SizedBox.shrink();
+    final indexed = _indexMedia();
+    final items = indexed.items;
+    final pics = indexed.pics;
+    final videos = indexed.videos;
+    final hero = widget.heroScope != null && widget.heroScope!.isNotEmpty;
 
-    // 相邻同类合成一段：九宫格不能把视频插在中间，视频墙也不该被单张图劈开。
-    final runs = <_MediaRun>[];
-    for (final item in media) {
-      if (runs.isNotEmpty && runs.last.isVideo == item.isVideo) {
-        runs.last.add(item);
-      } else {
-        runs.add(_MediaRun(isVideo: item.isVideo, first: item));
-      }
-    }
-
-    final blocks = <Widget>[];
-    var videoCursor = 0;
-    for (var run = 0; run < runs.length; run++) {
-      final current = runs[run];
-      if (current.isVideo) {
-        final runVideos = [for (final item in current.items) item.video!];
-        final start = videoCursor;
-        videoCursor += runVideos.length;
-        blocks.add(
-          runVideos.length == 1
-              ? _VideoBlock(
-                  video: runVideos.single,
-                  onTap: () => onVideo?.call(videos, start),
-                )
-              : _VideoGrid(
-                  videos: runVideos,
-                  startIndex: start,
-                  total: videos.length,
-                  onTap: (index) => onVideo?.call(videos, start + index),
-                ),
-        );
-      } else {
-        blocks.add(
-          PicGrid(
-            pics: [for (final item in current.items) item.pic!],
-            // 只有一段图时沿用卡片作用域（和以前的多图微博完全一致）；
-            // 混排时每段各加一个后缀，Hero tag 不会互相覆盖。
-            heroScope: runs.length == 1 ? heroScope : '${heroScope ?? 'm'}#r$run',
-            hero: hero,
-            onOpen: onImage,
-            onLongPress: onLongPressImage,
-          ),
-        );
-      }
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        for (var i = 0; i < blocks.length; i++) ...[
-          if (i > 0) const SizedBox(height: 4),
-          blocks[i],
+    // 纯图片保持 PicGrid 原样渲染，确保既有行为与 Hero 作用域不变。
+    if (videos.isEmpty) {
+      return PicGrid(
+        pics: [
+          for (final item in widget.media)
+            if (item.pic != null) item.pic!,
         ],
-      ],
-    );
-  }
-}
+        heroScope: widget.heroScope,
+        hero: hero,
+        onOpen: widget.onImage,
+        onLongPress: widget.onLongPressImage,
+      );
+    }
 
-class _MediaRun {
-  _MediaRun({required this.isVideo, required StatusMedia first}) {
-    items.add(first);
-  }
-
-  final bool isVideo;
-  final List<StatusMedia> items = [];
-
-  void add(StatusMedia item) => items.add(item);
-}
-
-/// 视频墙：2 个两列、3 个以上三列。每格封面 + 播放角标 + 「第几个/共几个」，
-/// 右下角补上时长 —— 多视频微博一眼能看出这条里有几段，点哪段都能进播放页。
-class _VideoGrid extends StatelessWidget {
-  const _VideoGrid({
-    required this.videos,
-    required this.startIndex,
-    required this.total,
-    required this.onTap,
-  });
-
-  final List<VideoInfo> videos;
-
-  /// 本段第一个视频在整条微博视频序列里的位置。
-  final int startIndex;
-  final int total;
-  final void Function(int index) onTap;
-
-  int get _columns => videos.length == 2 ? 2 : 3;
-
-  @override
-  Widget build(BuildContext context) {
-    final columns = _columns;
     return LayoutBuilder(
       builder: (context, constraints) {
         final full = constraints.maxWidth.isFinite
             ? constraints.maxWidth
             : MediaQuery.sizeOf(context).width - 64;
-        final cellWidth =
-            (mediaMaxWidthFor(full) - 4.0 * (columns - 1)) / columns;
-        final rows = <Widget>[];
-        for (var row = 0; row * columns < videos.length; row++) {
-          final slice = videos.skip(row * columns).take(columns).toList();
-          rows.add(
-            Padding(
-              padding: EdgeInsets.only(top: row == 0 ? 0 : 4),
-              child: Row(
-                children: [
-                  for (var col = 0; col < columns; col++) ...[
-                    if (col > 0) const SizedBox(width: 4),
-                    Expanded(
-                      child: col < slice.length
-                          ? _VideoTile(
-                              key: ValueKey(
-                                'video-tile-${startIndex + row * columns + col + 1}',
+        final available = mediaMaxWidthFor(full);
+        final outerRadius = context.corner(AppCorner.md);
+
+        if (items.length == 1) {
+          final video = videos.single;
+          final rawAspect = _videoAspect(video);
+          final portrait = rawAspect != null && rawAspect < 1;
+          final boxWidth = available * (portrait ? 0.68 : 1.0);
+          return Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: SizedBox(
+              width: boxWidth,
+              child: _VideoBlock(
+                key: const ValueKey('video-tile-1'),
+                video: video,
+                aspectRatio: rawAspect ?? (16 / 9),
+                width: boxWidth,
+                onTap: () => widget.onVideo?.call(videos, 0),
+              ),
+            ),
+          );
+        }
+
+        if (items.length == 2) {
+          if (pics.isEmpty) {
+            final bothLandscape =
+                _isVideoLandscape(videos[0]) && _isVideoLandscape(videos[1]);
+            final ratio = bothLandscape ? (4 / 3) : (4 / 5);
+            final cellW = (available - _gap) / 2;
+            return Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: SizedBox(
+                width: available,
+                child: _buildTwoVideoRow(
+                  items: items,
+                  videos: videos,
+                  cellWidth: cellW,
+                  aspectRatio: ratio,
+                  outerRadius: outerRadius,
+                ),
+              ),
+            );
+          }
+          // 1 视频 + 1 图片：视频居左占更大比例（1.35 : 1），图片居右。
+          final videoItem = items.firstWhere((e) => e.isVideo);
+          final picItem = items.firstWhere((e) => !e.isVideo);
+          final height = widget.compact
+              ? (available * 0.48).clamp(124.0, 320.0)
+              : (available * 0.50).clamp(148.0, 360.0);
+          final leftW = (available - _gap) * (135 / 235);
+          final rightW = available - _gap - leftW;
+          return Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: SizedBox(
+              width: available,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(outerRadius),
+                child: SizedBox(
+                  height: height,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        flex: 135,
+                        child: _buildTile(
+                          item: videoItem,
+                          pics: pics,
+                          videos: videos,
+                          hero: hero,
+                          width: leftW,
+                          showVideoOrder: false,
+                        ),
+                      ),
+                      const SizedBox(width: _gap),
+                      Expanded(
+                        flex: 100,
+                        child: _buildTile(
+                          item: picItem,
+                          pics: pics,
+                          videos: videos,
+                          hero: hero,
+                          width: rightW,
+                          showVideoOrder: false,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        // 3 个视频：方案 B 的「1 大 + 2 小」焦点栅格。
+        if (items.length == 3 && pics.isEmpty) {
+          final height = widget.compact
+              ? (available * 0.56).clamp(148.0, 340.0)
+              : (available * 0.60).clamp(168.0, 400.0);
+          final leftW = (available - _gap) * (155 / 255);
+          final rightW = available - _gap - leftW;
+          return Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: SizedBox(
+              width: available,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(outerRadius),
+                child: SizedBox(
+                  height: height,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        flex: 155,
+                        child: _buildTile(
+                          item: items[0],
+                          pics: pics,
+                          videos: videos,
+                          hero: hero,
+                          width: leftW,
+                          showVideoOrder: true,
+                        ),
+                      ),
+                      const SizedBox(width: _gap),
+                      Expanded(
+                        flex: 100,
+                        child: Column(
+                          children: [
+                            Expanded(
+                              child: _buildTile(
+                                item: items[1],
+                                pics: pics,
+                                videos: videos,
+                                hero: hero,
+                                width: rightW,
+                                showVideoOrder: true,
+                                small: true,
                               ),
-                              video: slice[col],
-                              width: cellWidth > 0 ? cellWidth : null,
-                              position: startIndex + row * columns + col + 1,
-                              total: total,
-                              onTap: () => onTap(row * columns + col),
-                            )
-                          : const SizedBox.shrink(),
-                    ),
-                  ],
+                            ),
+                            const SizedBox(height: _gap),
+                            Expanded(
+                              child: _buildTile(
+                                item: items[2],
+                                pics: pics,
+                                videos: videos,
+                                hero: hero,
+                                width: rightW,
+                                showVideoOrder: true,
+                                small: true,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        // 4+ 个视频 或 3+ 项混排：方案 B「首个视频置顶 16:9 + 下方缩略条」。
+        final heroItem = items.firstWhere((e) => e.isVideo);
+        final rest = items.where((e) => !identical(e, heroItem)).toList();
+        final hasOverflow = rest.length > 4;
+
+        if (_expanded) {
+          return Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: SizedBox(
+              width: available,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildExpandedGrid(
+                    items: items,
+                    pics: pics,
+                    videos: videos,
+                    hero: hero,
+                    available: available,
+                    outerRadius: outerRadius,
+                  ),
+                  _buildFooter(
+                    context,
+                    itemsCount: items.length,
+                    videoCount: videos.length,
+                    picCount: pics.length,
+                    canToggleExpand: hasOverflow,
+                  ),
                 ],
               ),
             ),
           );
         }
-        return Column(crossAxisAlignment: CrossAxisAlignment.start, children: rows);
+
+        final visibleRest = rest.take(4).toList();
+        final stripCols = visibleRest.length;
+        final stripCellW = (available - _gap * (stripCols - 1)) / stripCols;
+        return Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: SizedBox(
+            width: available,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(outerRadius),
+                  child: Column(
+                    children: [
+                      _HeroVideoTile(
+                        key: ValueKey('video-tile-${heroItem.videoIndex + 1}'),
+                        video: heroItem.video!,
+                        width: available,
+                        position: heroItem.videoIndex + 1,
+                        total: videos.length,
+                        compact: widget.compact,
+                        onTap: () =>
+                            widget.onVideo?.call(videos, heroItem.videoIndex),
+                      ),
+                      const SizedBox(height: _gap),
+                      Row(
+                        children: [
+                          for (var i = 0; i < stripCols; i++) ...[
+                            if (i > 0) const SizedBox(width: _gap),
+                            Expanded(
+                              child: AspectRatio(
+                                aspectRatio: 1,
+                                child: _buildTile(
+                                  item: visibleRest[i],
+                                  pics: pics,
+                                  videos: videos,
+                                  hero: hero,
+                                  width: stripCellW,
+                                  showVideoOrder: videos.length > 1,
+                                  small: true,
+                                  overflowLabel:
+                                      hasOverflow && i == stripCols - 1
+                                      ? '+${rest.length - (stripCols - 1)}'
+                                      : null,
+                                  onOverflowTap:
+                                      hasOverflow && i == stripCols - 1
+                                      ? () => setState(() => _expanded = true)
+                                      : null,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                _buildFooter(
+                  context,
+                  itemsCount: items.length,
+                  videoCount: videos.length,
+                  picCount: pics.length,
+                  canToggleExpand: hasOverflow,
+                ),
+              ],
+            ),
+          ),
+        );
       },
+    );
+  }
+
+  Widget _buildTwoVideoRow({
+    required List<_IndexedMedia> items,
+    required List<VideoInfo> videos,
+    required double cellWidth,
+    required double aspectRatio,
+    required double outerRadius,
+  }) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(outerRadius),
+      child: Row(
+        children: [
+          for (var i = 0; i < 2; i++) ...[
+            if (i > 0) const SizedBox(width: _gap),
+            Expanded(
+              child: AspectRatio(
+                aspectRatio: aspectRatio,
+                child: _buildTile(
+                  item: items[i],
+                  pics: const [],
+                  videos: videos,
+                  hero: false,
+                  width: cellWidth,
+                  showVideoOrder: true,
+                  small: widget.compact,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExpandedGrid({
+    required List<_IndexedMedia> items,
+    required List<Pic> pics,
+    required List<VideoInfo> videos,
+    required bool hero,
+    required double available,
+    required double outerRadius,
+  }) {
+    const columns = 3;
+    final cellW = (available - _gap * (columns - 1)) / columns;
+    final rows = <Widget>[];
+    for (var row = 0; row * columns < items.length; row++) {
+      final slice = items.skip(row * columns).take(columns).toList();
+      rows.add(
+        Padding(
+          padding: EdgeInsets.only(top: row == 0 ? 0 : _gap),
+          child: Row(
+            children: [
+              for (var col = 0; col < columns; col++) ...[
+                if (col > 0) const SizedBox(width: _gap),
+                Expanded(
+                  child: col < slice.length
+                      ? AspectRatio(
+                          aspectRatio: 1,
+                          child: _buildTile(
+                            item: slice[col],
+                            pics: pics,
+                            videos: videos,
+                            hero: hero,
+                            width: cellW,
+                            showVideoOrder: videos.length > 1,
+                            small: true,
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(outerRadius),
+      child: Column(children: rows),
+    );
+  }
+
+  Widget _buildTile({
+    required _IndexedMedia item,
+    required List<Pic> pics,
+    required List<VideoInfo> videos,
+    required bool hero,
+    required double width,
+    required bool showVideoOrder,
+    bool small = false,
+    String? overflowLabel,
+    VoidCallback? onOverflowTap,
+  }) {
+    final child = item.isVideo
+        ? _UnifiedVideoTile(
+            key: ValueKey('video-tile-${item.videoIndex + 1}'),
+            video: item.video!,
+            width: width,
+            position: item.videoIndex + 1,
+            total: videos.length,
+            showOrder: showVideoOrder && overflowLabel == null,
+            showDecorations: overflowLabel == null,
+            small: small,
+            overflowLabel: overflowLabel,
+            onTap: onOverflowTap ??
+                () => widget.onVideo?.call(videos, item.videoIndex),
+          )
+        : _UnifiedPicTile(
+            pic: item.pic!,
+            width: width,
+            hero: hero && overflowLabel == null,
+            showBadge: overflowLabel == null,
+            overflowLabel: overflowLabel,
+            onTap: onOverflowTap ??
+                (widget.onImage == null
+                    ? null
+                    : () => widget.onImage!(pics, item.picIndex)),
+            onLongPress: overflowLabel != null || widget.onLongPressImage == null
+                ? null
+                : () => widget.onLongPressImage!(pics, item.picIndex),
+          );
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(_innerRadius),
+      child: child,
+    );
+  }
+
+  Widget _buildFooter(
+    BuildContext context, {
+    required int itemsCount,
+    required int videoCount,
+    required int picCount,
+    required bool canToggleExpand,
+  }) {
+    final scheme = context.colorScheme;
+    final muted = scheme.onSurfaceVariant.withValues(alpha: 0.78);
+    final label = picCount == 0
+        ? '共 $videoCount 段视频 · 焦点收束'
+        : '共 $itemsCount 项媒体 · $videoCount 视频 $picCount 图';
+    final style = AppTextStyle.caption2.of(context).copyWith(
+      fontSize: 11,
+      color: muted,
+    );
+    return Padding(
+      padding: const EdgeInsets.only(top: 5),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: style,
+            ),
+          ),
+          if (canToggleExpand)
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => setState(() => _expanded = !_expanded),
+              child: Padding(
+                padding: const EdgeInsets.only(left: 8, top: 2, bottom: 2),
+                child: Text(
+                  _expanded ? '收起 ∧' : '展开全部 ›',
+                  style: style.copyWith(
+                    color: scheme.primary,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            )
+          else
+            Text('点缩略格切换 ›', style: style),
+        ],
+      ),
     );
   }
 }
 
-class _VideoTile extends StatelessWidget {
-  const _VideoTile({
+class _IndexedMedia {
+  const _IndexedMedia.pic(Pic this.pic, this.picIndex)
+    : video = null,
+      videoIndex = -1;
+  const _IndexedMedia.video(VideoInfo this.video, this.videoIndex)
+    : pic = null,
+      picIndex = -1;
+
+  final Pic? pic;
+  final int picIndex;
+  final VideoInfo? video;
+  final int videoIndex;
+
+  bool get isVideo => video != null;
+}
+
+/// 焦点主视频：16:9 横画幅 + 底部暗角渐变标题 + 右下 `▶ 时长` + 居中轻量播放钮。
+class _HeroVideoTile extends StatelessWidget {
+  const _HeroVideoTile({
     super.key,
     required this.video,
-    this.width,
+    required this.width,
     required this.position,
     required this.total,
+    required this.compact,
     required this.onTap,
   });
 
   final VideoInfo video;
-  final double? width;
+  final double width;
   final int position;
   final int total;
+  final bool compact;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final duration = video.durationLabel;
+    final caption = video.title.isNotEmpty
+        ? video.title
+        : (total > 1 ? '第 $position 段' : '');
     return Semantics(
       button: true,
       label: total > 1 ? '第 $position 个视频，共 $total 个' : '播放视频',
@@ -1084,7 +1690,9 @@ class _VideoTile extends StatelessWidget {
         child: PressScale(
           scale: hoboMediaPressScale,
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(context.corner(AppCorner.md)),
+            borderRadius: const BorderRadius.vertical(
+              bottom: Radius.circular(5),
+            ),
             child: AspectRatio(
               aspectRatio: 16 / 9,
               child: Stack(
@@ -1096,18 +1704,47 @@ class _VideoTile extends StatelessWidget {
                     fit: BoxFit.cover,
                     placeholderColor: const Color(0xFF1A1A1A),
                   ),
-                  const Center(child: _PlayBadge(size: 34)),
-                  if (total > 1)
+                  if (caption.isNotEmpty || duration.isNotEmpty)
+                    const Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      height: 76,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              Color(0x00000000),
+                              Color(0xBA000000),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  Center(child: _PlayBadge(size: compact ? 36 : 42)),
+                  if (caption.isNotEmpty)
                     Positioned(
-                      left: 6,
-                      top: 6,
-                      child: _MediaCounter(label: '$position/$total'),
+                      left: 10,
+                      right: duration.isNotEmpty ? 72 : 10,
+                      bottom: 9,
+                      child: Text(
+                        caption,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyle.caption1.of(context).copyWith(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: const Color(0xFFFFFFFF),
+                        ),
+                      ),
                     ),
                   if (duration.isNotEmpty)
                     Positioned(
-                      right: 6,
-                      bottom: 6,
-                      child: _MediaCounter(label: duration),
+                      right: 8,
+                      bottom: 7,
+                      child: _PlayDurationPill(label: duration),
                     ),
                 ],
               ),
@@ -1119,25 +1756,216 @@ class _VideoTile extends StatelessWidget {
   }
 }
 
-/// 视频封面上的小角标（序号 / 时长）：黑底白字，压在封面四个角上。
-class _MediaCounter extends StatelessWidget {
-  const _MediaCounter({required this.label});
+/// 统一栅格里的视频格：中央画面保持干净通透，右上小播放微标 + 左下 `▶ 时长` + 可选左上极简序号。
+class _UnifiedVideoTile extends StatelessWidget {
+  const _UnifiedVideoTile({
+    super.key,
+    required this.video,
+    required this.width,
+    required this.position,
+    required this.total,
+    required this.showOrder,
+    required this.showDecorations,
+    required this.small,
+    this.overflowLabel,
+    required this.onTap,
+  });
+
+  final VideoInfo video;
+  final double width;
+  final int position;
+  final int total;
+  final bool showOrder;
+  final bool showDecorations;
+  final bool small;
+  final String? overflowLabel;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final duration = video.durationLabel;
+    final hasOverflow = overflowLabel != null;
+    return Semantics(
+      button: true,
+      label: hasOverflow
+          ? '展开全部媒体'
+          : (total > 1 ? '第 $position 个视频，共 $total 个' : '播放视频'),
+      child: GestureDetector(
+        onTap: onTap,
+        child: PressScale(
+          scale: hoboMediaPressScale,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              RemoteImage(
+                url: video.cover,
+                width: width,
+                fit: BoxFit.cover,
+                placeholderColor: const Color(0xFF1A1A1A),
+              ),
+              if (showDecorations) ...[
+                if (showOrder)
+                  Positioned(
+                    left: small ? 4 : 6,
+                    top: small ? 4 : 6,
+                    child: _IndexPill(index: position, small: small),
+                  ),
+                Positioned(
+                  right: small ? 4 : 6,
+                  top: small ? 4 : 6,
+                  child: _CornerPlayBadge(size: small ? 19 : 22),
+                ),
+                if (duration.isNotEmpty)
+                  Positioned(
+                    left: small ? 4 : 6,
+                    bottom: small ? 4 : 6,
+                    child: _PlayDurationPill(label: duration, small: small),
+                  ),
+              ],
+              if (hasOverflow) _OverflowOverlay(label: overflowLabel!),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 统一栅格里的图片格：保留 Hero 飞行动画与 LIVE 徽标，支持末格 `+N` 遮罩。
+class _UnifiedPicTile extends StatelessWidget {
+  const _UnifiedPicTile({
+    required this.pic,
+    required this.width,
+    required this.hero,
+    required this.showBadge,
+    this.overflowLabel,
+    this.onTap,
+    this.onLongPress,
+  });
+
+  final Pic pic;
+  final double width;
+  final bool hero;
+  final bool showBadge;
+  final String? overflowLabel;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final url = pic.thumb.isNotEmpty ? pic.thumb : pic.large;
+    final isTallLong = pic.width > 0 && pic.height > pic.width * 3;
+    Widget image = RemoteImage(
+      url: url,
+      width: width,
+      height: null,
+      maxCacheWidth: isTallLong ? 360 : 720,
+      fit: BoxFit.cover,
+      placeholderColor: context.colorScheme.surfaceContainerHighest,
+    );
+    if (hero) {
+      image = Hero(
+        tag: picHeroTag(pic),
+        createRectTween: _linearPicRectTween,
+        flightShuttleBuilder: _picFlightShuttle,
+        child: image,
+      );
+    }
+    return GestureDetector(
+      onTap: onTap,
+      onLongPress: onLongPress,
+      child: PressScale(
+        scale: hoboMediaPressScale,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            image,
+            if (showBadge && pic.isLive)
+              const Positioned(
+                right: 5,
+                top: 5,
+                child: _LiveBadge(),
+              ),
+            if (overflowLabel != null) _OverflowOverlay(label: overflowLabel!),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _OverflowOverlay extends StatelessWidget {
+  const _OverflowOverlay({required this.label});
 
   final String label;
 
   @override
   Widget build(BuildContext context) {
+    return ColoredBox(
+      color: const Color(0x85000000),
+      child: Center(
+        child: Text(
+          label,
+          style: AppTextStyle.title3.of(context).copyWith(
+            fontSize: 18,
+            fontWeight: FontWeight.w700,
+            color: const Color(0xFFFFFFFF),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _IndexPill extends StatelessWidget {
+  const _IndexPill({required this.index, this.small = false});
+
+  final int index;
+  final bool small;
+
+  @override
+  Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+      constraints: BoxConstraints(minWidth: small ? 16 : 18),
+      height: small ? 16 : 18,
+      padding: EdgeInsets.symmetric(horizontal: small ? 4 : 5),
+      alignment: Alignment.center,
       decoration: const ShapeDecoration(
-        color: Color(0x99000000),
+        color: Color(0x7A000000),
         shape: AppShape.full,
       ),
       child: Text(
-        label,
+        '$index',
         style: AppTextStyle.caption2.of(context).copyWith(
-          fontSize: 9.5,
+          fontSize: small ? 9.5 : 10,
           fontWeight: FontWeight.w600,
+          color: const Color(0xF0FFFFFF),
+        ),
+      ),
+    );
+  }
+}
+
+class _CornerPlayBadge extends StatelessWidget {
+  const _CornerPlayBadge({this.size = 22});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: const ShapeDecoration(
+        color: Color(0x8F000000),
+        shape: AppShape.full,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.only(left: 1.5),
+        child: GlyphIcon(
+          HoboGlyphs.play,
+          size: size * 0.5,
           color: const Color(0xFFFFFFFF),
         ),
       ),
@@ -1145,62 +1973,128 @@ class _MediaCounter extends StatelessWidget {
   }
 }
 
+/// 一体化「▶ 时长」小胶囊：黑底白字，避免把播放图标与时长拆成两个互相遮挡的角标。
+class _PlayDurationPill extends StatelessWidget {
+  const _PlayDurationPill({required this.label, this.small = false});
+
+  final String label;
+  final bool small;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: small ? 4.5 : 6,
+        vertical: small ? 1.5 : 2,
+      ),
+      decoration: const ShapeDecoration(
+        color: Color(0x9E000000),
+        shape: AppShape.full,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GlyphIcon(
+            HoboGlyphs.play,
+            size: small ? 8 : 9,
+            color: const Color(0xFFFFFFFF),
+          ),
+          const SizedBox(width: 2.5),
+          Text(
+            label,
+            style: AppTextStyle.caption2.of(context).copyWith(
+              fontSize: small ? 9 : 10,
+              fontWeight: FontWeight.w600,
+              color: const Color(0xFFFFFFFF),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _VideoBlock extends StatelessWidget {
-  const _VideoBlock({required this.video, required this.onTap});
+  const _VideoBlock({
+    super.key,
+    required this.video,
+    this.aspectRatio = 16 / 9,
+    required this.width,
+    required this.onTap,
+  });
 
   final VideoInfo video;
+  final double aspectRatio;
+  final double width;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth.isFinite
-            ? constraints.maxWidth
-            : MediaQuery.sizeOf(context).width - 64;
-        return GestureDetector(
-          onTap: onTap,
-          child: PressScale(
-            scale: hoboMediaPressScale,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(context.corner(AppCorner.md)),
-              child: AspectRatio(
-                aspectRatio: 16 / 9,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    RemoteImage(
-                      url: video.cover,
-                      width: width,
-                      fit: BoxFit.cover,
-                      placeholderColor: const Color(0xFF1A1A1A),
-                    ),
-                    const Center(child: _PlayBadge()),
-                    if (video.title.isNotEmpty)
-                      Positioned(
-                        left: 10,
-                        right: 10,
-                        bottom: 8,
-                        child: Text(
-                          video.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTextStyle.caption1.of(context).copyWith(
-                            fontSize: 12,
-                            color: const Color(0xFFFFFFFF),
-                            shadows: const [
-                              Shadow(color: Color(0x99000000), blurRadius: 4),
-                            ],
-                          ),
+    final duration = video.durationLabel;
+    return GestureDetector(
+      onTap: onTap,
+      child: PressScale(
+        scale: hoboMediaPressScale,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(context.corner(AppCorner.md)),
+          child: AspectRatio(
+            aspectRatio: aspectRatio,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                RemoteImage(
+                  url: video.cover,
+                  width: width,
+                  fit: BoxFit.cover,
+                  placeholderColor: const Color(0xFF1A1A1A),
+                ),
+                if (video.title.isNotEmpty || duration.isNotEmpty)
+                  const Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: 76,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Color(0x00000000),
+                            Color(0xBA000000),
+                          ],
                         ),
                       ),
-                  ],
-                ),
-              ),
+                    ),
+                  ),
+                const Center(child: _PlayBadge()),
+                if (video.title.isNotEmpty)
+                  Positioned(
+                    left: 10,
+                    right: duration.isNotEmpty ? 72 : 10,
+                    bottom: 9,
+                    child: Text(
+                      video.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTextStyle.caption1.of(context).copyWith(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: const Color(0xFFFFFFFF),
+                      ),
+                    ),
+                  ),
+                if (duration.isNotEmpty)
+                  Positioned(
+                    right: 8,
+                    bottom: 7,
+                    child: _PlayDurationPill(label: duration),
+                  ),
+              ],
             ),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }
@@ -1523,22 +2417,29 @@ class _VoteTag extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        GlyphIcon(
-          HoboGlyphs.vote,
-          size: 16,
-          color: context.colorScheme.primary,
-        ),
-        const SizedBox(width: 6),
-        Text(
-          '投票',
-          style: AppTextStyle.caption1.of(context).copyWith(
-            fontSize: 12,
-            color: context.colorScheme.primary,
+    final scheme = context.colorScheme;
+    final dark = scheme.brightness == Brightness.dark;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: ShapeDecoration(
+        color: scheme.primary.withValues(alpha: dark ? 0.16 : 0.10),
+        shape: AppShape.full,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GlyphIcon(HoboGlyphs.vote, size: 12, color: scheme.primary),
+          const SizedBox(width: 3),
+          Text(
+            '投票',
+            style: AppTextStyle.caption2.of(context).copyWith(
+              fontSize: 11,
+              fontWeight: FontWeight.w500,
+              color: scheme.primary,
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -1556,6 +2457,7 @@ class RetweetBlock extends StatelessWidget {
     this.onLink,
     this.onEditHistory,
     this.collapsible = true,
+    this.hiddenSuperTopicId,
   });
 
   final Status status;
@@ -1570,10 +2472,17 @@ class RetweetBlock extends StatelessWidget {
   final ValueChanged<String>? onLink;
   final VoidCallback? onEditHistory;
   final bool collapsible;
+  final String? hiddenSuperTopicId;
 
   @override
   Widget build(BuildContext context) {
     final isM3 = context.isM3;
+    final edge = splitEdgeSuperTopics(status.textHtml);
+    final superTopics = _resolveSuperTopics(
+      status,
+      edge.superTopics,
+      hiddenSuperTopicId,
+    );
     return GestureDetector(
       onTap: onOpen,
       behavior: HitTestBehavior.opaque,
@@ -1590,62 +2499,102 @@ class RetweetBlock extends StatelessWidget {
           children: [
             Row(
               children: [
-                Flexible(
-                  child: GestureDetector(
-                    onTap: status.user == null
-                        ? null
-                        : () => onUser?.call(status.user!),
-                    child: Text(
-                      '@${remarkNameOf(context, status.user?.id ?? '', status.user?.name ?? '')}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.tuneText(
-                        AppTextStyle.caption1,
-                        FontCategory.author,
-                        fontSize: 12,
-                        color: context.colorScheme.primary,
+                Expanded(
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: GestureDetector(
+                          onTap: status.user == null
+                              ? null
+                              : () => onUser?.call(status.user!),
+                          child: Text(
+                            '@${remarkNameOf(context, status.user?.id ?? '', status.user?.name ?? '')}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.tuneText(
+                              AppTextStyle.caption1,
+                              FontCategory.author,
+                              fontSize: 12,
+                              color: context.colorScheme.primary,
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
+                      if (status.isEdited) ...[
+                        const SizedBox(width: 6),
+                        _EditedTag(onTap: onEditHistory, compact: true),
+                      ],
+                    ],
                   ),
                 ),
-                if (status.isEdited) ...[
-                  const SizedBox(width: 6),
-                  _EditedTag(onTap: onEditHistory, compact: true),
+                if (superTopics.length == 1) ...[
+                  const SizedBox(width: 8),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 168),
+                    child: _SuperTopicChip(
+                      topic: superTopics.single,
+                      compact: true,
+                      onTap: onLink == null
+                          ? null
+                          : () => onLink!(superTopics.single.resolvedUrl),
+                    ),
+                  ),
                 ],
               ],
             ),
-            const SizedBox(height: 4),
-            _CollapsibleWeiboText(
-              html: status.textHtml,
-              plainText: status.plainText,
-              style: context.tuneText(
-                AppTextStyle.body,
-                FontCategory.retweet,
-                fontSize: 14,
-                height: 1.4,
-                color: context.colorScheme.onSurfaceVariant,
+            if (superTopics.length > 1) ...[
+              const SizedBox(height: 5),
+              Wrap(
+                spacing: 5,
+                runSpacing: 4,
+                children: [
+                  for (final topic in superTopics)
+                    _SuperTopicChip(
+                      topic: topic,
+                      compact: true,
+                      onTap: onLink == null
+                          ? null
+                          : () => onLink!(topic.resolvedUrl),
+                    ),
+                ],
               ),
-              collapsedMaxLines: collapsible ? 6 : 400,
-              collapsible: collapsible,
-              onLink: onLink,
-              onLinkSegment: onLink == null
-                  ? null
-                  : (url, text) {
-                      if (_isViewImageLink(text)) {
-                        final pics = _viewImageTargets(status, url);
-                        if (pics.isNotEmpty) {
-                          onImage?.call(pics, 0);
-                          return;
+            ],
+            if (edge.segments.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              _CollapsibleWeiboText(
+                html: status.textHtml,
+                segments: edge.segments,
+                plainText: status.plainText,
+                style: context.tuneText(
+                  AppTextStyle.body,
+                  FontCategory.retweet,
+                  fontSize: 14,
+                  height: 1.4,
+                  color: context.colorScheme.onSurfaceVariant,
+                ),
+                collapsedMaxLines: collapsible ? 6 : 400,
+                collapsible: collapsible,
+                onLink: onLink,
+                onLinkSegment: onLink == null
+                    ? null
+                    : (url, text) {
+                        if (_isViewImageLink(text)) {
+                          final pics = _viewImageTargets(status, url);
+                          if (pics.isNotEmpty) {
+                            onImage?.call(pics, 0);
+                            return;
+                          }
                         }
-                      }
-                      onLink?.call(url);
-                    },
-            ),
+                        onLink?.call(url);
+                      },
+              ),
+            ],
             if (status.media.isNotEmpty) ...[
               const SizedBox(height: 6),
               StatusMediaView(
                 media: status.media,
                 heroScope: heroScope ?? (status.id.isNotEmpty ? 'rt:${status.id}' : null),
+                compact: true,
                 onImage: onImage,
                 onLongPressImage: onLongPressImage,
                 onVideo: onVideo,

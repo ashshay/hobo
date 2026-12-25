@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/physics.dart';
-import 'package:flutter/services.dart' show PredictiveBackEvent, SwipeEdge;
+import 'package:flutter/services.dart'
+    show HapticFeedback, PredictiveBackEvent, SwipeEdge;
 import 'package:flutter/widgets.dart';
 
 /// A sample of one predictive back gesture, in this package's own units.
@@ -88,6 +89,10 @@ class PredictiveBackProbe {
 abstract final class PredictiveBack {
   /// Off means no surface previews a back gesture; a back still just returns.
   static bool enabled = true;
+
+  /// Whether to emit a subtle selection tick when crossing the back commit
+  /// threshold (or committing via a quick flick).
+  static bool hapticEnabled = true;
 
   /// Called the first time a system gesture carries real progress, so a host
   /// can stop excusing the edge from the system.
@@ -338,12 +343,33 @@ class _PredictiveSession {
   int updates = 0;
   double maxProgress = 0;
   double velocity = 0;
+  static const double _commitHapticThreshold = 0.5;
+  static const double _commitHapticReset = 0.42;
+
   double progress = 0;
   Offset? touchOffset;
   SwipeEdge edge = SwipeEdge.left;
   bool _hasTimedSample = false;
+  bool _hapticFired = false;
+  bool _hapticArmed = true;
   double _lastProgress = 0;
   double _lastAt = 0;
+
+  /// Whether this session already emitted its subtle threshold tick.
+  bool get thresholdHapticFired => _hapticFired;
+
+  /// Emits a single subtle selection tick when crossing the commit threshold
+  /// (with hysteresis so lingering around 50% never buzzes repeatedly).
+  void _maybeTickThreshold(double nextProgress) {
+    if (!PredictiveBack.hapticEnabled) return;
+    if (nextProgress >= _commitHapticThreshold && _hapticArmed) {
+      _hapticArmed = false;
+      _hapticFired = true;
+      unawaited(HapticFeedback.selectionClick());
+    } else if (nextProgress <= _commitHapticReset) {
+      _hapticArmed = true;
+    }
+  }
 
   void sample(PredictiveBackEvent event) {
     final nextProgress = event.progress.clamp(0.0, 1.0);
@@ -365,6 +391,7 @@ class _PredictiveSession {
     }
     // The system's own reading: 0 at the edge, 1 when the gesture is complete.
     progress = nextProgress;
+    _maybeTickThreshold(nextProgress);
     touchOffset = event.touchOffset;
     edge = event.swipeEdge;
     if (event.progress > maxProgress) {
@@ -396,6 +423,26 @@ class PredictiveBackCoordinator with WidgetsBindingObserver {
       _candidates.add(route);
     }
   }
+
+  int _rightEdgeClaims = 0;
+
+  /// Claims the trailing (right) edge for in-page horizontal gestures such as
+  /// "swipe left for next answer" so the fallback edge detector does not
+  /// hijack those swipes as a predictive back gesture.
+  void claimRightEdge() {
+    _rightEdgeClaims++;
+  }
+
+  /// Releases a claim made with [claimRightEdge].
+  void releaseRightEdge() {
+    if (_rightEdgeClaims > 0) {
+      _rightEdgeClaims--;
+    }
+  }
+
+  /// Whether an active surface currently owns the right edge for its own
+  /// horizontal swipe gesture.
+  bool get rightEdgeClaimed => _rightEdgeClaims > 0;
 
   void _unregister(PredictiveBackMotion<dynamic> route) {
     _candidates.remove(route);
@@ -527,6 +574,9 @@ class PredictiveBackCoordinator with WidgetsBindingObserver {
     if (session == null) {
       unawaited(_popRoot());
       return;
+    }
+    if (PredictiveBack.hapticEnabled && !session.thresholdHapticFired) {
+      unawaited(HapticFeedback.selectionClick());
     }
     session.target.predictiveCommit(_sampleOf(session));
     _report(_probeOf(session, committed: true));
@@ -686,6 +736,9 @@ class PredictiveBackCoordinator with WidgetsBindingObserver {
     _session = null;
     _fallback = false;
     if (committed) {
+      if (PredictiveBack.hapticEnabled && !session.thresholdHapticFired) {
+        unawaited(HapticFeedback.selectionClick());
+      }
       session.target.predictiveCommit(_sampleOf(session));
     } else {
       session.target.predictiveCancel(_sampleOf(session));

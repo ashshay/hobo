@@ -107,6 +107,10 @@ class _PredictiveBackEdgeDetectorState
     _edge = direction == TextDirection.rtl
         ? (fromRight ? SwipeEdge.left : SwipeEdge.right)
         : (fromLeft ? SwipeEdge.left : SwipeEdge.right);
+    if (_edge == SwipeEdge.right &&
+        PredictiveBack.coordinator.rightEdgeClaimed) {
+      return false;
+    }
     return true;
   }
 

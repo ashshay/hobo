@@ -63,6 +63,11 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
   HotBoard _hotBoard = HotBoard.realtime;
   bool _loadingHot = true;
   String? _hotError;
+  bool _historyExpanded = false;
+
+  /// 折叠时最多展示几条搜索历史。历史本身最多 10 条，先只露这几条，
+  /// 其余收在「展开」后面，避免每次搜索都把发现页越撑越高。
+  static const _historyPreviewCount = 5;
 
   FeedController? _feed;
   UserListController? _users;
@@ -566,6 +571,10 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
   Widget _buildDiscover() {
     final settings = context.watch<Settings>();
     final history = settings.searchHistory;
+    final hasMoreHistory = history.length > _historyPreviewCount;
+    final shownHistory = _historyExpanded
+        ? history
+        : history.take(_historyPreviewCount).toList();
     final children = <Widget>[];
     if (history.isNotEmpty) {
       children.add(
@@ -579,9 +588,18 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
               ),
             ),
             const Spacer(),
+            if (hasMoreHistory)
+              HoboBarAction(
+                label: _historyExpanded ? '收起' : '展开',
+                onPressed: () =>
+                    setState(() => _historyExpanded = !_historyExpanded),
+              ),
             HoboBarAction(
               label: '清空',
-              onPressed: () => settings.clearSearchHistory(),
+              onPressed: () {
+                setState(() => _historyExpanded = false);
+                settings.clearSearchHistory();
+              },
             ),
           ],
         ),
@@ -592,7 +610,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
           spacing: 8,
           runSpacing: 8,
           children: [
-            for (final item in history)
+            for (final item in shownHistory)
               HoboRemovableChip(
                 label: item,
                 onPressed: () => _submit(item),

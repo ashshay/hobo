@@ -1,9 +1,11 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
+import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
 import '../../data/html_text.dart';
 import '../../data/image_disk_cache.dart';
+import 'glyphs.dart';
 
 /// 微博正文的富文本：链接可点，`<img>` 表情按行高内联成图片。
 ///
@@ -12,6 +14,7 @@ class WeiboText extends StatefulWidget {
   const WeiboText({
     super.key,
     required this.html,
+    this.segments,
     this.style,
     this.maxLines = 200,
     this.onLink,
@@ -21,6 +24,9 @@ class WeiboText extends StatefulWidget {
   });
 
   final String html;
+
+  /// 可选的预处理片段（如剥离首尾超话后的正文）；为空时按 [html] 解析。
+  final List<WeiboSegment>? segments;
   final TextStyle? style;
   final int maxLines;
   final ValueChanged<String>? onLink;
@@ -37,6 +43,7 @@ class WeiboText extends StatefulWidget {
 class _WeiboTextState extends State<WeiboText> {
   final List<TapGestureRecognizer> _recognizers = [];
   String? _builtHtml;
+  List<WeiboSegment>? _builtSegments;
   TextStyle? _builtStyle;
   int? _builtMaxLines;
   Color? _builtLinkColor;
@@ -73,15 +80,38 @@ class _WeiboTextState extends State<WeiboText> {
     final emojiSize = base.scale(fontSize) * 1.02;
     final emojiCacheWidth = (emojiSize * dpr).round().clamp(32, 128);
     final spans = <InlineSpan>[];
-    final segments = parseWeiboHtml(widget.html);
+    final segments = widget.segments ?? parseWeiboHtml(widget.html);
     if (segments.isEmpty) return TextSpan(text: '', style: style);
     for (final segment in segments) {
       switch (segment) {
         case WeiboTextSegment(:final text):
           spans.add(TextSpan(text: text));
-        case WeiboLinkSegment(:final text, :final url):
+        case WeiboLinkSegment(:final text, :final url, :final isSuperTopic):
           final tappable =
               widget.onLink != null || widget.onLinkSegment != null;
+          if (isSuperTopic) {
+            final iconSize = fontSize * 0.9;
+            final icon = GlyphIcon(
+              HoboGlyphs.superTopic,
+              size: iconSize,
+              color: linkColor,
+            );
+            spans.add(
+              WidgetSpan(
+                alignment: PlaceholderAlignment.middle,
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 2),
+                  child: tappable
+                      ? GestureDetector(
+                          onTap: () => _handleLinkTap(url, text),
+                          behavior: HitTestBehavior.opaque,
+                          child: icon,
+                        )
+                      : icon,
+                ),
+              ),
+            );
+          }
           TapGestureRecognizer? recognizer;
           if (tappable) {
             recognizer = TapGestureRecognizer()
@@ -136,6 +166,7 @@ class _WeiboTextState extends State<WeiboText> {
     final tappable = widget.onLink != null || widget.onLinkSegment != null;
     if (_span == null ||
         _builtHtml != widget.html ||
+        _builtSegments != widget.segments ||
         _builtStyle != baseStyle ||
         _builtMaxLines != widget.maxLines ||
         _builtLinkColor != linkColor ||
@@ -143,6 +174,7 @@ class _WeiboTextState extends State<WeiboText> {
       _disposeRecognizers();
       _span = _buildSpan(baseStyle, linkColor);
       _builtHtml = widget.html;
+      _builtSegments = widget.segments;
       _builtStyle = baseStyle;
       _builtMaxLines = widget.maxLines;
       _builtLinkColor = linkColor;

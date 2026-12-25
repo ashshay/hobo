@@ -303,6 +303,7 @@ class StatusList extends StatefulWidget {
     this.refreshInset,
     this.lastReadBeforeId,
     this.applyBlockFilter = true,
+    this.hiddenSuperTopicId,
   });
 
   final FeedController controller;
@@ -348,6 +349,9 @@ class StatusList extends StatefulWidget {
 
   /// 是否应用屏蔽与白名单过滤（自己的主页等场景可关闭）。
   final bool applyBlockFilter;
+
+  /// 当前正在浏览的超话容器 ID（透传给卡片避免重复显示同名超话眉标）。
+  final String? hiddenSuperTopicId;
 
   @override
   State<StatusList> createState() => _StatusListState();
@@ -593,6 +597,7 @@ class _StatusListState extends State<StatusList> {
             status: status,
             selected: selection != null && selection == status.id,
             quotedBlocked: quotedBlocked,
+            hiddenSuperTopicId: widget.hiddenSuperTopicId,
             onOpen: () => widget.onOpenStatus?.call(status),
             onOpenQuoted: quotedBlocked ? null : widget.onOpenStatus,
             onOpenArticle: widget.onOpenArticle ??

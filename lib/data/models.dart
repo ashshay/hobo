@@ -490,12 +490,15 @@ String livePlayUrl(String raw) {
 List<Pic> picsOf(Map<String, dynamic> o) {
   final out = <Pic>[];
   final seen = <String>{};
+  final seenIds = <String>{};
 
   void add(Pic? pic) {
     if (pic == null) return;
     final key = _picKey(pic.large.isNotEmpty ? pic.large : pic.thumb);
     if (key.isEmpty || !seen.add(key)) return;
     out.add(pic);
+    final dot = key.lastIndexOf('.');
+    seenIds.add(dot > 0 ? key.substring(0, dot) : key);
   }
 
   final arr = o.arr('pics');
@@ -519,6 +522,10 @@ List<Pic> picsOf(Map<String, dynamic> o) {
       if (parsed != null) {
         add(parsed);
       } else {
+        // m.weibo.cn 的动图详情只有 pics[]（type=gifvideos，.gif）+ pic_ids，
+        // 没有 pic_infos。这里若照旧拼一个 .jpg 占位，文件名和真图不同、
+        // _picKey 去重拦不住，详情页就会把同一张动图显示成两张。
+        if (seenIds.contains(id)) continue;
         add(
           Pic(
             thumb: 'https://wx1.sinaimg.cn/orj360/$id.jpg',
@@ -1139,6 +1146,47 @@ StatusVisibility? parseStatusVisibility(Map<String, dynamic> o) {
   );
 }
 
+class SuperTopicBadge {
+  const SuperTopicBadge({
+    required this.containerId,
+    required this.title,
+    this.url = '',
+  });
+
+  final String containerId;
+  final String title;
+  final String url;
+
+  String get resolvedUrl => url.isNotEmpty
+      ? url
+      : 'https://m.weibo.cn/p/index?containerid=$containerId';
+
+  Map<String, dynamic> toJson() => {
+    'container_id': containerId,
+    'title': title,
+    if (url.isNotEmpty) 'url': url,
+  };
+
+  static SuperTopicBadge? fromJson(Map<String, dynamic>? o) {
+    if (o == null) return null;
+    final cid = normalizedSuperTopicId(o.str('container_id'));
+    final title = o.str('title').trim();
+    if (cid == null || title.isEmpty) return null;
+    return SuperTopicBadge(
+      containerId: cid,
+      title: title,
+      url: o.str('url').trim(),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is SuperTopicBadge && other.containerId == containerId;
+
+  @override
+  int get hashCode => containerId.hashCode;
+}
+
 class Status {
   const Status({
     required this.id,
@@ -1165,6 +1213,7 @@ class Status {
     this.webCard,
     this.poiName = '',
     this.poiUrl = '',
+    this.superTopics = const [],
     this.isTop = false,
   });
 
@@ -1194,6 +1243,7 @@ class Status {
   final WebCardInfo? webCard;
   final String poiName;
   final String poiUrl;
+  final List<SuperTopicBadge> superTopics;
   final bool isTop;
 
   /// 本条微博的全部配图（不含视频封面），顺序与接口一致。
@@ -1261,6 +1311,7 @@ class Status {
       webCard: webCard,
       poiName: poiName,
       poiUrl: poiUrl,
+      superTopics: superTopics,
       isTop: isTop,
     );
   }
@@ -1312,6 +1363,8 @@ class Status {
       if (webCard != null) 'hobo_web_card': webCard!.toJson(),
       if (poiName.isNotEmpty) 'hobo_poi_name': poiName,
       if (poiUrl.isNotEmpty) 'hobo_poi_url': poiUrl,
+      if (superTopics.isNotEmpty)
+        'hobo_super_topics': [for (final t in superTopics) t.toJson()],
       if (isTop) 'isTop': 1,
     };
   }
@@ -1379,12 +1432,19 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
   final article =
       ArticleCardInfo.fromJson(o.obj('hobo_article')) ??
       _parseArticleCard(page);
-  final webCard =
+  final webCardRaw =
       WebCardInfo.fromJson(o.obj('hobo_web_card')) ??
       (article == null && bigPic == null && !isVote && pageVideo == null
           ? _parseWebCard(page)
           : null);
+  final promotedSuperTopic = _superTopicFromWebCard(webCardRaw, page);
+  final webCard = promotedSuperTopic != null ? null : webCardRaw;
   final poi = _parsePoi(o, page);
+  final superTopics = _parseSuperTopics(
+    o,
+    o.str('text'),
+    extra: promotedSuperTopic,
+  );
   final titleText = (o.obj('title')?.str('text') ?? '').trim();
   final isTop =
       o.intOf('mblogtype') == 1 ||
@@ -1426,6 +1486,7 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
     webCard: webCard,
     poiName: poi.name,
     poiUrl: poi.url,
+    superTopics: superTopics,
     isTop: isTop,
   );
 }
@@ -3676,6 +3737,99 @@ WebCardInfo? _parseWebCard(Map<String, dynamic>? page) {
     url: resolved,
     site: firstNonEmpty([page.str('site'), host]),
   );
+}
+
+SuperTopicBadge? _superTopicFromWebCard(
+  WebCardInfo? card,
+  Map<String, dynamic>? page,
+) {
+  if (card == null) return null;
+  String? cidFrom(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final unwrapped = unwrapSinaUrl(trimmed) ?? trimmed;
+    final resolved = resolveWeiboLink(unwrapped) ?? unwrapped;
+    final direct = superTopicId(resolved);
+    if (direct != null) return direct;
+    final uri = Uri.tryParse(resolved);
+    if (uri != null &&
+        uri.host.toLowerCase() == 'm.weibo.cn' &&
+        uri.path.startsWith('/p/')) {
+      final seg = uri.path.substring('/p/'.length).split('/').first;
+      final id = normalizedSuperTopicId(seg);
+      if (id != null) return id;
+    }
+    return null;
+  }
+
+  final cid =
+      cidFrom(card.url) ??
+      cidFrom(page?.str('object_id') ?? '') ??
+      cidFrom(page?.str('page_url') ?? '') ??
+      cidFrom(page?.obj('page_pic')?.str('scheme') ?? '');
+  if (cid == null) return null;
+  final title = card.title
+      .replaceFirst(RegExp(r'^(?:【超话】|\[超话\])\s*'), '')
+      .replaceAll(RegExp(r'^#+|#+$'), '')
+      .replaceAll('\u00a0', ' ')
+      .trim();
+  if (title.isEmpty) return null;
+  return SuperTopicBadge(containerId: cid, title: title, url: card.url);
+}
+
+List<SuperTopicBadge> _parseSuperTopics(
+  Map<String, dynamic> o,
+  String textHtml, {
+  SuperTopicBadge? extra,
+}) {
+  final out = <SuperTopicBadge>[];
+  final seen = <String>{};
+  void add(String? rawCid, String rawTitle, String rawUrl) {
+    final cid = rawCid == null ? null : normalizedSuperTopicId(rawCid);
+    final title = rawTitle
+        .replaceFirst(RegExp(r'^(?:【超话】|\[超话\])\s*'), '')
+        .replaceAll(RegExp(r'^#+|#+$'), '')
+        .replaceAll('\u00a0', ' ')
+        .trim();
+    if (cid == null || title.isEmpty || !seen.add(cid)) return;
+    out.add(SuperTopicBadge(containerId: cid, title: title, url: rawUrl.trim()));
+  }
+
+  final cached = o.arr('hobo_super_topics');
+  if (cached != null) {
+    for (final raw in cached) {
+      final badge = SuperTopicBadge.fromJson(jObj(raw));
+      if (badge != null) add(badge.containerId, badge.title, badge.url);
+    }
+    if (extra != null) add(extra.containerId, extra.title, extra.url);
+    if (out.isNotEmpty) return out;
+  }
+
+  final tags = o.arr('tag_struct');
+  if (tags != null) {
+    for (final raw in tags) {
+      final tag = jObj(raw);
+      if (tag == null) continue;
+      final scheme = firstNonEmpty([tag.str('tag_scheme'), tag.str('scheme')]);
+      final cid =
+          superTopicId(tag.str('oid')) ??
+          superTopicId(scheme) ??
+          superTopicId(tag.str('containerid'));
+      if (cid == null) continue;
+      final title = firstNonEmpty([tag.str('tag_name'), tag.str('name')]);
+      add(cid, title, scheme);
+    }
+  }
+
+  if (textHtml.isNotEmpty) {
+    for (final edge in splitEdgeSuperTopics(textHtml).superTopics) {
+      add(edge.containerId, edge.title, edge.url);
+    }
+  }
+
+  if (extra != null) add(extra.containerId, extra.title, extra.url);
+
+  return out;
 }
 
 ({String name, String url}) _parsePoi(

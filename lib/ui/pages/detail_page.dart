@@ -542,7 +542,6 @@ class _DetailPageState extends State<DetailPage> {
   @override
   Widget build(BuildContext context) {
     final status = _status;
-    final isM3 = context.isM3;
     return HoboPage(
       title: '微博',
       leading: const HoboBackButton(),
@@ -560,7 +559,9 @@ class _DetailPageState extends State<DetailPage> {
           ),
         ],
       ],
-      floatingActionButton: isM3 && status != null
+      // Prism 与 MD Glass 都要有评论入口：之前只在 MD 下挂 FAB，
+      // Prism 详情页右下角没有任何地方能开始评论。
+      floatingActionButton: status != null
           ? ValueListenableBuilder<bool>(
               valueListenable: _fabExtended,
               builder: (_, extended, _) => FloatingActionButton.extended(

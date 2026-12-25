@@ -331,6 +331,7 @@ class _SuperTopicScreenState extends State<SuperTopicScreen>
         (info.checkedIn || repo.isSuperTopicCheckedInToday(info.containerId));
     return StatusList(
       controller: _feedFor(tab),
+      hiddenSuperTopicId: widget.containerId,
       padding: EdgeInsets.fromLTRB(16, 4, 16, pageBottomInset(context)),
       refreshInset: 4,
       leading: info == null

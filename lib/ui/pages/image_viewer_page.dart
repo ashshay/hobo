@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
+import 'package:flutter/gestures.dart' show VelocityTracker, kTouchSlop;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
@@ -24,6 +25,14 @@ import '../widgets/remote_image.dart';
 import '../widgets/status_card.dart' show picHeroTag;
 
 enum _LiveState { idle, loading, ready, failed }
+
+/// 看图页里由原始指针事件接管的单指手势。
+///
+/// 不能把它们交给 GestureDetector / PageView 的识别器：识别器在手指移动超过
+/// 阈值时就会赢下手势竞技场，第二根手指随后落下时 InteractiveViewer 的缩放
+/// 识别器已经出局，用户就会觉得「只能双击放大」。原始指针事件不进竞技场，
+/// 一旦检测到第二根手指就把单指手势让给缩放。
+enum _ViewerDragMode { none, dismiss, paging }
 
 /// 格式化看图原图下载进度（如 `68% · 2.1 / 3.1 MB` 或未知总长时的 `1.4 MB`）。
 String formatImageProgress(int loaded, int? total) {
@@ -290,6 +299,16 @@ class _ImageViewerPageState extends State<ImageViewerPage>
   bool _draggingDismiss = false;
   bool _dismissing = false;
   int _activePointers = 0;
+
+  // 看图页自己接管的单指手势：下拉关闭与横滑翻页都走原始指针事件，
+  // 双指缩放时才不会因为第一根手指先移动而被竞技场里的其它识别器抢走。
+  _ViewerDragMode _dragMode = _ViewerDragMode.none;
+  int? _dragPointer;
+  Offset _dragStart = Offset.zero;
+  VelocityTracker? _dragVelocity;
+  int _pageDragFromIndex = 0;
+  double _pageDragStartPixels = 0;
+  double _pageDragDx = 0;
 
   late int _index = widget.initialIndex;
   bool _chrome = true;
@@ -841,23 +860,142 @@ class _ImageViewerPageState extends State<ImageViewerPage>
     });
   }
 
-  void _onVerticalDragStart(DragStartDetails details) {
-    if (_currentZoomed || _activePointers > 1 || _dismissing) return;
+  // ---------------------------------------------------------------------------
+  // 看图页自己的单指手势（原始指针事件，不进手势竞技场）
+  // ---------------------------------------------------------------------------
+
+  void _onViewerPointerDown(PointerDownEvent event) {
+    _activePointers++;
+    if (_activePointers > 1) {
+      // 第二根手指落下：把已经开始的单指手势收回去，让 InteractiveViewer
+      // 的缩放识别器接管整个双指手势。
+      _cancelSinglePointerDrag();
+      return;
+    }
+    _dragPointer = event.pointer;
+    _dragStart = event.position;
+    _dragMode = _ViewerDragMode.none;
+    _dragVelocity = VelocityTracker.withKind(event.kind)
+      ..addPosition(event.timeStamp, event.position);
+  }
+
+  void _onViewerPointerMove(PointerMoveEvent event) {
+    if (event.pointer != _dragPointer) return;
+    _dragVelocity?.addPosition(event.timeStamp, event.position);
+    if (_dragMode == _ViewerDragMode.none) {
+      if (_dismissing) return;
+      final delta = event.position - _dragStart;
+      if (delta.distance < kTouchSlop) return;
+      if (delta.dx.abs() > delta.dy.abs()) {
+        _beginPageDrag();
+      } else {
+        _beginDismissDrag();
+      }
+      // 当前这张图不允许单指手势（放大后要平移、长图要自己滚）：
+      // 放弃本次追踪，后面的事件全部留给 InteractiveViewer / 长图平移。
+      if (_dragMode == _ViewerDragMode.none) _dragPointer = null;
+      return;
+    }
+    if (_dragMode == _ViewerDragMode.paging) {
+      if (_activePointers > 1 || !_pageController.hasClients) return;
+      _pageDragDx += event.delta.dx;
+      final position = _pageController.position;
+      final target = (_pageDragStartPixels - _pageDragDx)
+          .clamp(0.0, position.maxScrollExtent)
+          .toDouble();
+      position.jumpTo(target);
+    } else if (_dragMode == _ViewerDragMode.dismiss) {
+      if (!_draggingDismiss || _currentZoomed || _activePointers > 1) return;
+      setState(() {
+        _dragOffset += Offset(event.delta.dx * 0.55, event.delta.dy);
+      });
+    }
+  }
+
+  void _onViewerPointerUp(PointerUpEvent event) {
+    _activePointers = (_activePointers - 1).clamp(0, 10);
+    if (event.pointer != _dragPointer) return;
+    final mode = _dragMode;
+    final velocity = _dragVelocity?.getVelocity() ?? Velocity.zero;
+    _dragPointer = null;
+    _dragMode = _ViewerDragMode.none;
+    _dragVelocity = null;
+    if (mode == _ViewerDragMode.dismiss) {
+      _finishDismiss(velocity.pixelsPerSecond.dy);
+    } else if (mode == _ViewerDragMode.paging) {
+      _finishPageDrag(velocity.pixelsPerSecond.dx);
+    }
+  }
+
+  void _onViewerPointerCancel(PointerCancelEvent event) {
+    _activePointers = (_activePointers - 1).clamp(0, 10);
+    if (event.pointer != _dragPointer) return;
+    final mode = _dragMode;
+    _dragPointer = null;
+    _dragMode = _ViewerDragMode.none;
+    _dragVelocity = null;
+    if (mode == _ViewerDragMode.dismiss) {
+      _springDragBack();
+    } else if (mode == _ViewerDragMode.paging) {
+      _cancelPageDrag();
+    }
+  }
+
+  void _cancelSinglePointerDrag() {
+    final mode = _dragMode;
+    _dragPointer = null;
+    _dragMode = _ViewerDragMode.none;
+    _dragVelocity = null;
+    if (mode == _ViewerDragMode.dismiss) {
+      _springDragBack();
+    } else if (mode == _ViewerDragMode.paging) {
+      _cancelPageDrag();
+    }
+  }
+
+  void _beginPageDrag() {
+    if (_pageLocked || _dismissing || !_pageController.hasClients) {
+      return;
+    }
+    _dragMode = _ViewerDragMode.paging;
+    _pageDragFromIndex = _index;
+    _pageDragStartPixels = _pageController.position.pixels;
+    _pageDragDx = 0;
+  }
+
+  void _beginDismissDrag() {
+    if (_currentZoomed || _dismissing) return;
     if (_livePlaying) unawaited(_stopLivePlayback());
     _dragResetController.stop();
+    _dragMode = _ViewerDragMode.dismiss;
     setState(() => _draggingDismiss = true);
   }
 
-  void _onVerticalDragUpdate(DragUpdateDetails details) {
-    if (!_draggingDismiss || _currentZoomed || _activePointers > 1) return;
-    setState(() {
-      _dragOffset += Offset(details.delta.dx * 0.55, details.delta.dy);
-    });
+  /// 第二根手指落下时立即回到当前页，别让翻页动画和缩放打架。
+  void _cancelPageDrag() {
+    if (!_pageController.hasClients) return;
+    _pageController.jumpToPage(_index);
   }
 
-  void _onVerticalDragEnd(DragEndDetails details) {
+  void _finishPageDrag(double velocityX) {
+    if (!_pageController.hasClients) return;
+    var target = _pageDragFromIndex;
+    final threshold = _pageController.position.viewportDimension * 0.22;
+    if (_pageDragDx < -threshold || velocityX < -_dismissVelocity) {
+      target = _pageDragFromIndex + 1;
+    } else if (_pageDragDx > threshold || velocityX > _dismissVelocity) {
+      target = _pageDragFromIndex - 1;
+    }
+    target = target.clamp(0, widget.pics.length - 1);
+    _pageController.animateToPage(
+      target,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  void _finishDismiss(double velocityY) {
     if (!_draggingDismiss) return;
-    final velocityY = details.velocity.pixelsPerSecond.dy;
     final shouldDismiss =
         _dragOffset.dy.abs() >= _dismissDistance ||
         (velocityY.abs() >= _dismissVelocity &&
@@ -1147,196 +1285,179 @@ class _ImageViewerPageState extends State<ImageViewerPage>
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final showChrome = _chrome && !_draggingDismiss && !_dismissing;
 
-    return Listener(
-      onPointerDown: (_) {
-        _activePointers++;
-        if (_activePointers > 1 && _draggingDismiss) {
-          _springDragBack();
-        }
-      },
-      onPointerUp: (_) {
-        _activePointers = (_activePointers - 1).clamp(0, 10);
-      },
-      onPointerCancel: (_) {
-        _activePointers = (_activePointers - 1).clamp(0, 10);
-      },
-      child: AnimatedBuilder(
-        animation: routeAnim,
-        builder: (context, child) {
-          final rawT = disableAnimations ? 1.0 : routeAnim.value;
-          final predictivePreview =
-              modalRoute is PredictiveBackMotion<dynamic> &&
-              modalRoute.predictiveInProgress;
-          final scrimT = Curves.easeOutCubic.transform(rawT.clamp(0.0, 1.0));
-          final backdropAlpha = (scrimT * _dragBackdropFactor).clamp(0.0, 1.0);
-          final chromeRouteOpacity = disableAnimations
-              ? 1.0
-              : ((rawT - 0.35) / 0.65).clamp(0.0, 1.0);
-          return Stack(
-            children: [
-              Positioned.fill(
-                child: ColoredBox(
-                  color: Color.fromRGBO(0, 0, 0, backdropAlpha),
-                ),
-              ),
-              Positioned.fill(
-                child: _wrapNonHeroEntrance(
-                  rawT: rawT,
-                  disableAnimations: disableAnimations,
-                  predictivePreview: predictivePreview,
-                  child: child!,
-                ),
-              ),
-              Positioned(
-                left: 0,
-                right: 0,
-                top: 0,
-                child: IgnorePointer(
-                  ignoring: !showChrome || chromeRouteOpacity < 0.2,
-                  child: Opacity(
-                    opacity: chromeRouteOpacity,
-                    child: AnimatedOpacity(
-                      opacity: showChrome ? 1.0 : 0.0,
-                      duration: const Duration(milliseconds: 180),
-                      curve: Curves.easeOutCubic,
-                      child: _TopBar(
-                        index: _index,
-                        total: widget.pics.length,
-                        pic: current,
-                        saving: _saving,
-                        onSave: _saveCurrent,
-                        onMore: () => _showActions(_index),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: MediaQuery.paddingOf(context).bottom + 12,
-                child: IgnorePointer(
-                  ignoring: !showChrome || chromeRouteOpacity < 0.2,
-                  child: Opacity(
-                    opacity: chromeRouteOpacity,
-                    child: AnimatedOpacity(
-                      opacity: showChrome ? 1.0 : 0.0,
-                      duration: const Duration(milliseconds: 180),
-                      curve: Curves.easeOutCubic,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (current.isLive)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                              ),
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: _LiveControls(
-                                  state: _liveState,
-                                  playing: _livePlaying,
-                                  muted: _liveMuted,
-                                  onTogglePlay: _onLivePillTap,
-                                  onToggleMute: _toggleLiveMute,
-                                ),
-                              ),
-                            ),
-                          // 保存全部在简略框上方：框贴底、按钮浮在它头顶，
-                          // 手滑到框上想点正文时不会先点到按钮。
-                          if (widget.pics.length > 1)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
-                              child: Align(
-                                alignment: Alignment.centerRight,
-                                child: _SaveAllPill(
-                                  total: widget.pics.length,
-                                  saving: _savingAll,
-                                  current: _saveAllCurrent,
-                                  savingTotal: _saveAllTotal,
-                                  onTap: _saveAll,
-                                ),
-                              ),
-                            ),
-                          if (_currentCaption.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-                              child: _CaptionBox(
-                                text: _currentCaption,
-                                onTap: _openCaptionStatus,
-                              ),
-                            ),
-                          if (widget.pics.length > 1)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 12),
-                              child: IgnorePointer(
-                                child: Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    for (var i = 0; i < widget.pics.length; i++)
-                                      AnimatedContainer(
-                                        duration: const Duration(
-                                          milliseconds: 220,
-                                        ),
-                                        curve: Curves.easeOutCubic,
-                                        width: i == _index ? 16 : 6,
-                                        height: 6,
-                                        margin: const EdgeInsets.symmetric(
-                                          horizontal: 3,
-                                        ),
-                                        decoration: ShapeDecoration(
-                                          color: i == _index
-                                              ? const Color(0xFFFFFFFF)
-                                              : const Color(0x66FFFFFF),
-                                          shape: AppShape.full,
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
-        child: Transform.translate(
-          offset: _dragOffset,
-          child: Transform.scale(
-            scale: _dragScale,
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                // 图片按 contain 排进这块画布；长图的可读缩放、平移边界都按它算。
-                _viewport = constraints.biggest;
-                return PageView.builder(
-                  controller: _pageController,
-                  physics: _pageLocked || _draggingDismiss
-                      ? const NeverScrollableScrollPhysics()
-                      : const BouncingScrollPhysics(),
-                  itemCount: widget.pics.length,
-                  onPageChanged: (index) {
-                    if (index == _index) return;
-                    _panFling.stop();
-                    final scale =
-                        _controllers[index]?.value.getMaxScaleOnAxis() ?? 1.0;
-                    setState(() {
-                      _index = index;
-                      _currentZoomed = scale > 1.03;
-                      _pageLocked = _locksPaging(index, scale);
-                      _resetLiveState();
-                    });
-                    unawaited(_prepareLiveFor(index));
-                    _maybeAutoReadable(index);
-                    _ensureCaption(index);
-                  },
-                  itemBuilder: (context, index) => _buildPage(context, index),
-                );
-              },
+    return AnimatedBuilder(
+      animation: routeAnim,
+      builder: (context, child) {
+        final rawT = disableAnimations ? 1.0 : routeAnim.value;
+        final predictivePreview =
+            modalRoute is PredictiveBackMotion<dynamic> &&
+            modalRoute.predictiveInProgress;
+        final scrimT = Curves.easeOutCubic.transform(rawT.clamp(0.0, 1.0));
+        final backdropAlpha = (scrimT * _dragBackdropFactor).clamp(0.0, 1.0);
+        final chromeRouteOpacity = disableAnimations
+            ? 1.0
+            : ((rawT - 0.35) / 0.65).clamp(0.0, 1.0);
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: ColoredBox(color: Color.fromRGBO(0, 0, 0, backdropAlpha)),
             ),
+            Positioned.fill(
+              child: _wrapNonHeroEntrance(
+                rawT: rawT,
+                disableAnimations: disableAnimations,
+                predictivePreview: predictivePreview,
+                child: child!,
+              ),
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              top: 0,
+              child: IgnorePointer(
+                ignoring: !showChrome || chromeRouteOpacity < 0.2,
+                child: Opacity(
+                  opacity: chromeRouteOpacity,
+                  child: AnimatedOpacity(
+                    opacity: showChrome ? 1.0 : 0.0,
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    child: _TopBar(
+                      index: _index,
+                      total: widget.pics.length,
+                      pic: current,
+                      saving: _saving,
+                      onSave: _saveCurrent,
+                      onMore: () => _showActions(_index),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: MediaQuery.paddingOf(context).bottom + 12,
+              child: IgnorePointer(
+                ignoring: !showChrome || chromeRouteOpacity < 0.2,
+                child: Opacity(
+                  opacity: chromeRouteOpacity,
+                  child: AnimatedOpacity(
+                    opacity: showChrome ? 1.0 : 0.0,
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (current.isLive)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: _LiveControls(
+                                state: _liveState,
+                                playing: _livePlaying,
+                                muted: _liveMuted,
+                                onTogglePlay: _onLivePillTap,
+                                onToggleMute: _toggleLiveMute,
+                              ),
+                            ),
+                          ),
+                        // 保存全部在简略框上方：框贴底、按钮浮在它头顶，
+                        // 手滑到框上想点正文时不会先点到按钮。
+                        if (widget.pics.length > 1)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+                            child: Align(
+                              alignment: Alignment.centerRight,
+                              child: _SaveAllPill(
+                                total: widget.pics.length,
+                                saving: _savingAll,
+                                current: _saveAllCurrent,
+                                savingTotal: _saveAllTotal,
+                                onTap: _saveAll,
+                              ),
+                            ),
+                          ),
+                        if (_currentCaption.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                            child: _CaptionBox(
+                              text: _currentCaption,
+                              onTap: _openCaptionStatus,
+                            ),
+                          ),
+                        if (widget.pics.length > 1)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 12),
+                            child: IgnorePointer(
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  for (var i = 0; i < widget.pics.length; i++)
+                                    AnimatedContainer(
+                                      duration: const Duration(
+                                        milliseconds: 220,
+                                      ),
+                                      curve: Curves.easeOutCubic,
+                                      width: i == _index ? 16 : 6,
+                                      height: 6,
+                                      margin: const EdgeInsets.symmetric(
+                                        horizontal: 3,
+                                      ),
+                                      decoration: ShapeDecoration(
+                                        color: i == _index
+                                            ? const Color(0xFFFFFFFF)
+                                            : const Color(0x66FFFFFF),
+                                        shape: AppShape.full,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+      child: Transform.translate(
+        offset: _dragOffset,
+        child: Transform.scale(
+          scale: _dragScale,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // 图片按 contain 排进这块画布；长图的可读缩放、平移边界都按它算。
+              _viewport = constraints.biggest;
+              return PageView.builder(
+                controller: _pageController,
+                // 翻页由本页的原始指针判定驱动（见 [_beginPageDrag]）：
+                // PageView 自带的横向拖动识别器会在第一根手指移动时抢走
+                // 竞技场，让后落的第二根手指没法双指缩放。
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: widget.pics.length,
+                onPageChanged: (index) {
+                  if (index == _index) return;
+                  _panFling.stop();
+                  final scale =
+                      _controllers[index]?.value.getMaxScaleOnAxis() ?? 1.0;
+                  setState(() {
+                    _index = index;
+                    _currentZoomed = scale > 1.03;
+                    _pageLocked = _locksPaging(index, scale);
+                    _resetLiveState();
+                  });
+                  unawaited(_prepareLiveFor(index));
+                  _maybeAutoReadable(index);
+                  _ensureCaption(index);
+                },
+                itemBuilder: (context, index) => _buildPage(context, index),
+              );
+            },
           ),
         ),
       ),
@@ -1510,20 +1631,25 @@ class _ImageViewerPageState extends State<ImageViewerPage>
       );
     }
 
-    return GestureDetector(
+    // 翻页 / 下拉关闭走原始指针事件；这里只保留不会在移动时提前获胜的
+    // tap / 双击 / 长按。双指时手势竞技场里只剩 InteractiveViewer 的缩放。
+    return Listener(
       behavior: HitTestBehavior.opaque,
-      onTap: () => setState(() => _chrome = !_chrome),
-      onLongPress: pic.isLive ? null : () => _showActions(index),
-      onLongPressStart: pic.isLive ? (_) => _onLiveHoldStart(index) : null,
-      onLongPressEnd: pic.isLive ? (_) => _onLiveHoldEnd() : null,
-      onLongPressCancel: pic.isLive ? _onLiveHoldEnd : null,
-      onDoubleTapDown: (details) => _onDoubleTap(index, details),
-      onDoubleTap: () {},
-      onVerticalDragStart: _currentZoomed ? null : _onVerticalDragStart,
-      onVerticalDragUpdate: _currentZoomed ? null : _onVerticalDragUpdate,
-      onVerticalDragEnd: _currentZoomed ? null : _onVerticalDragEnd,
-      onVerticalDragCancel: _currentZoomed ? null : _springDragBack,
-      child: viewer,
+      onPointerDown: _onViewerPointerDown,
+      onPointerMove: _onViewerPointerMove,
+      onPointerUp: _onViewerPointerUp,
+      onPointerCancel: _onViewerPointerCancel,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => setState(() => _chrome = !_chrome),
+        onLongPress: pic.isLive ? null : () => _showActions(index),
+        onLongPressStart: pic.isLive ? (_) => _onLiveHoldStart(index) : null,
+        onLongPressEnd: pic.isLive ? (_) => _onLiveHoldEnd() : null,
+        onLongPressCancel: pic.isLive ? _onLiveHoldEnd : null,
+        onDoubleTapDown: (details) => _onDoubleTap(index, details),
+        onDoubleTap: () {},
+        child: viewer,
+      ),
     );
   }
 }

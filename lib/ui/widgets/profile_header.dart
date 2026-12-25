@@ -290,6 +290,17 @@ class _ProfileHeaderView extends StatelessWidget {
       surfaceTint: surface,
       onSurface: scheme.onSurface,
     );
+    // 名字用 22pt 排版后整体 Transform.scale 缩到当前档位；布局框必须保留
+    // 22pt 的自然行高（28.6），否则折叠到底时框只有 17*1.3=22.1 高，
+    // RenderParagraph 会把字形下半截裁掉。Transform 按中心缩放，所以把框
+    // 的上下各补一半差值，视觉位置不变；贴底时再往上让一点避免越界。
+    final nameTextScale = MediaQuery.textScalerOf(context).scale(1);
+    final nameLayoutHeight =
+        nameTextScale * ProfileHeaderDelegate.nameExpandedSize * 1.3;
+    final nameLayoutTop = math.min(
+      m.nameTop - (nameLayoutHeight - m.nameHeight) / 2,
+      m.extent - nameLayoutHeight,
+    );
     final coverVisible =
         m.coverBottom <= 0 ? 0.0 : (m.coverBottom / (topInset + cover));
     final buttonTop = topInset + (bar - action) / 2;
@@ -386,8 +397,8 @@ class _ProfileHeaderView extends StatelessWidget {
           Positioned(
             left: m.nameLeft,
             right: actionsWidth,
-            top: m.nameTop,
-            height: m.nameHeight,
+            top: nameLayoutTop,
+            height: nameLayoutHeight,
             child: IgnorePointer(
               // 折叠期间用 Transform.scale 替代逐帧改动 fontSize / FontWeight，
               // 避免文字引擎每帧重新排版并往字形纹理图集光栅化中间字号。

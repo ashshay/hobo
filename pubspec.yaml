@@ -2,7 +2,7 @@ name: hobo
 description: "Hobo — 微博客户端，MD Glass 双设计语言体系，Flutter 实现。"
 publish_to: 'none'
 
-version: 2.0.5+44
+version: 2.0.6+45
 
 environment:
   sdk: ^3.13.5

@@ -180,9 +180,10 @@ void main() {
     expect(_translationY(matrix), closeTo(0, 0.01));
     expect(viewer.maxScale, greaterThanOrEqualTo(readable));
 
-    // 按宽度铺满这一档横向没有余量，左右翻页仍然可用。
+    // 翻页由看图页自己的原始指针判定接管（不再交给 PageView 的滚动物理），
+    // 可读缩放档横向仍能翻页由下一条用例验证。
     final page = tester.widget<PageView>(find.byType(PageView).first);
-    expect(page.physics, isA<BouncingScrollPhysics>());
+    expect(page.physics, isA<NeverScrollableScrollPhysics>());
 
     // 上下拖动：手指 -100，图片按 1.6 的权重走 -160。
     await tester.dragFrom(const Offset(400, 300), const Offset(0, -100));
@@ -190,6 +191,19 @@ void main() {
     final panned = viewerOf(tester).transformationController!.value;
     expect(_translationY(panned), closeTo(-160, 1));
     expect(_scale(panned), closeTo(readable, 0.01));
+  });
+
+  testWidgets('长图可读缩放下横滑仍能翻到下一张', (tester) async {
+    await openViewer(tester, const [
+      _longPic,
+      Pic(thumb: '', large: '', width: 1000, height: 750, heroTag: 'square'),
+    ]);
+    final page = tester.widget<PageView>(find.byType(PageView).first);
+    final controller = page.controller!;
+    expect(controller.page, closeTo(0, 0.01));
+    await tester.dragFrom(const Offset(400, 300), const Offset(-300, 0));
+    await tester.pumpAndSettle();
+    expect(controller.page, closeTo(1, 0.01));
   });
 
   testWidgets('长图放大后甩一下会多滑一段，且停在图片边界内', (tester) async {

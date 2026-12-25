@@ -59,21 +59,23 @@ class _VideoSeekBarState extends State<VideoSeekBar> {
     final ratio = _ratioAt(dx, width);
     setState(() => _scrubRatio = ratio);
     widget.onScrubChanged(true);
-    widget.onSeek(_target(ratio));
   }
 
   void _update(double dx, double width) {
     if (_scrubRatio == null) return;
     final ratio = _ratioAt(dx, width);
     setState(() => _scrubRatio = ratio);
-    widget.onSeek(_target(ratio));
   }
 
   void _end() {
     if (_scrubRatio == null) return;
-    widget.onSeek(_target(_scrubRatio!));
+    final target = _target(_scrubRatio!);
     if (mounted) setState(() => _scrubRatio = null);
     widget.onScrubChanged(false);
+    // 拖动过程中只改预览位置，松手才真正 seek 一次。以前每一帧都发 seekTo，
+    // 快速拖动会把 ExoPlayer 连续打进缓冲，松手后画面很久不动（点击只 seek
+    // 一次所以没事）。一次手势只提交一次，和点击的路径一致。
+    widget.onSeek(target);
   }
 
   @override

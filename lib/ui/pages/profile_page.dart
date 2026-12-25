@@ -31,6 +31,18 @@ import '../widgets/profile_tabs.dart';
 import '../widgets/refresh.dart';
 import '../widgets/status_card.dart';
 
+/// 博主主页的「微博」流只该出现这位博主自己的微博（含本人转发 / 推广）。
+/// 接口偶尔会把推荐、热门等其它作者的 mblog 混进 list / card_group，直接展示
+/// 看起来就像主页串号了。
+List<Status> onlyProfileAuthorStatuses(List<Status> items, String uid) {
+  final clean = uid.trim();
+  if (clean.isEmpty) return items;
+  return [
+    for (final status in items)
+      if ((status.user?.id ?? '').isEmpty || status.user!.id == clean) status,
+  ];
+}
+
 /// 用户主页：折叠资料头 + 可滑动切换胶囊分类（关于 / 微博 / 相册 / 精选 / 视频）。
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key, this.uid = '', this.showBack = true});
@@ -440,21 +452,23 @@ class _ProfilePageState extends State<ProfilePage>
 
   /// 筛选到「视频」「图片」这类少见的类型时，第一页可能一条都不匹配。
   /// 内容为空就自动续页，直到列表里有东西或者真的到底。
+  List<Status> _visibleWeiboItems(FeedController feed) =>
+      onlyProfileAuthorStatuses(_filter.apply(feed.items), _uid);
+
   void _ensureFilteredContent(FeedController feed) {
-    if (_filter == ProfileFilter.all ||
-        feed.loading ||
+    if (feed.loading ||
         feed.loadingMore ||
         feed.atEnd ||
         feed.error != null ||
         _fillQueued) {
       return;
     }
-    if (_filter.apply(feed.items).isNotEmpty) return;
+    if (_visibleWeiboItems(feed).isNotEmpty) return;
     _fillQueued = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _fillQueued = false;
       if (!mounted || _tab != ProfileTab.weibo) return;
-      if (_filter.apply(feed.items).isEmpty &&
+      if (_visibleWeiboItems(feed).isEmpty &&
           !feed.atEnd &&
           feed.error == null) {
         feed.loadMore();
@@ -785,8 +799,8 @@ class _ProfilePageState extends State<ProfilePage>
         (feed.items.isEmpty && (feed.loading || !feed.started))) {
       return [_loadingSliver()];
     }
-    final items = _filter.apply(feed.items);
-    if (items.isEmpty && feed.items.isNotEmpty) {
+    final items = _visibleWeiboItems(feed);
+    if (items.isEmpty && !feed.atEnd) {
       _ensureFilteredContent(feed);
     }
     return [
