@@ -311,6 +311,7 @@ class MediaSaver {
     final target = normalizeMediaUrl(url);
     if (target.isEmpty) throw ApiException('视频地址为空');
     final dir = await getTemporaryDirectory();
+    _cleanupStaleVideoTemps(dir);
     final file = File(
       p.join(dir.path, 'hobo_${DateTime.now().millisecondsSinceEpoch}.mp4'),
     );
@@ -471,5 +472,29 @@ class MediaSaver {
     final ext = p.extension(path).replaceFirst('.', '').toLowerCase();
     final safe = allowed.contains(ext) ? ext : fallback;
     return 'hobo_${_nextStamp()}.$safe';
+  }
+
+  /// 进程被杀 / 闪退时 finally 来不及执行，下载中的大视频会留在缓存目录里。
+  /// 低存储设备上这些孤儿文件会越积越多，后续保存更容易因空间不足失败。
+  static void _cleanupStaleVideoTemps(Directory dir) {
+    try {
+      final cutoff = DateTime.now()
+          .subtract(const Duration(hours: 24))
+          .millisecondsSinceEpoch;
+      for (final entity in dir.listSync()) {
+        if (entity is! File) continue;
+        final name = p.basename(entity.path);
+        if (!name.startsWith('hobo_') || !name.endsWith('.mp4')) continue;
+        try {
+          if (entity.lastModifiedSync().millisecondsSinceEpoch < cutoff) {
+            entity.deleteSync();
+          }
+        } on Object {
+          // 清理失败不能影响本次保存。
+        }
+      }
+    } on Object {
+      // 临时目录不可读时直接继续，下载阶段会给出真正的错误。
+    }
   }
 }

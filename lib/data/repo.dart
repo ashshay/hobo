@@ -523,6 +523,55 @@ Map<String, String> parseTagCursor(String? cursor) {
   }
 }
 
+/// 分组时间线游标：网页端真实游标在根级 `max_id`，部分响应放在 `data.since_id`。
+/// `max_id_str` / `data.max_id` 可能只是页码或展示字段，不能优先拿来翻页，否则会
+/// 跳页造成分组漏博文、并把更早的旧微博接到当前页后面。
+String? desktopTimelineCursor(Map<String, dynamic> root) {
+  final data = jObj(root['data']);
+  for (final raw in <Object?>[root['max_id'], data?['since_id'], root['since_id']]) {
+    final text = raw?.toString().trim() ?? '';
+    if (text.isNotEmpty &&
+        text != '0' &&
+        text.toLowerCase() != 'null') {
+      return text;
+    }
+  }
+  return null;
+}
+
+/// 整理分组时间线：丢掉逆序插队到新微博前面的旧置顶 / 热推，再按发布时间倒序。
+/// 置顶本身不是问题；问题是服务端把旧置顶塞进新内容中间，导致分组时间线混乱。
+List<Status> orderGroupTimelineItems(List<Status> items) {
+  if (items.length < 2) return items;
+  const toleranceMs = 5 * 60 * 1000;
+  final keep = List<bool>.filled(items.length, true);
+  var maxLaterOrganicMs = 0;
+  for (var i = items.length - 1; i >= 0; i--) {
+    final status = items[i];
+    final time = int.tryParse(status.createdAt) ?? 0;
+    if (!status.isTop) {
+      if (time > maxLaterOrganicMs) maxLaterOrganicMs = time;
+      continue;
+    }
+    if (time > 0 &&
+        maxLaterOrganicMs > 0 &&
+        maxLaterOrganicMs - time > toleranceMs) {
+      keep[i] = false;
+    }
+  }
+  final kept = <(int, Status)>[
+    for (var i = 0; i < items.length; i++)
+      if (keep[i]) (i, items[i]),
+  ];
+  kept.sort((a, b) {
+    final ta = int.tryParse(a.$2.createdAt) ?? 0;
+    final tb = int.tryParse(b.$2.createdAt) ?? 0;
+    if (ta != tb) return tb.compareTo(ta);
+    return a.$1.compareTo(b.$1);
+  });
+  return [for (final entry in kept) entry.$2];
+}
+
 class Repo extends ChangeNotifier {
   Repo({
     required this.store,
@@ -1217,21 +1266,18 @@ class Repo extends ChangeNotifier {
       referer: 'https://weibo.com/',
       xsrfToken: xsrf.isEmpty ? null : xsrf,
     );
-    final items = statusesOf(
-      root.arr('statuses') ?? root.obj('data')?.arr('statuses'),
+    final items = orderGroupTimelineItems(
+      statusesOf(
+        root.arr('statuses') ?? root.obj('data')?.arr('statuses'),
+        preserveFollowedPromoted: true,
+      ),
     );
     if (items.isEmpty && root.intOf('ok', 1) != 1) {
       throw ApiException(
         _firstNonEmpty([root.str('msg'), root.str('message'), '关注流加载失败']),
       );
     }
-    final cursor = _firstNonEmpty([
-      root.str('max_id_str'),
-      root.str('max_id'),
-      root.obj('data')?.str('max_id_str') ?? '',
-      root.obj('data')?.str('max_id') ?? '',
-    ]);
-    final next = (cursor.isEmpty || cursor == '0') ? null : cursor;
+    final next = desktopTimelineCursor(root);
     return FeedPage(items, next == null ? null : '$_desktopFollowPrefix$next');
   }
 
@@ -1447,8 +1493,11 @@ class Repo extends ChangeNotifier {
       }
       rethrow;
     }
-    final items = statusesOf(
-      root.arr('statuses') ?? root.obj('data')?.arr('statuses'),
+    final items = orderGroupTimelineItems(
+      statusesOf(
+        root.arr('statuses') ?? root.obj('data')?.arr('statuses'),
+        preserveFollowedPromoted: true,
+      ),
     );
     if (items.isEmpty && root.intOf('ok', 1) != 1) {
       final message = _firstNonEmpty([
@@ -1461,14 +1510,7 @@ class Repo extends ChangeNotifier {
       }
       throw ApiException(message);
     }
-    final cursor = _firstNonEmpty([
-      root.str('max_id_str'),
-      root.str('max_id'),
-      root.obj('data')?.str('max_id_str') ?? '',
-      root.obj('data')?.str('max_id') ?? '',
-      root.obj('data')?.str('since_id') ?? '',
-    ]);
-    return FeedPage(items, cursor.isEmpty || cursor == '0' ? null : cursor);
+    return FeedPage(items, desktopTimelineCursor(root));
   }
 
   /// 「本地关注」：把本机打了「本地」标记的人的主页时间线合并成一条能一直往下翻的流。
@@ -1954,6 +1996,27 @@ class Repo extends ChangeNotifier {
       return _hydrateSuperTopicVideos(page);
     }
     return page;
+  }
+
+  /// 超话内帖子搜索。
+  ///
+  /// 微博移动端没有独立的超话搜索容器，这里用超话标记
+  /// `#超话名超话# 关键词` 走官方搜索接口，并复用搜索的排序与分页能力。
+  Future<FeedPage> searchSuperTopicPosts(
+    String containerId,
+    String title,
+    String query, {
+    int page = 1,
+    SearchSort sort = SearchSort.comprehensive,
+    bool force = true,
+  }) async {
+    final id = superTopicId(containerId);
+    if (id == null) throw ApiException('无效的超话地址');
+    final scoped = superTopicPostSearchQuery(title, query);
+    if (scoped.isEmpty) {
+      return const FeedPage([], null, hasMore: false);
+    }
+    return search(scoped, page: page, force: force, sort: sort);
   }
 
   /// 当前账号今日（北京时间）是否已在本地确认签到过该超话。

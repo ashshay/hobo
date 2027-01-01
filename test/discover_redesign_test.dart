@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/widgets.dart';
@@ -31,6 +32,9 @@ class _FakeDiscoverRepo extends Repo {
 
   static const _hotLabels = ['爆', '新', '沸', '热'];
 
+  /// 测试里用来把推荐流的刷新请求挂起，观察等待动画。
+  Completer<void>? discoverRefreshGate;
+
   @override
   Future<List<HotItem>> hot({
     HotBoard board = HotBoard.realtime,
@@ -49,15 +53,19 @@ class _FakeDiscoverRepo extends Repo {
     DiscoverChannel channel, {
     String? sinceId,
     bool force = false,
-  }) async => FeedPage([
-    for (var i = 0; i < 20; i++)
-      Status.from({
-        'id': 'disc-$i',
-        'mid': 'disc-$i',
-        'text': '推荐博文${i + 1}',
-        'user': {'id': 'u1', 'screen_name': '推荐博主'},
-      })!,
-  ], null);
+  }) async {
+    final gate = discoverRefreshGate;
+    if (force && gate != null) await gate.future;
+    return FeedPage([
+      for (var i = 0; i < 20; i++)
+        Status.from({
+          'id': 'disc-$i',
+          'mid': 'disc-$i',
+          'text': '推荐博文${i + 1}',
+          'user': {'id': 'u1', 'screen_name': '推荐博主'},
+        })!,
+    ], null);
+  }
 
   @override
   Future<List<String>> suggest(String keyword) async => const [];
@@ -325,6 +333,68 @@ void main() {
     final firstCardTop = tester.getRect(find.byType(StatusCard).first).top;
     expect(firstCardTop - barBottom, greaterThan(0));
     expect(firstCardTop - barBottom, lessThan(80));
+  });
+
+  testWidgets('推荐博文点刷新按钮立即显示等待动画，且不会被顶栏盖住', (tester) async {
+    await pumpPage(tester);
+    await tester.tap(find.text('推荐博文'));
+    await tester.pumpAndSettle();
+
+    final gate = Completer<void>();
+    repo.discoverRefreshGate = gate;
+    await tester.tap(find.byTooltip('刷新推荐'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final spinner = find.descendant(
+      of: find.byKey(const ValueKey('discover-posts-list')),
+      matching: find.byType(ActivityIndicator),
+    );
+    expect(spinner, findsOneWidget);
+    final barBottom = tester.getRect(find.byType(HoboAppBar)).bottom;
+    expect(
+      tester.getCenter(spinner).dy,
+      greaterThan(barBottom),
+      reason: '刷新药丸必须在顶栏下方可见',
+    );
+
+    repo.discoverRefreshGate = null;
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(spinner, findsNothing);
+  });
+
+  testWidgets('推荐博文下拉松手后显示等待动画', (tester) async {
+    await pumpPage(tester);
+    await tester.tap(find.text('推荐博文'));
+    await tester.pumpAndSettle();
+
+    final gate = Completer<void>();
+    repo.discoverRefreshGate = gate;
+    final list = find.byKey(const ValueKey('discover-posts-list'));
+    final gesture = await tester.startGesture(tester.getCenter(list));
+    await gesture.moveBy(const Offset(0, 220));
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final spinner = find.descendant(
+      of: list,
+      matching: find.byType(ActivityIndicator),
+    );
+    expect(spinner, findsOneWidget);
+    final barBottom = tester.getRect(find.byType(HoboAppBar)).bottom;
+    expect(
+      tester.getCenter(spinner).dy,
+      greaterThan(barBottom),
+      reason: '下拉松手后的等待动画必须在顶栏下方可见',
+    );
+
+    repo.discoverRefreshGate = null;
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(spinner, findsNothing);
   });
 
   testWidgets('搜索历史留白收紧：标题 3、底部 4、与榜单间距 4、榜单列表顶部再减 4', (tester) async {

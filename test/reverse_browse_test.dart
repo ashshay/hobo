@@ -57,7 +57,38 @@ void main() {
       controller.dispose();
     });
 
-    test('首屏接不上时自动补拉最多两页，衔接后不留下断档', () async {
+    test('快照头标记之外的旧内容只恢复、不算新增', () async {
+      final controller = FeedController(
+        (cursor, {required force}) async => FeedPage([
+          _status('n3'),
+          _status('n2'),
+          _status('head'),
+          _status('old1'),
+        ], 'c_more'),
+        keepPreviousOnRefresh: true,
+        supportsReverseBrowse: true,
+        reverseBrowseEnabled: () => true,
+      );
+      controller.restore([
+        _status('old2'),
+        _status('old3'),
+      ], cursor: 'bottom', headId: 'head');
+
+      await controller.refresh();
+
+      expect(
+        controller.items.map((status) => status.id).toList(),
+        ['n3', 'n2', 'head', 'old1', 'old2', 'old3'],
+      );
+      expect(controller.lastNewCount, 2);
+      expect(controller.lastReversePrependCount, 4);
+      expect(controller.newItemsDividerBeforeId, 'head');
+      expect(controller.hasGap, isFalse);
+      expect(controller.knownNewestId, 'n3');
+      controller.dispose();
+    });
+
+    test('首屏接不上时自动补拉到衔接，不留下断档', () async {
       final pages = <String?, FeedPage>{
         null: FeedPage([_status('30'), _status('29')], 'c_28'),
         'c_28': FeedPage([_status('20'), _status('19')], 'c_18'),
@@ -87,7 +118,7 @@ void main() {
       controller.dispose();
     });
 
-    test('跨度超出自动补齐页数时留下断档游标，点击继续补齐后衔接', () async {
+    test('跨度超过旧的自动补齐上限时，逆序刷新也一次补齐', () async {
       final pages = <String?, FeedPage>{
         null: FeedPage([_status('50'), _status('49')], 'c_48'),
         'c_48': FeedPage([_status('40'), _status('39')], 'c_38'),
@@ -109,16 +140,6 @@ void main() {
 
       await controller.refresh();
 
-      expect(controller.hasGap, isTrue);
-      expect(controller.gapBeforeId, '10');
-      expect(controller.gapCursor, 'c_28');
-      expect(
-        controller.items.map((status) => status.id).toList(),
-        ['50', '49', '40', '39', '30', '29', '10', '9'],
-      );
-
-      await controller.loadGap();
-
       expect(controller.hasGap, isFalse);
       expect(
         controller.items.map((status) => status.id).toList(),
@@ -129,11 +150,47 @@ void main() {
       controller.dispose();
     });
 
-    test('新页首条是旧置顶微博时，跳过首条仍能判断是否衔接', () async {
+    test('逆序补齐遇到空页但游标继续前进时，仍会继续翻到衔接', () async {
+      final pages = <String?, FeedPage>{
+        null: FeedPage([_status('50'), _status('49')], 'c_48'),
+        'c_48': const FeedPage([], 'c_38'),
+        'c_38': FeedPage([
+          _status('30'),
+          _status('29'),
+          _status('10'),
+          _status('9'),
+        ], 'c_8'),
+      };
+      final controller = FeedController(
+        (cursor, {required force}) async =>
+            pages[cursor] ?? const FeedPage([], null),
+        keepPreviousOnRefresh: true,
+        supportsReverseBrowse: true,
+        reverseBrowseEnabled: () => true,
+      );
+      controller.restore([
+        _status('10'),
+        _status('9'),
+      ], cursor: 'bottom_8');
+
+      await controller.refresh();
+
+      expect(controller.hasGap, isFalse);
+      expect(
+        controller.items.map((status) => status.id).toList(),
+        ['50', '49', '30', '29', '10', '9'],
+      );
+      expect(controller.lastNewCount, 4);
+      expect(controller.cursor, 'bottom_8');
+      controller.dispose();
+    });
+
+    test('新页首条是旧置顶微博时，跳过首条继续补拉直到衔接', () async {
       final pages = <String?, FeedPage>{
         null: FeedPage([_status('10'), _status('50'), _status('49')], 'c_48'),
         'c_48': FeedPage([_status('40')], 'c_39'),
         'c_39': FeedPage([_status('30')], 'c_29'),
+        'c_29': FeedPage([_status('10')], 'c_8'),
       };
       final controller = FeedController(
         (cursor, {required force}) async =>
@@ -153,9 +210,8 @@ void main() {
         controller.items.map((status) => status.id).toList(),
         ['50', '49', '40', '30', '10', '9'],
       );
-      expect(controller.hasGap, isTrue);
-      expect(controller.gapBeforeId, '10');
-      expect(controller.gapCursor, 'c_29');
+      expect(controller.hasGap, isFalse);
+      expect(controller.gapBeforeId, isNull);
       controller.dispose();
     });
 

@@ -19,9 +19,9 @@ import 'super_topic.dart';
 
 /// 一条信息流上次渲染过的样子：微博列表、翻页游标，以及停在哪儿。
 ///
-/// 只存最近一次（按账号 + 栏目分格）。恢复它就不再发首屏请求，用户下拉刷新
-/// 才回源——这样「上次刷到的那条」一定还在列表里，而不是拿新首屏的前 20 条
-/// 硬套旧下标。
+/// 只存最近一次（按账号 + 栏目分格）。恢复时先直接铺回，不阻塞首帧；关注流
+/// 会在续看位置落稳后自动做增量刷新，其余栏目等用户下拉刷新才回源。这样
+/// 「上次刷到的那条」一定还在列表里，而不是拿新首屏的前 20 条硬套旧下标。
 class FeedSnapshot {
   const FeedSnapshot({
     required this.items,
@@ -32,6 +32,7 @@ class FeedSnapshot {
     this.page = 1,
     this.atEnd = false,
     this.pageStarts = const [],
+    this.headId,
   });
 
   final List<Status> items;
@@ -41,6 +42,10 @@ class FeedSnapshot {
   final String? cursor;
   final int page;
   final bool atEnd;
+
+  /// 上次已知的最新一条微博 id。列表切片可能不包含它（用户滚得很深时
+  /// 只保存锚点附近 60 条），刷新据此判断哪些才是真正的新微博。
+  final String? headId;
 
   /// 切片内部各页的起始下标与页起始游标，供恢复后续页准确衔接。
   final List<({int start, String? cursor})> pageStarts;
@@ -1147,6 +1152,7 @@ class Store {
       page: page < 1 ? 1 : page,
       atEnd: raw['atEnd'] == true,
       pageStarts: pageStarts,
+      headId: raw['headId']?.toString(),
     );
   }
 
@@ -1164,6 +1170,7 @@ class Store {
       'cursor': snapshot.cursor,
       'page': snapshot.page < 1 ? 1 : snapshot.page,
       'atEnd': snapshot.atEnd,
+      'headId': snapshot.headId,
       'pageStarts': [
         for (final pageStart in snapshot.pageStarts)
           {'start': pageStart.start, 'cursor': pageStart.cursor},

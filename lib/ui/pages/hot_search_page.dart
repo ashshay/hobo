@@ -142,31 +142,37 @@ class _HotSearchPageState extends State<HotSearchPage> {
                 ),
               ),
             ),
-      body: _buildBody(context, visibleItems),
+      body: Builder(
+        builder: (bodyContext) => _buildBody(bodyContext, visibleItems),
+      ),
     );
   }
 
   Widget _buildBody(BuildContext context, List<HotItem> items) {
     if (_loading && _items.isEmpty) {
-      return const HoboLoading(label: '正在拉热搜…');
+      return const AppBarClearance(child: HoboLoading(label: '正在拉热搜…'));
     }
     final error = _error;
     if (error != null && _items.isEmpty) {
-      return HoboEmpty(
-        title: '热搜加载失败',
-        message: error,
-        icon: HoboGlyphs.trending,
-        action: TextButton(
-          onPressed: () => unawaited(_load()),
-          child: const Text('重试'),
+      return AppBarClearance(
+        child: HoboEmpty(
+          title: '热搜加载失败',
+          message: error,
+          icon: HoboGlyphs.trending,
+          action: TextButton(
+            onPressed: () => unawaited(_load()),
+            child: const Text('重试'),
+          ),
         ),
       );
     }
     if (items.isEmpty) {
-      return HoboEmpty(
-        title: _items.isEmpty ? '这一榜还没有内容' : '热搜条目已被屏蔽规则隐藏',
-        message: '过一会儿下拉刷新试试',
-        icon: HoboGlyphs.trending,
+      return AppBarClearance(
+        child: HoboEmpty(
+          title: _items.isEmpty ? '这一榜还没有内容' : '热搜条目已被屏蔽规则隐藏',
+          message: '过一会儿下拉刷新试试',
+          icon: HoboGlyphs.trending,
+        ),
       );
     }
     final topInset = pageTopInset(context);

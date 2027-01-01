@@ -87,7 +87,9 @@ class _NoticeCenterPageState extends State<NoticeCenterPage> {
           ),
         ),
       ),
-      body: _body(context, center, items),
+      body: Builder(
+        builder: (bodyContext) => _body(bodyContext, center, items),
+      ),
     );
   }
 

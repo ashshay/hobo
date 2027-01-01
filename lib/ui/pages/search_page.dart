@@ -179,7 +179,10 @@ class _SearchPageState extends State<SearchPage>
       final visible =
           (MediaQuery.maybeViewInsetsOf(context)?.bottom ?? 0) > 0;
       if (visible) {
-        _keyboardWasVisible = true;
+        // 只有本页搜索框真正持有焦点时，键盘才算由它唤起。带 initialQuery
+        // 打开的结果页可能正好撞上发现页键盘收起，不能把那一串 inset 变化
+        // 当成自己的键盘被系统返回收起，否则会立刻清空搜索自动退回浏览页。
+        if (_searchOpen && _focus.hasFocus) _keyboardWasVisible = true;
         return;
       }
       if (!_keyboardWasVisible) return;
@@ -292,6 +295,7 @@ class _SearchPageState extends State<SearchPage>
   /// 收起搜索框：键盘落下、输入清空，动画反向收缩到右侧小胶囊。
   void _collapseSearch() {
     if (!_searchOpen || _collapsing) return;
+    _keyboardWasVisible = false;
     final disabled = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     _setChromeHidden(false);
     _debounce?.cancel();
@@ -409,6 +413,9 @@ class _SearchPageState extends State<SearchPage>
   void _submit(String text) {
     final query = text.trim();
     if (query.isEmpty) return;
+    // 提交后主动失焦收键盘是正常操作，不能走 didChangeMetrics 的
+    // 「系统返回收起键盘就一并收起搜索框」分支。
+    _keyboardWasVisible = false;
     _setChromeHidden(false);
     // 发现页是底栏的一级页面，自己没有路由可退：点热搜就另起一页搜索，
     // 返回时才回得到发现页，而不是把整个 App 退掉。
@@ -625,7 +632,7 @@ class _SearchPageState extends State<SearchPage>
         body: GestureDetector(
           behavior: HitTestBehavior.translucent,
           onTap: _searchOpen ? _collapseSearch : null,
-          child: _buildBody(),
+          child: Builder(builder: _buildBody),
         ),
       ),
     );
@@ -773,14 +780,11 @@ class _SearchPageState extends State<SearchPage>
     );
   }
 
-  /// 顶栏实际高度是 [_toolbarHeight]，不能用 pageTopInset 的默认 72——
-  /// 那多算出来的 16dp 正是发现页正文上方那块空白。
-  double _topInset(BuildContext context) =>
-      MediaQuery.paddingOf(context).top + _toolbarHeight + 8;
-
-  Widget _buildBody() {
+  Widget _buildBody(BuildContext context) {
     if (_query.isEmpty) {
-      return _draft.isNotEmpty ? _buildCandidates() : _buildDiscover();
+      return _draft.isNotEmpty
+          ? _buildCandidates(context)
+          : _buildDiscover(context);
     }
     return HoboPager(
       controller: _pager,
@@ -790,13 +794,13 @@ class _SearchPageState extends State<SearchPage>
       children: [
         for (final mode in _SearchMode.values)
           _mounted.contains(mode)
-              ? _resultsFor(mode)
+              ? _resultsFor(context, mode)
               : const SizedBox.shrink(),
       ],
     );
   }
 
-  Widget _resultsFor(_SearchMode mode) {
+  Widget _resultsFor(BuildContext context, _SearchMode mode) {
     final topInset = pageTopInset(context);
     switch (mode) {
       case _SearchMode.feed:
@@ -917,7 +921,7 @@ class _SearchPageState extends State<SearchPage>
     }
   }
 
-  Widget _buildCandidates() {
+  Widget _buildCandidates(BuildContext context) {
     final tags = context.watch<FollowTags>();
     final draft = _draft;
     final followed = _followedCandidates;
@@ -1023,7 +1027,7 @@ class _SearchPageState extends State<SearchPage>
     return ListView(
       padding: EdgeInsets.fromLTRB(
         16,
-        _topInset(context),
+        pageTopInset(context),
         16,
         pageBottomInset(context),
       ),
@@ -1048,7 +1052,7 @@ class _SearchPageState extends State<SearchPage>
     );
   }
 
-  Widget _buildDiscover() {
+  Widget _buildDiscover(BuildContext context) {
     final settings = context.watch<Settings>();
     final bottomPad = pageBottomInset(context);
     BlockMatcher matcher = BlockMatcher.empty;
@@ -1065,8 +1069,8 @@ class _SearchPageState extends State<SearchPage>
       onIndexChanged: (index) =>
           _switchDiscoverTab(_DiscoverTab.values[index]),
       children: [
-        _buildHotPage(settings, matcher, bottomPad),
-        _buildPostsPage(bottomPad),
+        _buildHotPage(context, settings, matcher, bottomPad),
+        _buildPostsPage(context, bottomPad),
       ],
     );
   }
@@ -1153,6 +1157,7 @@ class _SearchPageState extends State<SearchPage>
   }
 
   Widget _buildHotPage(
+    BuildContext context,
     Settings settings,
     BlockMatcher matcher,
     double bottomPad,
@@ -1304,7 +1309,7 @@ class _SearchPageState extends State<SearchPage>
           // 列表作为内容区第一层：自己避开顶栏，比 pageTopInset 再收紧 4dp。
           padding: EdgeInsets.fromLTRB(
             16,
-            _topInset(context) - 4,
+            pageTopInset(context) - 4,
             16,
             bottomPad,
           ),
@@ -1314,7 +1319,7 @@ class _SearchPageState extends State<SearchPage>
     );
   }
 
-  Widget _buildPostsPage(double bottomPad) {
+  Widget _buildPostsPage(BuildContext context, double bottomPad) {
     final discoverFeed = _ensureDiscoverFeed(_discoverChannel);
     return StatusList(
       key: const ValueKey('discover-posts-list'),
@@ -1325,13 +1330,15 @@ class _SearchPageState extends State<SearchPage>
       // 列表自身不再算顶栏避让；只保留频道胶囊头一份顶栏留白。
       padding: EdgeInsets.only(bottom: bottomPad),
       dockInset: false,
-      refreshInset: 0,
+      // 刷新药丸单独定位，不能跟着内容 padding 一起归零，否则会藏在悬浮
+      // 顶栏后面；这里与列表首项留白对齐，下拉和点按钮都能看到等待动画。
+      refreshInset: pageTopInset(context),
       headerSliver: SliverToBoxAdapter(
         child: Padding(
           key: const ValueKey('discover-posts-channel-header'),
           padding: EdgeInsets.fromLTRB(
             16,
-            _topInset(context),
+            pageTopInset(context),
             16,
             10,
           ),
@@ -1819,14 +1826,16 @@ class _TopicPageState extends State<TopicPage> with TickerProviderStateMixin {
         children: [
           for (final channel in _channels)
             _mounted.contains(channel)
-                ? _listFor(channel)
+                ? Builder(
+                    builder: (bodyContext) => _listFor(bodyContext, channel),
+                  )
                 : const SizedBox.shrink(),
         ],
       ),
     );
   }
 
-  Widget _listFor(TopicChannel channel) {
+  Widget _listFor(BuildContext context, TopicChannel channel) {
     final topInset = pageTopInset(context);
     return StatusList(
       controller: _feedFor(channel),

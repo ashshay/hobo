@@ -727,7 +727,9 @@ class MainActivity : FlutterActivity() {
             ?: error("无法创建相册文件")
         try {
             resolver.openOutputStream(uri)?.use { out ->
-                readyFile.inputStream().use { input -> input.copyTo(out) }
+                readyFile.inputStream().use { input ->
+                    input.copyTo(out, bufferSize = 64 * 1024)
+                }
             } ?: error("无法写入相册文件")
         } catch (t: Throwable) {
             resolver.delete(uri, null, null)

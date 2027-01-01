@@ -75,6 +75,8 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     tmp = Directory.systemTemp.createTempSync('hobo_replies_like_test_');
     settings = Settings(prefs);
+    // 这组用例覆盖平铺回复行的 CommentTile；线程模式由独立用例覆盖。
+    settings.applyCommentThreaded(false);
     store = await Store.open(tmp);
     tags = FollowTags(store);
     repo = _FakeRepliesRepo(store: store, settings: settings, followTags: tags);

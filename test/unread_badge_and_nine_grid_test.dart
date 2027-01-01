@@ -123,6 +123,8 @@ void main() {
     tmp = Directory.systemTemp.createTempSync('hobo_unread_badge_test_');
     settings = Settings(prefs);
     settings.applyNotifyInterval(NotifyInterval.off);
+    // 本文件定位用例按平铺 CommentTile 断言目标行；线程式定位由独立用例覆盖。
+    settings.applyCommentThreaded(false);
     store = await Store.open(tmp);
     tags = FollowTags(store);
   });

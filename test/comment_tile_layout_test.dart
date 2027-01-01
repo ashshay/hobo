@@ -43,6 +43,8 @@ Widget _host(Widget child, {Settings? settings}) {
     ),
   );
   if (settings != null) {
+    // 这组用例固定校验平铺预览块的宽度、字号与留白；线程式由独立用例覆盖。
+    settings.applyCommentThreaded(false);
     body = ChangeNotifierProvider<Settings>.value(value: settings, child: body);
   }
   return body;

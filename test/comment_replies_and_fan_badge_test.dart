@@ -186,6 +186,8 @@ void main() {
     ) async {
       SharedPreferences.setMockInitialValues({});
       final settings = Settings(await SharedPreferences.getInstance());
+      // 本用例校验平铺楼中楼内联里的铁粉头衔；线程式由独立用例覆盖。
+      settings.applyCommentThreaded(false);
       const comment = Comment(
         id: 'p1',
         user: User(id: 'u1', name: '忠实粉丝昵称', verified: true),

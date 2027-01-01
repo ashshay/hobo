@@ -184,41 +184,46 @@ class _WebPageState extends State<WebPage> {
           icon: const GlyphIcon(HoboGlyphs.refresh, size: 20),
         ),
       ],
-      body: Stack(
-        children: [
-          if (controller != null)
-            Positioned.fill(
-              child: Listener(
-                onPointerDown: (_) => _userInteracted = true,
-                child: WebViewWidget(controller: controller),
+      // `HoboPage` 的顶栏浮在 body 上方：WebView 与加载进度条必须让出 `appBarInset`，
+      // 否则网页顶部导航与正文会被顶栏挡住（与 login_page.dart 一致）。
+      body: AppBarClearance(
+        child: Column(
+          children: [
+            if (_progress > 0 && _progress < 100)
+              LinearProgressIndicator(value: _progress / 100),
+            Expanded(
+              child: Stack(
+                children: [
+                  if (controller != null)
+                    Positioned.fill(
+                      child: Listener(
+                        onPointerDown: (_) => _userInteracted = true,
+                        child: WebViewWidget(controller: controller),
+                      ),
+                    )
+                  else if (_error != null)
+                    Positioned.fill(
+                      child: HoboEmpty(
+                        title: '网页打不开',
+                        message: _error,
+                        action: TextButton(
+                          onPressed: () {
+                            setState(() => _error = null);
+                            _setup();
+                          },
+                          child: const Text('重试'),
+                        ),
+                      ),
+                    )
+                  else
+                    const Positioned.fill(
+                      child: HoboLoading(label: '正在加载网页…'),
+                    ),
+                ],
               ),
-            )
-          else if (_error != null)
-            Positioned.fill(
-              child: HoboEmpty(
-                title: '网页打不开',
-                message: _error,
-                action: TextButton(
-                  onPressed: () {
-                    setState(() => _error = null);
-                    _setup();
-                  },
-                  child: const Text('重试'),
-                ),
-              ),
-            )
-          else
-            const Positioned.fill(
-              child: HoboLoading(label: '正在加载网页…'),
             ),
-          if (_progress > 0 && _progress < 100)
-            Positioned(
-              left: 0,
-              right: 0,
-              top: MediaQuery.paddingOf(context).top + pageToolbarHeight - 2,
-              child: LinearProgressIndicator(value: _progress / 100),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }

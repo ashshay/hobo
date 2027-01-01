@@ -54,6 +54,7 @@ import 'pages/ui_style_settings_page.dart';
 import 'pages/user_search_page.dart';
 import 'pages/super_topic_hub_page.dart';
 import 'pages/super_topic_page.dart';
+import 'pages/super_topic_search_page.dart';
 import 'pages/video_page.dart';
 import 'pages/vote_page.dart';
 import 'pages/web_page.dart';
@@ -235,6 +236,22 @@ void openTopic(BuildContext context, String query) {
 Future<void> openSuperTopic(BuildContext context, String containerId) {
   final id = normalizedSuperTopicId(containerId) ?? containerId;
   return openDetail(context, SuperTopicScreen(containerId: id), selection: id);
+}
+
+void openSuperTopicSearch(
+  BuildContext context, {
+  required String containerId,
+  required String title,
+  String initialQuery = '',
+}) {
+  pushPage(
+    context,
+    SuperTopicSearchPage(
+      containerId: containerId,
+      title: title,
+      initialQuery: initialQuery,
+    ),
+  );
 }
 
 void openSuperTopicHub(BuildContext context) {

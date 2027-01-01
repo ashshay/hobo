@@ -782,7 +782,7 @@ class _DetailPageState extends State<DetailPage> {
           (s) => (
             commentStyle: s.commentStyle,
             commentSpacing: s.commentSpacing,
-            monetColors: s.statusColorsMonet,
+            monetColors: s.statusColorsMonetActive,
           ),
         );
     final side = statusSideOf(context);

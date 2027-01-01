@@ -24,6 +24,23 @@ import '../widgets/video_seek_bar.dart';
 /// 长按倍速的目标倍率：常规档按住加速到 2.0x，已设为 2.0x 时进一步加速到 3.0x。
 double longPressBoostRate(VideoSpeed base) => base.rate < 2.0 ? 2.0 : 3.0;
 
+/// 视频下载进度节流：同一整数百分比不重复刷新，且最多约每 120ms 更新一次。
+/// 低端机上下载分片回调很密，直接每片 setState 会拖垮 UI 线程。
+class VideoDownloadProgressThrottle {
+  int _lastPercent = -1;
+  int _lastAtMs = -1000000;
+
+  bool shouldEmit(int received, int total, int nowMs) {
+    if (total <= 0) return false;
+    final percent = (received * 100 ~/ total).clamp(0, 100);
+    if (percent == _lastPercent) return false;
+    if (percent < 100 && nowMs - _lastAtMs < 120) return false;
+    _lastPercent = percent;
+    _lastAtMs = nowMs;
+    return true;
+  }
+}
+
 /// 格式化播放倍速文案（例如 `2.0x`、`3.0x`）。
 String formatPlaybackRate(double rate) {
   if ((rate - rate.roundToDouble()).abs() < 0.01) {
@@ -1331,6 +1348,12 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
       _saving = true;
       _saveProgress = 0;
     });
+    // 低端机保存大视频时，播放解码与下载写盘同时跑会明显抢内存和 I/O；
+    // 保存期间先暂停播放，完成后再由用户决定是否继续看。
+    if (_controller?.value.isPlaying ?? false) {
+      unawaited(_controller!.pause());
+    }
+    final banner = BannerHost.maybeOf(context);
     final repo = context.read<Repo>();
     final cookie = repo.cookie();
     try {
@@ -1361,6 +1384,7 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
         }
       }
 
+      final progressThrottle = VideoDownloadProgressThrottle();
       Future<void> tryDownload(String url) => MediaSaver.saveVideo(
         url,
         cookie: useCookie ? cookie : null,
@@ -1368,6 +1392,8 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
         userAgent: userAgent,
         onProgress: (received, total) {
           if (!mounted || total <= 0) return;
+          final now = DateTime.now().millisecondsSinceEpoch;
+          if (!progressThrottle.shouldEmit(received, total, now)) return;
           setState(() => _saveProgress = received / total);
         },
       );
@@ -1430,9 +1456,15 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
         if (!ok) throw lastErr!;
       }
 
-      if (mounted) showHoboToast(context, '已保存视频到相册');
+      if (banner != null && banner.mounted) {
+        banner.show('已保存视频到相册', level: BannerLevel.info);
+      } else if (mounted) {
+        showHoboToast(context, '已保存视频到相册');
+      }
     } on Object catch (e) {
-      if (mounted) {
+      if (banner != null && banner.mounted) {
+        banner.show('保存失败：$e', level: BannerLevel.error);
+      } else if (mounted) {
         showHoboToast(context, '保存失败：$e', level: BannerLevel.error);
       }
     } finally {

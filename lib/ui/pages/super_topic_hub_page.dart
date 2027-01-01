@@ -565,11 +565,15 @@ class _SuperTopicHubPageState extends State<SuperTopicHubPage>
                 ),
               ),
       ),
-      body: _query.isNotEmpty ? _buildSearchResults() : _buildHub(),
+      body: Builder(
+        builder: (bodyContext) => _query.isNotEmpty
+            ? _buildSearchResults(bodyContext)
+            : _buildHub(bodyContext),
+      ),
     );
   }
 
-  Widget _buildSearchResults() {
+  Widget _buildSearchResults(BuildContext context) {
     if (_searching) return const HoboLoading(label: '正在搜索超话…');
     if (_searchError != null) {
       return HoboEmpty(
@@ -639,7 +643,7 @@ class _SuperTopicHubPageState extends State<SuperTopicHubPage>
     );
   }
 
-  Widget _buildHub() {
+  Widget _buildHub(BuildContext context) {
     return HoboPager(
       controller: _pager,
       index: _tab.index,
@@ -647,16 +651,16 @@ class _SuperTopicHubPageState extends State<SuperTopicHubPage>
       onNeedsPage: _mountTab,
       children: [
         _mounted.contains(_HubTab.mine)
-            ? _buildMineTab()
+            ? _buildMineTab(context)
             : const SizedBox.shrink(),
         _mounted.contains(_HubTab.plaza)
-            ? _buildPlazaTab()
+            ? _buildPlazaTab(context)
             : const SizedBox.shrink(),
       ],
     );
   }
 
-  Widget _buildMineTab() {
+  Widget _buildMineTab(BuildContext context) {
     final topInset = pageTopInset(context);
     return HoboRefresh(
       topInset: topInset,
@@ -846,7 +850,7 @@ class _SuperTopicHubPageState extends State<SuperTopicHubPage>
     );
   }
 
-  Widget _buildPlazaTab() {
+  Widget _buildPlazaTab(BuildContext context) {
     if (_plazaLoading && !_plazaStarted) {
       return const HoboLoading(label: '正在加载超话广场…');
     }

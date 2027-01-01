@@ -1,7 +1,9 @@
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
+import 'package:provider/provider.dart';
 
+import '../../core/comment_tree.dart';
 import '../../data/font_scale.dart';
 import '../../data/models.dart';
 import '../../data/settings.dart';
@@ -15,6 +17,22 @@ import 'remote_image.dart';
 import 'sex_badge.dart';
 import 'status_card.dart' show PicGrid;
 import 'weibo_text.dart';
+
+bool _monetColorsEnabled(BuildContext context) {
+  try {
+    return context.select<Settings, bool>((s) => s.monetColorEnabled);
+  } on ProviderNotFoundException {
+    return true;
+  }
+}
+
+bool _threadedCommentsEnabled(BuildContext context) {
+  try {
+    return context.select<Settings, bool>((s) => s.commentThreaded);
+  } on ProviderNotFoundException {
+    return false;
+  }
+}
 
 /// 一条评论，按 TiebaFrosted 的楼层卡片排版：
 ///
@@ -39,6 +57,8 @@ class CommentTile extends StatelessWidget {
     this.showReplies = true,
     this.style = CommentStyle.card,
     this.spacing = 1,
+    this.threadedStyle,
+    this.isCommentBlocked,
   });
 
   final Comment comment;
@@ -70,6 +90,12 @@ class CommentTile extends StatelessWidget {
   /// 一级评论的排版；楼中楼里的单条回复固定用小卡片。
   final CommentStyle style;
 
+  /// 外层列表可将 `commentThreaded` 订阅提升到循环外并传入，缺省时窄订阅该字段。
+  final bool? threadedStyle;
+
+  /// 线程预览里用于静默隐藏被屏蔽回复的判定（与详情页的屏蔽规则一致）。
+  final bool Function(Comment comment)? isCommentBlocked;
+
   /// 评论区松紧（设置里的「行距与留白」，1.0 是默认那套）。
   ///
   /// 只缩放**纵向**的楼间距与楼内留白；字号、头像与横向内边距都不动，
@@ -80,12 +106,15 @@ class CommentTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final threaded = threadedStyle ?? _threadedCommentsEnabled(context);
     // 楼中楼里的单条回复保持小卡片，只有一级评论跟随「评论区样式」。
-    if (style == CommentStyle.merged && !nested) return _buildMerged(context);
-    return _buildCard(context);
+    if (style == CommentStyle.merged && !nested) {
+      return _buildMerged(context, threaded: threaded);
+    }
+    return _buildCard(context, threaded: threaded);
   }
 
-  Widget _buildCard(BuildContext context) {
+  Widget _buildCard(BuildContext context, {required bool threaded}) {
     final nameStyle = context.tuneText(
       AppTextStyle.subheadline,
       FontCategory.author,
@@ -101,6 +130,7 @@ class CommentTile extends StatelessWidget {
                 context.colorScheme,
                 context.surfaceLevel.next,
                 isM3: context.isM3,
+                monetEnabled: _monetColorsEnabled(context),
               )
             : null,
         padding: EdgeInsets.fromLTRB(
@@ -128,7 +158,7 @@ class CommentTile extends StatelessWidget {
               ],
             ),
             SizedBox(height: (nested ? 6 : 8) * spacing),
-            _content(context),
+            _content(context, threaded: threaded),
             SizedBox(height: 4 * spacing),
             _actions(context),
           ],
@@ -139,7 +169,7 @@ class CommentTile extends StatelessWidget {
 
   /// 融合样式：没有卡片底，头像、昵称、正文、时间与点赞顺排，楼中楼收成一条圆角横条。
   /// 字号与卡片样式及主微博保持同一套层级（主微博 16pt > 评论 15pt > 楼中楼 14pt > 元信息 12pt）。
-  Widget _buildMerged(BuildContext context) {
+  Widget _buildMerged(BuildContext context, {required bool threaded}) {
     final scheme = context.colorScheme;
     final meta = _metaText();
     final replyTotal = comment.replyCount > 0
@@ -175,7 +205,12 @@ class CommentTile extends StatelessWidget {
                 children: [
                   _nameRow(context, showMeta: false, nameStyle: nameStyle),
                   SizedBox(height: 5 * spacing),
-                  _content(context, bodyStyle: bodyStyle, inlineReplies: false),
+                  _content(
+                    context,
+                    bodyStyle: bodyStyle,
+                    inlineReplies: false,
+                    threaded: threaded,
+                  ),
                   SizedBox(height: 6 * spacing),
                   Row(
                     children: [
@@ -215,13 +250,20 @@ class CommentTile extends StatelessWidget {
                     // 与卡片样式同一份楼中楼预览：最多三行回复 +「查看全部 N 条回复」。
                     // 只拉到计数、还没拉到预览时，退回原来那条「查看全部」横条。
                     if (comment.replies.isNotEmpty)
-                      _ReplyBlock(
-                        replies: comment.replies,
-                        total: replyTotal,
-                        authorId: authorId,
-                        onOpenReplies: onOpenReplies,
-                        level: SurfaceLevel.page,
-                      )
+                      if (threaded)
+                        ThreadedPreviewList(
+                          rootComment: comment,
+                          onTap: onOpenReplies,
+                          isCommentBlocked: isCommentBlocked,
+                        )
+                      else
+                        _ReplyBlock(
+                          replies: comment.replies,
+                          total: replyTotal,
+                          authorId: authorId,
+                          onOpenReplies: onOpenReplies,
+                          level: SurfaceLevel.page,
+                        )
                     else if (onOpenReplies != null)
                       _RepliesBar(
                         total: replyTotal,
@@ -360,6 +402,7 @@ class CommentTile extends StatelessWidget {
     BuildContext context, {
     TextStyle? bodyStyle,
     bool inlineReplies = true,
+    bool threaded = false,
   }) {
     final scheme = context.colorScheme;
     final style =
@@ -412,12 +455,19 @@ class CommentTile extends StatelessWidget {
             !nested &&
             comment.replies.isNotEmpty) ...[
           const SizedBox(height: 8),
-          _ReplyBlock(
-            replies: comment.replies,
-            total: comment.replyCount,
-            authorId: authorId,
-            onOpenReplies: onOpenReplies,
-          ),
+          if (threaded)
+            ThreadedPreviewList(
+              rootComment: comment,
+              onTap: onOpenReplies,
+              isCommentBlocked: isCommentBlocked,
+            )
+          else
+            _ReplyBlock(
+              replies: comment.replies,
+              total: comment.replyCount,
+              authorId: authorId,
+              onOpenReplies: onOpenReplies,
+            ),
         ] else if (showReplies &&
             inlineReplies &&
             !nested &&
@@ -594,7 +644,13 @@ Color subPostMonetFill(
   ColorScheme scheme, {
   SurfaceLevel level = SurfaceLevel.card,
   bool isM3 = false,
-}) => monetSubPostSurface(scheme, level.next, isM3: isM3);
+  bool monetEnabled = true,
+}) => monetSubPostSurface(
+  scheme,
+  level.next,
+  isM3: isM3,
+  monetEnabled: monetEnabled,
+);
 
 /// 楼中楼卡片的形状：圆角 + 中性细描边（磨砂面感，不再用主色勾边）。
 /// 横条与展开后的块共用，保证是同一个面。
@@ -642,6 +698,7 @@ class _ReplyBlock extends StatelessWidget {
             scheme,
             level: level,
             isM3: context.isM3,
+            monetEnabled: _monetColorsEnabled(context),
           );
           final shape = replyCardShape(scheme);
           final bodyStyle = context.tuneText(
@@ -945,6 +1002,7 @@ class _RepliesBar extends StatelessWidget {
       scheme,
       level: level,
       isM3: context.isM3,
+      monetEnabled: _monetColorsEnabled(context),
     );
     final shape = replyCardShape(scheme);
     return SizedBox(
@@ -966,6 +1024,187 @@ class _RepliesBar extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// 多轨线程竖线色：固定中性灰 / 主题单色细线（浅 / 深 / OLED 纯黑均清晰克制）。
+Color threadRailColor(BuildContext context, {bool highlighted = false}) {
+  final scheme = context.colorScheme;
+  if (highlighted) {
+    return scheme.primary.withValues(alpha: 0.68);
+  }
+  final dark = scheme.brightness == Brightness.dark;
+  return scheme.outlineVariant.withValues(alpha: dark ? 0.72 : 0.88);
+}
+
+/// 一级评论里的线程式楼中楼预览：用多轨细竖线表达父子层级，
+/// 点击整块进入该楼层的全部回复页。
+class ThreadedPreviewList extends StatelessWidget {
+  const ThreadedPreviewList({
+    super.key,
+    required this.rootComment,
+    this.isCommentBlocked,
+    this.onTap,
+  });
+
+  final Comment rootComment;
+  final bool Function(Comment comment)? isCommentBlocked;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final wide = MediaQuery.sizeOf(context).width >= 520;
+    final rows = CommentTreeBuilder.buildPreviewThreadRows(
+      previewComments: rootComment.replies,
+      rootCommentId: rootComment.id,
+      rootAuthor: rootComment.user,
+      limit: 6,
+      maxDepth: wide ? 5 : 4,
+      isBlocked: isCommentBlocked,
+    );
+    final total = rootComment.replyCount > 0
+        ? rootComment.replyCount
+        : rootComment.replies.length;
+    final railColor = threadRailColor(context);
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (var i = 0; i < rows.length; i++)
+            _PreviewThreadLine(
+              row: rows[i],
+              railColor: railColor,
+              isLast: i == rows.length - 1 && total <= rows.length,
+            ),
+          if (total > rows.length || rows.isEmpty)
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(
+                    width: 10,
+                    child: Center(
+                      child: Container(width: 1.5, color: railColor),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Padding(
+                      padding: EdgeInsets.only(
+                        top: rows.isNotEmpty ? 4 : 2,
+                        bottom: 2,
+                      ),
+                      child: Text(
+                        total > 0 ? '查看全部 $total 条回复 ›' : '查看全部回复 ›',
+                        style: AppTextStyle.footnote
+                            .of(context, emphasized: true)
+                            .copyWith(color: scheme.primary),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PreviewThreadLine extends StatelessWidget {
+  const _PreviewThreadLine({
+    required this.row,
+    required this.railColor,
+    required this.isLast,
+  });
+
+  final PreviewThreadRow row;
+  final Color railColor;
+  final bool isLast;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final child = row.comment;
+    final body = child.plainText;
+    final displayText = body.isNotEmpty
+        ? (child.pics.isNotEmpty ? '$body [图片]' : body)
+        : (child.pics.isNotEmpty ? '[图片]' : '');
+    final baseStyle = context.tuneText(
+      AppTextStyle.footnote,
+      FontCategory.subcomment,
+      height: 1.4,
+      color: scheme.onSurface,
+    );
+    final user = child.user;
+    final displayName = remarkNameOf(
+      context,
+      user?.id ?? '',
+      user?.name.isNotEmpty == true ? user!.name : '评论',
+    );
+    final replyTo = child.reply?.user;
+
+    // 至少保留 1 根根竖线，表达「属于当前主评的子回复」；每深一级增加 1 根细竖线。
+    final railCount = row.depth + 1;
+
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var i = 0; i < railCount; i++)
+            SizedBox(
+              width: 10,
+              child: Center(child: Container(width: 1.5, color: railColor)),
+            ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Padding(
+              padding: EdgeInsets.only(top: 2, bottom: isLast ? 2 : 5),
+              child: Text.rich(
+                TextSpan(
+                  style: baseStyle,
+                  children: [
+                    TextSpan(
+                      text: displayName,
+                      style: context.tuneText(
+                        AppTextStyle.footnote,
+                        FontCategory.author,
+                        emphasized: true,
+                        height: 1.4,
+                        color: scheme.primary,
+                      ),
+                    ),
+                    if (row.isFloorOwner)
+                      TextSpan(
+                        text: ' [楼主]',
+                        style: AppTextStyle.caption1
+                            .of(context, emphasized: true)
+                            .copyWith(color: scheme.primary),
+                      ),
+                    if (row.showReplyTo && replyTo != null)
+                      TextSpan(
+                        text:
+                            ' ▸ ${remarkNameOf(context, replyTo.id, replyTo.name)}'
+                            '${row.replyToIsFloorOwner ? ' [楼主]' : ''}',
+                        style: baseStyle.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    TextSpan(text: '：$displayText'),
+                  ],
+                ),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

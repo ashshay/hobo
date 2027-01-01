@@ -70,6 +70,8 @@ class _HoboAppState extends State<HoboApp> {
   late final HueCycleDriver _hue;
   Color? _monetLight;
   Color? _monetDark;
+  bool _monetLoading = false;
+  bool _monetTried = false;
 
   /// 从自定义背景图取到的浅 / 深两档 Monet 种子；种子色变过就重算一次。
   ({int light, int dark})? _imageMonetSeeds;
@@ -92,7 +94,14 @@ class _HoboAppState extends State<HoboApp> {
   /// Android 12+ 从壁纸取色（Monet）。取不到就继续用 prism 的默认蓝。
   Future<void> _loadMonet() async {
     // dynamic_color 只有 Android 实现；iOS 没有系统壁纸取色，直接保持默认强调色。
-    if (!hoboRuntimeIsAndroid) return;
+    if (!hoboRuntimeIsAndroid ||
+        !widget.settings.monetColorEnabled ||
+        _monetLoading ||
+        _monetTried) {
+      return;
+    }
+    _monetLoading = true;
+    _monetTried = true;
     try {
       final seeds = await DynamicColorPlugin.getSystemSeeds();
       if (!mounted || seeds == null) return;
@@ -106,6 +115,8 @@ class _HoboAppState extends State<HoboApp> {
       });
     } on Object {
       // 旧系统或非 Android：没有壁纸取色，保持默认强调色。
+    } finally {
+      _monetLoading = false;
     }
   }
 
@@ -163,8 +174,17 @@ class _HoboAppState extends State<HoboApp> {
   void _onSettingsChanged() {
     _refreshImageMonet();
     _syncHueCycle();
-    if (!widget.settings.backgroundMonet) _seedTriedPath = '';
+    if (!widget.settings.monetColorEnabled ||
+        !widget.settings.backgroundMonet) {
+      _seedTriedPath = '';
+    }
     _ensureBackgroundSeed();
+    if (widget.settings.monetColorEnabled &&
+        !_monetTried &&
+        _monetLight == null &&
+        _monetDark == null) {
+      unawaited(_loadMonet());
+    }
     _syncPredictiveBackState();
   }
 
@@ -195,7 +215,8 @@ class _HoboAppState extends State<HoboApp> {
   void _ensureBackgroundSeed() {
     final settings = widget.settings;
     final path = settings.backgroundImagePath;
-    if (!settings.backgroundMonet ||
+    if (!settings.monetColorEnabled ||
+        !settings.backgroundMonet ||
         settings.backgroundSeed != 0 ||
         !storedImageExists(path) ||
         _seedTriedPath == path) {
@@ -215,6 +236,7 @@ class _HoboAppState extends State<HoboApp> {
 
   /// 背景图取色是否在生效：开关开着、图片还在本地、种子也取到了。
   bool _imageMonetActive(Settings settings) =>
+      settings.monetColorEnabled &&
       settings.backgroundMonet &&
       storedImageExists(settings.backgroundImagePath) &&
       _imageMonetSeeds != null;
@@ -227,6 +249,7 @@ class _HoboAppState extends State<HoboApp> {
     final contrastLevel = settings.contrastLevel;
     final m3Glass = settings.m3GlassConfig;
     final configured = settings.accentColor;
+    final monetEnabled = settings.monetColorEnabled;
     final style = settings.activeColorStyle;
     final backdrop = storedImageExists(settings.backgroundImagePath);
     final imageMonetActive = _imageMonetActive(settings);
@@ -250,11 +273,15 @@ class _HoboAppState extends State<HoboApp> {
       argb = dark ? seeds.dark : seeds.light;
       exactAccent = Color(argb);
     } else {
-      final monet = dark ? _monetDark : _monetLight;
+      final monet = monetEnabled ? (dark ? _monetDark : _monetLight) : null;
       // 默认（0）时优先跟随系统壁纸取色，并且直接拿 Monet 那一档当强调色。
       argb = configured == 0 && monet != null
           ? monet.toARGB32()
-          : accentArgbAt(configured, dark: dark);
+          : accentArgbAt(
+              configured,
+              dark: dark,
+              monetEnabled: monetEnabled,
+            );
       exactAccent = configured == 0 ? monet : null;
     }
     // 字号与字重由 PrismApp 的独立作用域驱动，不放进 ThemeData 缓存键，

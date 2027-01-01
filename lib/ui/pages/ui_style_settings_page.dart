@@ -62,7 +62,12 @@ class _UiStyleSettingsPageState extends State<UiStyleSettingsPage> {
 
   String _accentSummary(Settings settings) {
     final label = _accentLabel(settings.accentColor);
-    if (settings.backgroundMonet &&
+    if (!settings.monetColorEnabled) {
+      return settings.accentColor == 0
+          ? '默认强调色 · Monet 取色已关闭'
+          : '$label · Monet 取色已关闭';
+    }
+    if (settings.backgroundMonetActive &&
         settings.backgroundSeed != 0 &&
         storedImageExists(settings.backgroundImagePath)) {
       return '$label · 当前由背景图 Monet 覆盖';
@@ -243,6 +248,18 @@ class _UiStyleSettingsPageState extends State<UiStyleSettingsPage> {
                 leading: const GlyphIcon(SettingsGlyphs.colorSwatch, size: 20),
                 showChevron: true,
                 onPressed: () => _pickAccent(settings),
+              ),
+              HoboRow(
+                title: 'Monet 取色总开关',
+                subtitle: settings.monetColorEnabled
+                    ? '允许从系统壁纸、背景图与微博底色生成动态配色'
+                    : '已全部关闭：改用固定强调色与中性底色',
+                leading: const GlyphIcon(SettingsGlyphs.colorSwatch, size: 20),
+                trailing: Switch(
+                  key: const ValueKey('monet-color-switch'),
+                  value: settings.monetColorEnabled,
+                  onChanged: settings.applyMonetColorEnabled,
+                ),
               ),
               HoboRow(
                 title: '自定义调色盘',

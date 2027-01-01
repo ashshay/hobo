@@ -39,16 +39,13 @@ object MotionPhotoPacker {
         val (mp4File, shouldDelete) = ensureMp4(videoFile, cacheDir)
         try {
             if (mp4File.length() <= 0L) error("实况视频文件为空")
-            val rawMp4 = mp4File.readBytes()
             // moov 必须落在 mdat 之前：微博给的实况视频是 moov-at-end（边下边播的排法），
             // 相册解析动态照片时只看头部一小段，moov 在尾部就直接放弃、退化成普通照片。
-            val fastStart = makeFastStart(rawMp4)
             // OPPO（ColorOS 相册）还要求两样私货：moov 里的 `lpex` box，以及文件末尾的
             // `uuid` 尾巴（cameralbum! + 43 字节 tail）。缺一则只当普通 JPEG。
-            val withLpex = insertOppoLpexBox(fastStart)
+            val withLpex = prepareVideoBytes(mp4File)
             val trailer = buildOppoTrailer(System.currentTimeMillis())
-            val videoBytes = withLpex + trailer
-            val videoLength = videoBytes.size.toLong()
+            val videoLength = withLpex.size.toLong() + trailer.size
             // 所有从文件尾回退定位视频起点的字段（GCamera:MicroVideoOffset、
             // Container:Directory 视频项 Item:Length、OpCamera:VideoLength）必须统一使用
             // 最终写出的完整视频字节数（含末尾 uuid box），回退后才能准确落在 `ftyp` 起点。
@@ -62,16 +59,25 @@ object MotionPhotoPacker {
             val mpfProbe = injectMpfIntojpeg(patchedJpeg, 0)
             val finalJpeg = injectMpfIntojpeg(
                 patchedJpeg,
-                mpfProbe.size + videoBytes.size,
+                mpfProbe.size + videoLength.toInt(),
             )
             output.write(finalJpeg)
-            output.write(videoBytes)
+            // 分段写出，避免 `withLpex + trailer` 再复制一整份视频字节。
+            output.write(withLpex)
+            output.write(trailer)
             output.flush()
         } finally {
             if (shouldDelete && mp4File.exists()) {
                 mp4File.delete()
             }
         }
+    }
+
+    /// 低端机内存有限：把整段读入、faststart 重排与 lpex 注入拆在独立作用域里，
+    /// 让上一份大数组尽早失去引用，避免同时保留三四份完整视频副本。
+    private fun prepareVideoBytes(mp4File: File): ByteArray {
+        val fastStart = makeFastStart(mp4File.readBytes())
+        return insertOppoLpexBox(fastStart)
     }
 
     /**

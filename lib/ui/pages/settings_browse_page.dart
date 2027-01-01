@@ -352,11 +352,15 @@ class _SettingsBrowsePageState extends State<SettingsBrowsePage> {
               ),
               HoboRow(
                 title: '微博底色跟随 Monet',
-                subtitle: '按主题取色给微博列表与详情页铺一层淡淡的主色底',
+                subtitle: settings.monetColorEnabled
+                    ? '按主题取色给微博列表与详情页铺一层淡淡的主色底'
+                    : '已被「Monet 取色总开关」关闭',
                 leading: const GlyphIcon(HoboGlyphs.palette, size: 20),
                 trailing: Switch(
-                  value: settings.statusColorsMonet,
-                  onChanged: settings.applyStatusColorsMonet,
+                  value: settings.statusColorsMonetActive,
+                  onChanged: settings.monetColorEnabled
+                      ? settings.applyStatusColorsMonet
+                      : null,
                 ),
               ),
               HoboRow(

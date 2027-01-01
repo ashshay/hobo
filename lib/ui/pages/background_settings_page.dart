@@ -222,15 +222,19 @@ class _BackgroundSettingsPageState extends State<BackgroundSettingsPage> {
                   title: '从背景图 Monet 取色',
                   subtitle: !hasImage
                       ? '先选择一张背景图，再开启从图中取色'
+                      : !settings.monetColorEnabled
+                      ? '已被「Monet 取色总开关」关闭'
                       : '用背景图的主色生成整套界面配色；关闭后回到当前强调色',
                   leading: const GlyphIcon(SettingsGlyphs.colorSwatch, size: 20),
                   trailing: Switch(
                     key: const ValueKey('background-monet-switch'),
-                    value: settings.backgroundMonet,
-                    onChanged: hasImage ? settings.applyBackgroundMonet : null,
+                    value: settings.backgroundMonetActive,
+                    onChanged: hasImage && settings.monetColorEnabled
+                        ? settings.applyBackgroundMonet
+                        : null,
                   ),
                 ),
-                if (hasImage && settings.backgroundMonet)
+                if (hasImage && settings.backgroundMonetActive)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 2, 16, 14),
                     child: seeds == null

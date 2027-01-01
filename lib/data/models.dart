@@ -1728,11 +1728,15 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
     extra: promotedSuperTopic,
   );
   final titleText = (o.obj('title')?.str('text') ?? '').trim();
+  final mark = o.str('mark').toLowerCase();
   final isTop =
       o.intOf('mblogtype') == 1 ||
+      o.intOf('mblogtype') == 2 ||
       o.intOf('isTop') == 1 ||
       o.boolean('is_top') ||
-      titleText == '置顶';
+      mark.contains('followtop') ||
+      mark.contains('topweibo') ||
+      titleText.contains('置顶');
   final isPaid =
       o.boolean('is_paid') ||
       o.intOf('is_paid') == 1 ||
@@ -2869,6 +2873,8 @@ class Comment {
       rootId.isNotEmpty && rootId != '0' && rootId != id;
 
   Comment copyWith({
+    String? rootId,
+    Comment? reply,
     bool? liked,
     int? likes,
     List<Comment>? replies,
@@ -2881,12 +2887,12 @@ class Comment {
     return Comment(
       id: id,
       textHtml: textHtml,
-      rootId: rootId,
+      rootId: rootId ?? this.rootId,
       user: user,
       createdAt: createdAt,
       likes: likes ?? this.likes,
       liked: liked ?? this.liked,
-      reply: reply,
+      reply: reply ?? this.reply,
       replies: replies ?? this.replies,
       replyCount: replyCount ?? this.replyCount,
       source: source,
@@ -3804,16 +3810,30 @@ bool _shouldSkipPromoted(Map<String, dynamic> o, String? allowPromotedUid) {
   return authorId != allowPromotedUid;
 }
 
-List<Status> statusesOf(List<dynamic>? arr, {String? allowPromotedUid}) {
+List<Status> statusesOf(
+  List<dynamic>? arr, {
+  String? allowPromotedUid,
+  bool preserveFollowedPromoted = false,
+}) {
   if (arr == null) return const [];
   final items = <Status>[];
   for (final item in arr) {
     final o = jObj(item);
-    if (o == null || _shouldSkipPromoted(o, allowPromotedUid)) continue;
+    if (o == null) continue;
+    if (_shouldSkipPromoted(o, allowPromotedUid) &&
+        !(preserveFollowedPromoted && _isFollowedAuthor(o))) {
+      continue;
+    }
     final status = Status.from(o);
     if (status != null) items.add(status);
   }
   return items;
+}
+
+bool _isFollowedAuthor(Map<String, dynamic> o) {
+  final user = o.obj('user');
+  if (user == null) return false;
+  return user.boolean('following') || user.boolean('special_follow');
 }
 
 /// 热搜榜条目：广告位的 `itemid` 带 `is_ad_pos`，整条跳过，排名自然顺延。

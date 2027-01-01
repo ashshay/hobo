@@ -43,6 +43,7 @@ class _SettingsPalettePageState extends State<SettingsPalettePage> {
     final seed = accentArgbAt(
       settings.accentColor,
       dark: Theme.of(context).brightness == Brightness.dark,
+      monetEnabled: settings.monetColorEnabled,
     );
     final hsv = hsvFromArgb(seed);
     _hue = hsv.hue;

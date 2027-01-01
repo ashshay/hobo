@@ -243,7 +243,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
                 ),
               ),
             ),
-      body: _buildBody(context),
+      body: Builder(builder: _buildBody),
     );
   }
 
@@ -558,16 +558,17 @@ class _HistoryPageState extends State<HistoryPage> {
               message: '换个关键词或筛选类型试试',
               icon: HoboGlyphs.clock,
             )
-          : ListView.separated(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                pageTopInset(context),
-                16,
-                pageBottomInset(context),
-              ),
-              itemCount: visible.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 8),
-              itemBuilder: (context, index) {
+          : Builder(
+              builder: (context) => ListView.separated(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  pageTopInset(context),
+                  16,
+                  pageBottomInset(context),
+                ),
+                itemCount: visible.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 8),
+                itemBuilder: (context, index) {
                             final item = visible[index];
                             return HoboCard(
                               onPressed: () =>
@@ -664,6 +665,7 @@ class _HistoryPageState extends State<HistoryPage> {
                               ),
                             );
                           },
+              ),
             ),
     );
   }
@@ -827,16 +829,17 @@ class _DraftsPageState extends State<DraftsPage> {
               message: '切换其他分类查看',
               icon: HoboGlyphs.edit,
             )
-          : ListView.separated(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                pageTopInset(context),
-                16,
-                pageBottomInset(context),
-              ),
-              itemCount: visible.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 8),
-              itemBuilder: (context, index) {
+          : Builder(
+              builder: (context) => ListView.separated(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  pageTopInset(context),
+                  16,
+                  pageBottomInset(context),
+                ),
+                itemCount: visible.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 8),
+                itemBuilder: (context, index) {
                             final draft = visible[index];
                             final hasText = draft.text.trim().isNotEmpty;
                             final hasImages = draft.images.isNotEmpty;
@@ -972,6 +975,7 @@ class _DraftsPageState extends State<DraftsPage> {
                               ),
                             );
                           },
+              ),
             ),
     );
   }

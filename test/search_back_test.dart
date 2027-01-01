@@ -7,6 +7,7 @@ library;
 
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hobo/data/follow_tags.dart';
@@ -55,6 +56,13 @@ class _FakeRepo extends Repo {
   }) async => const FeedPage([], null);
 
   @override
+  Future<FeedPage> discoverFeed(
+    DiscoverChannel channel, {
+    String? sinceId,
+    bool force = false,
+  }) async => const FeedPage([], null);
+
+  @override
   Future<List<TopicItem>> searchTopics(
     String query, {
     int page = 1,
@@ -83,31 +91,41 @@ void main() {
     if (dir.existsSync()) dir.deleteSync(recursive: true);
   });
 
-  Widget host(Widget child) => MultiProvider(
-    providers: [
-      Provider<Store>.value(value: store),
-      ChangeNotifierProvider<Settings>.value(value: settings),
-      ChangeNotifierProvider<FollowTags>.value(value: tags),
-      ChangeNotifierProvider<Repo>.value(value: repo),
-      ChangeNotifierProvider<ChromeController>(create: (_) => ChromeController()),
-    ],
-    child: MediaQuery(
-      data: const MediaQueryData(
-        size: Size(412, 915),
-        padding: EdgeInsets.only(top: 44, bottom: 24),
-        viewPadding: EdgeInsets.only(top: 44, bottom: 24),
-      ),
-      child: PrismApp(
-        theme: hoboTheme(brightness: Brightness.light, accentArgb: 0),
-        localizationsDelegates: HoboUiLocalizations.delegates,
-        supportedLocales: const [Locale('zh', 'CN')],
-        locale: const Locale('zh', 'CN'),
-        builder: (context, inner) => ViewScope(
-          size: const Size(412, 915),
-          isMobile: true,
-          child: inner ?? const SizedBox.shrink(),
+  Widget host(Widget child) => Builder(
+    builder: (context) => MediaQuery.fromView(
+      view: View.of(context),
+      child: Builder(
+        builder: (context) => MultiProvider(
+          providers: [
+            Provider<Store>.value(value: store),
+            ChangeNotifierProvider<Settings>.value(value: settings),
+            ChangeNotifierProvider<FollowTags>.value(value: tags),
+            ChangeNotifierProvider<Repo>.value(value: repo),
+            ChangeNotifierProvider<ChromeController>(
+              create: (_) => ChromeController(),
+            ),
+          ],
+          child: MediaQuery(
+            data: MediaQueryData(
+              size: const Size(412, 915),
+              padding: const EdgeInsets.only(top: 44, bottom: 24),
+              viewPadding: const EdgeInsets.only(top: 44, bottom: 24),
+              viewInsets: MediaQuery.viewInsetsOf(context),
+            ),
+            child: PrismApp(
+              theme: hoboTheme(brightness: Brightness.light, accentArgb: 0),
+              localizationsDelegates: HoboUiLocalizations.delegates,
+              supportedLocales: const [Locale('zh', 'CN')],
+              locale: const Locale('zh', 'CN'),
+              builder: (context, inner) => ViewScope(
+                size: const Size(412, 915),
+                isMobile: true,
+                child: inner ?? const SizedBox.shrink(),
+              ),
+              home: child,
+            ),
+          ),
         ),
-        home: child,
       ),
     ),
   );
@@ -136,6 +154,89 @@ void main() {
       ),
       findsOneWidget,
     );
+  });
+
+  testWidgets('发现页搜索框开着时点热搜，上一页键盘收起不会把结果页自动退回', (
+    tester,
+  ) async {
+    await tester.pumpWidget(host(const SearchPage(showBack: false)));
+    await tester.pumpAndSettle();
+    addTearDown(tester.view.reset);
+
+    await tester.tap(find.byKey(const ValueKey('discover-search-button')));
+    await tester.pumpAndSettle();
+    final discoverField = tester.widget<EditableText>(
+      find.byType(EditableText),
+    );
+    expect(discoverField.focusNode.hasFocus, isTrue);
+
+    // 发现页搜索框唤起键盘；随后键盘还开着就点热搜，推入结果页。
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(HotRankRow),
+        matching: find.text('测试热搜一号'),
+      ),
+    );
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchPage), findsOneWidget);
+    expect(find.byType(SearchPage, skipOffstage: false), findsNWidgets(2));
+
+    // 真机上键盘是逐帧落下的：新结果页会先看到仍为正的 inset，再看到 0。
+    tester.view.viewInsets = const FakeViewPadding(bottom: 180);
+    await tester.pump();
+    tester.view.viewInsets = const FakeViewPadding();
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byType(SearchPage),
+      findsOneWidget,
+      reason: '结果页不能被上一页收起的键盘误判后自动退回热搜列表',
+    );
+    expect(find.byKey(const ValueKey('discover-tab-capsule')), findsNothing);
+    expect(find.text('没有找到「测试热搜一号」'), findsOneWidget);
+  });
+
+  testWidgets('键盘提交搜索后主动收键盘，不会把搜索结果一并清空', (tester) async {
+    await tester.pumpWidget(host(const SearchPage()));
+    await tester.pumpAndSettle();
+    addTearDown(tester.view.reset);
+
+    await tester.tap(find.byKey(const ValueKey('discover-search-button')));
+    await tester.pumpAndSettle();
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pump();
+    await tester.pump();
+
+    await tester.enterText(find.byType(EditableText), '测试关键词');
+    await tester.pump();
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
+    tester.view.viewInsets = const FakeViewPadding();
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('discover-tab-capsule')), findsNothing);
+    expect(find.text('没有找到「测试关键词」'), findsOneWidget);
+  });
+
+  testWidgets('系统返回只收起键盘时，仍按原逻辑收起搜索框', (tester) async {
+    await tester.pumpWidget(host(const SearchPage()));
+    await tester.pumpAndSettle();
+    addTearDown(tester.view.reset);
+
+    await tester.tap(find.byKey(const ValueKey('discover-search-button')));
+    await tester.pumpAndSettle();
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pump();
+    await tester.pump();
+    tester.view.viewInsets = const FakeViewPadding();
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('discover-search-field')), findsNothing);
+    expect(find.byKey(const ValueKey('discover-tab-capsule')), findsOneWidget);
   });
 
   testWidgets('顶栏搜索直达：打开即展开并聚焦搜索框，不显示热搜 / 推荐博文胶囊', (

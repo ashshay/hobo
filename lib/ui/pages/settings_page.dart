@@ -520,7 +520,7 @@ String _backgroundSummary(Settings settings, String? uid) {
   }
   final parts = <String>[
     if (hasBg) '背景模糊 ${settings.backgroundBlur}',
-    if (hasBg && settings.backgroundMonet)
+    if (hasBg && settings.backgroundMonetActive)
       (settings.backgroundSeed != 0 ? 'Monet 取色' : '取色中'),
     if (hasCover) '已设个人头图',
   ];
@@ -562,7 +562,9 @@ String _browseSummary(Settings settings) {
 }
 
 String _commentSummary(Settings settings) =>
-    '${settings.commentStyle.label} · 行距与留白 ${(settings.commentSpacing * 100).round()}%';
+    '${settings.commentStyle.label} · '
+    '${settings.commentThreaded ? '线程楼中楼' : '平铺楼中楼'} · '
+    '行距与留白 ${(settings.commentSpacing * 100).round()}%';
 
 String _interactionSummary(Settings settings) {
   final items = <String>[

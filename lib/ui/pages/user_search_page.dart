@@ -76,28 +76,30 @@ class _UserSearchPageState extends State<UserSearchPage> {
               title: '搜 $name 的微博',
               message: '输入关键词后按回车搜索 TA 发布过的历史微博',
             )
-          : StatusList(
-              controller: feed,
-              applyBlockFilter: false,
-              dockInset: false,
-              padding: EdgeInsets.fromLTRB(
-                16,
-                pageTopInset(context),
-                16,
-                pageBottomInset(context),
+          : Builder(
+              builder: (context) => StatusList(
+                controller: feed,
+                applyBlockFilter: false,
+                dockInset: false,
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  pageTopInset(context),
+                  16,
+                  pageBottomInset(context),
+                ),
+                emptyTitle: '没有找到「$_query」',
+                emptyMessage: '换个关键词试试',
+                onOpenStatus: (status) => openStatus(context, status),
+                onOpenUser: (user) => openUser(context, user),
+                onOpenImage: (pics, index) =>
+                    openImages(context, pics: pics, index: index),
+                onOpenVideo: (videos, index) =>
+                    openVideos(context, videos, index: index),
+                onLink: (url) => handleLink(context, url),
+                onOpenArticle: (article) => openArticle(context, article),
+                onEditHistory: (status) => openStatusEditHistory(context, status),
+                onLongPressStatus: (status) => showStatusActions(context, status),
               ),
-              emptyTitle: '没有找到「$_query」',
-              emptyMessage: '换个关键词试试',
-              onOpenStatus: (status) => openStatus(context, status),
-              onOpenUser: (user) => openUser(context, user),
-              onOpenImage: (pics, index) =>
-                  openImages(context, pics: pics, index: index),
-              onOpenVideo: (videos, index) =>
-                  openVideos(context, videos, index: index),
-              onLink: (url) => handleLink(context, url),
-              onOpenArticle: (article) => openArticle(context, article),
-              onEditHistory: (status) => openStatusEditHistory(context, status),
-              onLongPressStatus: (status) => showStatusActions(context, status),
             ),
     );
   }

@@ -37,6 +37,7 @@ void main() {
         ..applyDarkMode(2)
         ..applyFontScale(1.15)
         ..applyClipboardDetect(true)
+        ..applyMonetColorEnabled(false)
         ..applyDataSaverMode(DataSaverMode.cellular)
         ..applyDefaultCommentSort(CommentSort.time)
         ..applyUserRemark('1001', '老友');
@@ -94,6 +95,7 @@ void main() {
       expect(mergedSummary.draftsCount, 1);
       expect(settingsB.darkMode, 2);
       expect(settingsB.clipboardDetect, isTrue);
+      expect(settingsB.monetColorEnabled, isFalse);
       expect(settingsB.dataSaverMode, DataSaverMode.cellular);
       expect(settingsB.defaultCommentSort, CommentSort.time);
       expect(settingsB.remarkForUser('1001'), '老友');

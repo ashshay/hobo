@@ -35,18 +35,35 @@ int hueCycleArgb(int step, {required bool dark}) {
 }
 
 /// 强调色：预设值 / 自定义 ARGB / 色相缓慢循环（Jeb_）。
-int accentArgbAt(int configured, {required bool dark, DateTime? now}) {
+int accentArgbAt(
+  int configured, {
+  required bool dark,
+  DateTime? now,
+  bool monetEnabled = true,
+}) {
   if (configured == accentHueCycle) {
     return hueCycleArgb(hueCycleStepAt(now ?? DateTime.now()), dark: dark);
   }
   if (configured == 0) {
-    return (systemMonetSeed(dark: dark) ?? defaultAccent).toARGB32();
+    final seed = monetEnabled ? systemMonetSeed(dark: dark) : null;
+    return (seed ?? defaultAccent).toARGB32();
   }
   return configured | 0xFF000000;
 }
 
-Color accentColorAt(int configured, {required bool dark, DateTime? now}) =>
-    Color(accentArgbAt(configured, dark: dark, now: now));
+Color accentColorAt(
+  int configured, {
+  required bool dark,
+  DateTime? now,
+  bool monetEnabled = true,
+}) => Color(
+  accentArgbAt(
+    configured,
+    dark: dark,
+    now: now,
+    monetEnabled: monetEnabled,
+  ),
+);
 
 /// HSV → 0xAARRGGBB；[hue] 接受任意实数，会规整到一圈之内。
 ///
@@ -197,9 +214,11 @@ Color monetSubPostSurface(
   ColorScheme scheme,
   SurfaceLevel level, {
   bool isM3 = false,
+  bool monetEnabled = true,
 }) {
   final dark = scheme.brightness == Brightness.dark;
   final base = dark ? scheme.surfaceContainerHighest : scheme.surfaceBright;
+  if (!monetEnabled) return base;
   final alpha = dark
       ? (isM3 ? 0.16 : 0.20)
       : (isM3 ? 0.24 : 0.30);

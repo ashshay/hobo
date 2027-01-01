@@ -146,7 +146,7 @@ void main() {
       controller.dispose();
     });
 
-    test('跨度超出自动补齐页数时保留断档游标，点击 loadGap 继续补齐直到衔接', () async {
+    test('跨度超过旧的自动补齐上限时，刷新仍一次补齐到旧列表', () async {
       final pages = <String?, FeedPage>{
         null: FeedPage([_status('900')], 'p2'),
         'p2': FeedPage([_status('800')], 'p3'),
@@ -164,11 +164,44 @@ void main() {
       controller.restore([_status('100'), _status('50')], cursor: 'old_bottom');
 
       await controller.refresh();
-      expect(controller.hasGap, isTrue);
-      expect(controller.gapBeforeId, '100');
+      expect(controller.hasGap, isFalse);
       expect(
         controller.items.map((s) => s.id).toList(),
-        ['900', '800', '700', '600', '500', '400', '100', '50'],
+        ['900', '800', '700', '600', '500', '400', '300', '200', '100', '50'],
+      );
+      expect(controller.lastNewCount, 8);
+      expect(controller.cursor, 'old_bottom');
+      controller.dispose();
+    });
+
+    test('补齐中途失败保留断档，点击 loadGap 会继续补到衔接', () async {
+      var failOnce = true;
+      final pages = <String?, FeedPage>{
+        null: FeedPage([_status('900')], 'p2'),
+        'p2': FeedPage([_status('800')], 'p3'),
+        'p3': FeedPage([_status('700')], 'p4'),
+        'p4': FeedPage([_status('600')], 'p5'),
+        'p5': FeedPage([_status('500')], 'p6'),
+        'p6': FeedPage([_status('400')], 'p7'),
+        'p7': FeedPage([_status('300')], 'p8'),
+        'p8': FeedPage([_status('200')], 'p9'),
+        'p9': FeedPage([_status('100')], 'p10'),
+      };
+      final controller = FeedController((cursor, {required force}) async {
+        if (failOnce && cursor == 'p3') {
+          failOnce = false;
+          throw Exception('network');
+        }
+        return pages[cursor] ?? const FeedPage([], null);
+      }, keepPreviousOnRefresh: true);
+      controller.restore([_status('100'), _status('50')], cursor: 'old_bottom');
+
+      await controller.refresh();
+      expect(controller.hasGap, isTrue);
+      expect(controller.gapCursor, 'p3');
+      expect(
+        controller.items.map((s) => s.id).toList(),
+        ['900', '800', '100', '50'],
       );
 
       await controller.loadGap();

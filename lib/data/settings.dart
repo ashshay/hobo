@@ -474,6 +474,7 @@ class Settings extends ChangeNotifier {
   /// 分类排版微调（博主名 / 正文 / 转发 / 评论 / 楼中楼），与 [_fontScale] 相乘生效。
   Map<FontCategory, FontTuning> _fontTuning = defaultFontTuning;
   int _accentColor = 0;
+  bool _monetColorEnabled = true;
   int _mainTab = 0;
   FeedTabSelection _feedTab = const FeedTabSelection(FeedTabItem.follow);
   String _feedTabKey = 'follow';
@@ -544,6 +545,9 @@ class Settings extends ChangeNotifier {
 
   /// 评论区排版：卡片或融合（与 TiebaFrosted 的评论区样式同一套排法）。
   CommentStyle _commentStyle = CommentStyle.card;
+
+  /// 楼中楼是否使用多轨线程式排布（与 Bifu 同步，默认开启）。
+  bool _commentThreaded = true;
 
   /// 评论区松紧：等比缩放楼间距与楼内留白，1.0 就是默认那套。
   double _commentSpacing = 1;
@@ -709,6 +713,7 @@ class Settings extends ChangeNotifier {
     );
     _fontTuning = decodeFontTuning(_readStringOrNull('font_tuning'));
     _accentColor = _readInt('accent_color', 0);
+    _monetColorEnabled = _readBool('monet_color_enabled', true);
     _mainTab = _readInt('main_tab', 0);
     final item = FeedTabItem.fromKey(
       _readStringOrNull('feed_tab'),
@@ -850,6 +855,7 @@ class Settings extends ChangeNotifier {
     );
     _confirmLike = _readBool('confirm_like', false);
     _commentStyle = CommentStyle.fromKey(_readStringOrNull('comment_style'));
+    _commentThreaded = _readBool('comment_threaded', true);
     _commentSpacing = normalizeCommentSpacing(
       _readDouble('comment_spacing', 1),
     );
@@ -977,6 +983,7 @@ class Settings extends ChangeNotifier {
   FontTuning tuningOf(FontCategory category) =>
       _fontTuning[category] ?? const FontTuning();
   int get accentColor => _accentColor;
+  bool get monetColorEnabled => _monetColorEnabled;
   int get mainTab => _mainTab;
   FeedTabSelection get feedTab => _feedTab;
   String get feedTabKey => _feedTabKey;
@@ -1007,6 +1014,9 @@ class Settings extends ChangeNotifier {
   StatusDisplayStyle get statusDisplayStyle => _statusDisplayStyle;
   bool get flatStatusStyle => _statusDisplayStyle == StatusDisplayStyle.flat;
   bool get statusColorsMonet => _statusColorsMonet;
+
+  /// 微博底色取色的最终生效值：总开关关闭时，子开关保留但不再生效。
+  bool get statusColorsMonetActive => _monetColorEnabled && _statusColorsMonet;
   String get localFollowUid => _localFollowUid;
   bool get localMode => _localMode;
   bool get nearbyCustom => _nearbyCustom;
@@ -1049,6 +1059,9 @@ class Settings extends ChangeNotifier {
   String get backgroundImagePath => _backgroundImagePath;
   int get backgroundBlur => _backgroundBlur;
   bool get backgroundMonet => _backgroundMonet;
+
+  /// 背景图取色的最终生效值：总开关关闭时保留子开关，但不再取色或覆盖强调色。
+  bool get backgroundMonetActive => _monetColorEnabled && _backgroundMonet;
   int get backgroundSeed => _backgroundSeed;
   bool get backgroundSeedFailed => _backgroundSeedFailed;
 
@@ -1092,6 +1105,9 @@ class Settings extends ChangeNotifier {
   bool get monetCards => activeColorStyle == ColorStyle.tinted;
   bool get confirmLike => _confirmLike;
   CommentStyle get commentStyle => _commentStyle;
+
+  /// 楼中楼是否使用线程式排布；关闭后保持原来的平铺回复列表。
+  bool get commentThreaded => _commentThreaded;
 
   /// 评论区松紧倍数（0.7–1.6），1.0 是默认间距。
   double get commentSpacing => _commentSpacing;
@@ -1644,6 +1660,13 @@ class Settings extends ChangeNotifier {
     notifyListeners();
   }
 
+  void applyCommentThreaded(bool value) {
+    if (_commentThreaded == value) return;
+    _commentThreaded = value;
+    _prefs.setBool('comment_threaded', value);
+    notifyListeners();
+  }
+
   /// 改评论区松紧：按 5% 取整后落盘，1.0 与默认完全一致。
   void applyCommentSpacing(double value) {
     final next = normalizeCommentSpacing(value);
@@ -2021,6 +2044,15 @@ class Settings extends ChangeNotifier {
         : (argb | 0xFF000000);
     _accentColor = normalized;
     _prefs.setInt('accent_color', normalized);
+    notifyListeners();
+  }
+
+  /// 所有 Monet 取色的总开关。关掉后保留各个子开关与已选强调色，
+  /// 只停止系统壁纸取色、背景图取色与微博底色取色的生效。
+  void applyMonetColorEnabled(bool value) {
+    if (_monetColorEnabled == value) return;
+    _monetColorEnabled = value;
+    _prefs.setBool('monet_color_enabled', value);
     notifyListeners();
   }
 

@@ -29,6 +29,7 @@ class _FakeGroupRepo extends Repo {
   final Completer<List<FollowGroup>> groupsCompleter;
   int friendsCalls = 0;
   final List<String> groupFeedCalls = [];
+  final List<models.FeedPage> friendsPages = [];
 
   @override
   Future<List<FollowGroup>> followGroups({bool force = false}) async {
@@ -40,6 +41,7 @@ class _FakeGroupRepo extends Repo {
   @override
   Future<models.FeedPage> friends({String? maxId, bool force = false}) async {
     friendsCalls++;
+    if (friendsPages.isNotEmpty) return friendsPages.removeAt(0);
     return const models.FeedPage([], null);
   }
 
@@ -268,6 +270,61 @@ void main() {
 
     expect(currentLabel(), '数码');
     expect(repo.friendsCalls, 0);
+  });
+
+  testWidgets('冷启动恢复关注流快照后自动增量刷新，只把快照头之后的新微博插到上方', (
+    tester,
+  ) async {
+    store.saveSession('SUB=test-sub', uid: '42');
+    settings
+      ..applyFeedTab(const FeedTabSelection(FeedTabItem.follow))
+      ..applyFeedTabKey(FeedTabItem.follow.key);
+    const oldStatus = Status(
+      id: 'old',
+      mid: 'old',
+      textHtml: '上次看到的微博',
+      createdAt: '2026-12-30 12:00:00',
+      source: '',
+    );
+    const newStatus = Status(
+      id: 'new',
+      mid: 'new',
+      textHtml: '冷启动后补拉的新微博',
+      createdAt: '2026-12-31 12:00:00',
+      source: '',
+    );
+    store.saveFeedSnapshot(
+      '42',
+      FeedTabItem.follow.key,
+      const FeedSnapshot(
+        items: [oldStatus],
+        anchorId: 'old',
+        index: 0,
+        offset: 0,
+        cursor: 'c1',
+        headId: 'old',
+      ),
+    );
+
+    final groups = Completer<List<FollowGroup>>()..complete(const []);
+    final repo = _FakeGroupRepo(
+      store: store,
+      settings: settings,
+      followTags: tags,
+      groupsCompleter: groups,
+    )..friendsPages.add(
+        const models.FeedPage([newStatus, oldStatus], null),
+      );
+    addTearDown(repo.dispose);
+
+    await tester.pumpWidget(_host(settings, store, tags, repo, const FeedPage()));
+    await tester.pump();
+    expect(find.text('上次看到的微博'), findsOneWidget);
+
+    await tester.pumpAndSettle();
+    expect(repo.friendsCalls, 1);
+    expect(find.text('冷启动后补拉的新微博'), findsOneWidget);
+    expect(find.text('上次看到的微博'), findsOneWidget);
   });
 
   testWidgets('冷启动尚无分组列表缓存时也用上次分组占位，网络返回后无跳转动画', (

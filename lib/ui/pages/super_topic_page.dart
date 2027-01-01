@@ -263,7 +263,10 @@ class _SuperTopicScreenState extends State<SuperTopicScreen>
                   children: [
                     for (var i = 0; i < tabs.length; i++)
                       _mounted.contains(tabs[i].containerId)
-                          ? _pageFor(tabs[i], isM3: true)
+                          ? Builder(
+                              builder: (bodyContext) =>
+                                  _pageFor(bodyContext, tabs[i], isM3: true),
+                            )
                           : const SizedBox.shrink(),
                   ],
                 ),
@@ -278,7 +281,10 @@ class _SuperTopicScreenState extends State<SuperTopicScreen>
             children: [
               for (var i = 0; i < tabs.length; i++)
                 _mounted.contains(tabs[i].containerId)
-                    ? _pageFor(tabs[i], isM3: false)
+                    ? Builder(
+                        builder: (bodyContext) =>
+                            _pageFor(bodyContext, tabs[i], isM3: false),
+                      )
                     : const SizedBox.shrink(),
             ],
           );
@@ -293,6 +299,16 @@ class _SuperTopicScreenState extends State<SuperTopicScreen>
               leading: const HoboBackButton(),
               size: M3AppBarSize.medium,
               actions: [
+                if (info != null)
+                  IconButton(
+                    onPressed: () => openSuperTopicSearch(
+                      context,
+                      containerId: widget.containerId,
+                      title: info.title,
+                    ),
+                    tooltip: '超话内搜索',
+                    icon: const GlyphIcon(Glyphs.search, size: 20),
+                  ),
                 IconButton(
                   onPressed: _refreshCurrent,
                   tooltip: '刷新',
@@ -310,6 +326,16 @@ class _SuperTopicScreenState extends State<SuperTopicScreen>
       title: titleText,
       leading: const HoboBackButton(),
       actions: [
+        if (info != null)
+          IconButton(
+            onPressed: () => openSuperTopicSearch(
+              context,
+              containerId: widget.containerId,
+              title: info.title,
+            ),
+            tooltip: '超话内搜索',
+            icon: const GlyphIcon(Glyphs.search, size: 20),
+          ),
         IconButton(
           onPressed: _refreshCurrent,
           tooltip: '刷新',
@@ -340,7 +366,11 @@ class _SuperTopicScreenState extends State<SuperTopicScreen>
     );
   }
 
-  Widget _pageFor(SuperTopicTab tab, {required bool isM3}) {
+  Widget _pageFor(
+    BuildContext context,
+    SuperTopicTab tab, {
+    required bool isM3,
+  }) {
     final info = _info;
     final repo = context.read<Repo>();
     final checkedIn =

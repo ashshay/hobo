@@ -38,6 +38,7 @@ class _FeedPageState extends State<FeedPage>
   final Map<String, ScrollController> _scrolls = {};
   final Map<String, GlobalKey<StatusListState>> _listKeys = {};
   final Set<String> _restoredKeys = {};
+  final Set<String> _autoRefreshedKeys = {};
 
   /// 从磁盘快照恢复时记下的锚点（停在哪条微博、项内偏移多少）。
   final Map<String, ({String id, int offset})> _snapshotAnchors = {};
@@ -445,6 +446,7 @@ class _FeedPageState extends State<FeedPage>
           page: snapshot.page,
           atEnd: snapshot.atEnd,
           pageStarts: snapshot.pageStarts,
+          headId: snapshot.headId,
         );
         _snapshotAnchors[key] = (
           id: snapshot.anchorId,
@@ -624,7 +626,10 @@ class _FeedPageState extends State<FeedPage>
       offset = saved.offset.toDouble();
     }
     if (index < 0) return;
-    if (index == 0 && offset <= 0) return;
+    if (index == 0 && offset <= 0) {
+      _maybeAutoRefreshRestored(key, controller);
+      return;
+    }
     // 分隔条要露在顶端，落点按这一项的开头算（而不是上次滚到一半的偏移）。
     if (markerId != null) offset = 0;
 
@@ -645,6 +650,23 @@ class _FeedPageState extends State<FeedPage>
       } finally {
         _restoring = false;
       }
+      _maybeAutoRefreshRestored(key, controller);
+    });
+  }
+
+  /// 冷启动从本地快照恢复关注流后，等续看位置落稳，再自动向最新做一次完整
+  /// 增量刷新。首帧仍直接显示快照，不等待网络；刷新只把快照头之后的新微博
+  /// 插到上方，旧内容继续保留。
+  void _maybeAutoRefreshRestored(String key, FeedController controller) {
+    if (!mounted ||
+        key != FeedTabItem.follow.key ||
+        !_snapshotAnchors.containsKey(key) ||
+        !_autoRefreshedKeys.add(key)) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || controller.loading || controller.refreshing) return;
+      unawaited(_refreshCurrent(key));
     });
   }
 
@@ -728,6 +750,7 @@ class _FeedPageState extends State<FeedPage>
         page: controller.page,
         atEnd: savedAtEnd,
         pageStarts: sliceStarts,
+        headId: controller.knownNewestId ?? items.first.id,
       ),
     );
   }

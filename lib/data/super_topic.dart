@@ -238,6 +238,23 @@ List<SuperTopicTab> defaultSuperTopicTabs(String baseContainerId) {
   ];
 }
 
+/// 把「超话标题 + 关键词」拼成微博搜索能识别的超话内检索串。
+///
+/// 微博帖子里的超话标记是 `#超话名超话#`（例如 `#数码超话#`），
+/// 搜索接口没有单独的「超话内搜索」容器，沿用官方网页端做法用该标记限定范围。
+String superTopicPostSearchQuery(String title, String keyword) {
+  final cleanKeyword = keyword.trim();
+  if (cleanKeyword.isEmpty) return '';
+  var cleanTitle = title
+      .replaceFirst(RegExp(r'^(?:【超话】|\[超话\])\s*'), '')
+      .replaceAll(RegExp(r'^#+|#+$'), '')
+      .replaceAll('\u00a0', ' ')
+      .trim();
+  if (cleanTitle.isEmpty) return cleanKeyword;
+  if (!cleanTitle.endsWith('超话')) cleanTitle = '$cleanTitle超话';
+  return '#$cleanTitle# $cleanKeyword';
+}
+
 SuperTopicTabKind superTopicTabKind(String containerId, [String channelId = '']) {
   final lower = containerId.toLowerCase();
   if (lower.endsWith('_-_feed') || channelId == 'feed') {

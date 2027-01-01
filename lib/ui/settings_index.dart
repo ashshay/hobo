@@ -70,8 +70,8 @@ const List<SettingsSearchEntry> settingsSearchIndex = [
   SettingsSearchEntry(
     title: '强调色',
     section: '主题与外观',
-    subtitle: '选择整套界面的主强调色，支持自定义十六进制与 Monet 壁纸色',
-    keywords: ['qds', 'qzd', 'ys', '强调色', '主题色', '颜色', '换色', 'monet', 'jeb'],
+    subtitle: '选择整套界面的主强调色，支持自定义十六进制与 Monet 壁纸色；可一键关闭全部 Monet 取色',
+    keywords: ['qds', 'qzd', 'ys', '强调色', '主题色', '颜色', '换色', 'monet', 'jeb', '关闭取色'],
     onOpen: openUiStyleSettings,
   ),
   SettingsSearchEntry(
@@ -456,8 +456,8 @@ const List<SettingsSearchEntry> settingsSearchIndex = [
   SettingsSearchEntry(
     title: '评论区样式',
     section: '内容与体验',
-    subtitle: '卡片 / 融合版式切换，附实时预览',
-    keywords: ['plq', 'ys', '评论', '样式', '卡片', '融合', '预览', '评论区'],
+    subtitle: '卡片 / 融合版式、线程式 / 平铺楼中楼切换，附实时预览',
+    keywords: ['plq', 'ys', '评论', '样式', '卡片', '融合', '线程', '平铺', '楼中楼', '预览', '评论区'],
     onOpen: openSettingsComment,
   ),
   SettingsSearchEntry(

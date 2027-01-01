@@ -77,6 +77,7 @@ void main() {
           cursor: 'c99',
           page: 3,
           atEnd: true,
+          headId: 's2',
         ),
       );
       store.saveFeedSnapshot(
@@ -94,6 +95,7 @@ void main() {
       expect(read.cursor, 'c99');
       expect(read.page, 3);
       expect(read.atEnd, isTrue);
+      expect(read.headId, 's2');
       expect(read.items[1].user?.name, 'alice');
       expect(read.items[1].media.single.pic?.large, contains('/large/p.jpg'));
 
@@ -135,6 +137,36 @@ void main() {
     await controller.loadMore();
     expect(calls, 1);
     expect(seenCursor, 'c1');
+    controller.dispose();
+  });
+
+  test('刷新以快照头标记为界，只把之后的新微博算新增', () async {
+    final controller = FeedController(
+      (cursor, {required force}) async => FeedPage([
+        _status('n3', '新3'),
+        _status('n2', '新2'),
+        _status('head', '上次最新'),
+        _status('old1', '切片上方的旧微博'),
+      ], 'c_more'),
+      keepPreviousOnRefresh: true,
+      supportsReverseBrowse: true,
+      reverseBrowseEnabled: () => false,
+    );
+    controller.restore([
+      _status('old2', '切片旧2'),
+      _status('old3', '切片旧3'),
+    ], cursor: 'bottom', headId: 'head');
+
+    await controller.refresh();
+
+    expect(
+      controller.items.map((s) => s.id).toList(),
+      ['n3', 'n2', 'head', 'old1', 'old2', 'old3'],
+    );
+    expect(controller.lastNewCount, 2);
+    expect(controller.newItemsDividerBeforeId, 'head');
+    expect(controller.hasGap, isFalse);
+    expect(controller.knownNewestId, 'n3');
     controller.dispose();
   });
 
