@@ -245,17 +245,47 @@ class _FeedPageState extends State<FeedPage>
     await _refreshCurrent(key);
   }
 
-  /// 刷新当前栏目到最新，成功后清掉旧标记并记下新的浏览位置。
+  /// 刷新当前栏目到最新，成功后清掉旧标记、记下新的浏览位置并给出轻量结果提示。
   Future<void> _refreshCurrent(String key) async {
     final controller = _controllers[key];
     if (controller == null) return;
+    await _refreshAndNotify(controller, key);
+  }
+
+  /// 统一处理下拉刷新与点按回顶刷新的后置流程：
+  /// 非空列表刷新失败时弹错误提示（避免静默吞错），成功时清理旧标记、落盘并提示新增条数。
+  Future<void> _refreshAndNotify(FeedController controller, String key) async {
+    if (controller.loading ||
+        controller.refreshing ||
+        controller.loadingMore ||
+        controller.loadingGap) {
+      return;
+    }
+    final hadItems = controller.items.isNotEmpty;
     await _refreshWithAnchor(controller, key);
     if (!mounted) return;
-    if (controller.error != null) return;
+    if (controller.error != null) {
+      if (hadItems) {
+        showHoboToast(
+          context,
+          '刷新失败：${controller.error}',
+          level: BannerLevel.error,
+        );
+      }
+      return;
+    }
+    // 刷新到最新以后，旧的「上次刷到这里」就没有意义了。
     _clearLastReadMarker(key);
-    if (mounted) {
-      _snapshotSignatures.remove(key);
-      _saveTab(key);
+    _snapshotSignatures.remove(key);
+    _saveTab(key);
+    if (hadItems) {
+      final added = controller.lastRefreshNewCount;
+      final message = added > 0
+          ? (controller.hasGap
+                ? '已拉取 $added 条新微博，中间仍有未读'
+                : '更新了 $added 条新微博')
+          : '已是最新微博';
+      showHoboToast(context, message);
     }
   }
 
@@ -292,7 +322,7 @@ class _FeedPageState extends State<FeedPage>
   /// 下滑藏起顶栏与底栏，上滑或到顶重新露出。
   /// 连续同向滑动累计超过阈值再切换，避免手指微抖反复触发显隐动画。
   void _handleScroll(double delta, bool atTop) {
-    _scheduleSave();
+    _scheduleSave(reset: delta == 0);
     final activeScroll = _scrolls[_activeTabKey];
     final under =
         activeScroll != null &&
@@ -495,6 +525,8 @@ class _FeedPageState extends State<FeedPage>
         return FeedController(
           (cursor, {required force}) =>
               repo.friends(maxId: cursor, force: force),
+          gapLoader: (cursor, {required force, required count}) =>
+              repo.friends(maxId: cursor, force: force, count: count),
           keepPreviousOnRefresh: true,
           supportsReverseBrowse: true,
           reverseBrowseEnabled: () => _settings?.reverseBrowse ?? false,
@@ -564,6 +596,8 @@ class _FeedPageState extends State<FeedPage>
         final gid = selection.group?.gid ?? '';
         return FeedController(
           (cursor, {required force}) => repo.groupFeed(gid, maxId: cursor),
+          gapLoader: (cursor, {required force, required count}) =>
+              repo.groupFeed(gid, maxId: cursor, count: count),
           keepPreviousOnRefresh: true,
           supportsReverseBrowse: true,
           reverseBrowseEnabled: () => _settings?.reverseBrowse ?? false,
@@ -672,7 +706,8 @@ class _FeedPageState extends State<FeedPage>
 
   String _owner() => _repo?.session?.uid ?? '';
 
-  void _scheduleSave() {
+  void _scheduleSave({bool reset = true}) {
+    if (!reset && (_saveTimer?.isActive ?? false)) return;
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(milliseconds: 700), _saveAnchor);
   }
@@ -680,7 +715,10 @@ class _FeedPageState extends State<FeedPage>
   static const _snapshotMaxItems = 60;
   static const _snapshotLeadItems = 15;
 
-  void _saveAnchor() => _saveTab(_activeTabKey);
+  void _saveAnchor() {
+    _saveTimer = null;
+    _saveTab(_activeTabKey);
+  }
 
   /// 记下某个栏目此刻的锚点，并把当前列表 / 游标一起存成续看快照。
   void _saveTab(String key) {
@@ -1187,12 +1225,10 @@ class _FeedPageState extends State<FeedPage>
           : (guest ? '登录后内容会更全' : '下拉刷新试试'),
       onRefresh: () async {
         context.read<ChromeController>().setHidden(false);
-        final controller = _controllerFor(tab);
-        await _refreshWithAnchor(controller, tab.key);
+        await _refreshAndNotify(_controllerFor(tab), tab.key);
+      },
+      onAfterLoadGap: () {
         if (!mounted) return;
-        if (controller.error != null) return;
-        // 刷新到最新以后，旧的「上次刷到这里」就没有意义了。
-        _clearLastReadMarker(tab.key);
         _snapshotSignatures.remove(tab.key);
         _saveTab(tab.key);
       },

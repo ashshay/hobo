@@ -4,12 +4,15 @@ import 'package:provider/provider.dart';
 
 import '../data/font_scale.dart';
 import '../data/settings.dart';
+import 'widgets/status_style_scope.dart';
 
 /// 把分类排版设置接到文字上：字号按倍数缩放，行距按全局行高倍率缩放，字重按档位覆盖。
 extension HoboFontTuning on BuildContext {
   /// 只在该分类的配置变化时重建调用方，拖动别的分类不会牵动整页。
   /// 独立组件单测未注入 [Settings] 时安全退回默认配置。
   FontTuning fontTuningOf(FontCategory category) {
+    final scoped = StatusStyleScope.maybeOf(this);
+    if (scoped != null) return scoped.tuningOf(category);
     try {
       return select<Settings, FontTuning>(
         (settings) => settings.tuningOf(category),
@@ -21,6 +24,8 @@ extension HoboFontTuning on BuildContext {
 
   /// 读取全局行距倍率；独立组件单测未注入 [Settings] 时安全退回 `1.0`。
   double lineHeightScale() {
+    final scoped = StatusStyleScope.maybeOf(this);
+    if (scoped != null) return scoped.lineHeightScale;
     try {
       return select<Settings, double>((settings) => settings.lineHeightScale);
     } on ProviderNotFoundException {

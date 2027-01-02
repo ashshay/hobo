@@ -4,6 +4,8 @@
 /// `Set-Cookie` 往回调，所以不能只存一个 `Cookie` 头字符串。
 library;
 
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 
 import '../platform_support.dart';
@@ -12,23 +14,34 @@ const weiboCnDomain = '.weibo.cn';
 const weiboComDomain = '.weibo.com';
 const passportCnDomain = 'passport.weibo.cn';
 
+String _stripLeadingDots(String domain) {
+  var start = 0;
+  while (start < domain.length && domain.codeUnitAt(start) == 0x2E) {
+    start++;
+  }
+  return start == 0 ? domain : domain.substring(start);
+}
+
 abstract final class CookieVault {
   static const MethodChannel _channel = MethodChannel('hobo/cookies');
 
-  static bool isWeibo(String host) =>
-      host == 'weibo.cn' ||
-      host.endsWith('.weibo.cn') ||
-      host == 'weibo.com' ||
-      host.endsWith('.weibo.com') ||
-      host == 'sina.cn' ||
-      host.endsWith('.sina.cn') ||
-      host == 'sina.com.cn' ||
-      host.endsWith('.sina.com.cn');
+  static bool isWeibo(String host) {
+    final lower = _stripLeadingDots(host.trim().toLowerCase());
+    if (lower.isEmpty) return false;
+    return lower == 'weibo.cn' ||
+        lower.endsWith('.weibo.cn') ||
+        lower == 'weibo.com' ||
+        lower.endsWith('.weibo.com') ||
+        lower == 'sina.cn' ||
+        lower.endsWith('.sina.cn') ||
+        lower == 'sina.com.cn' ||
+        lower.endsWith('.sina.com.cn');
+  }
 
   /// 把 `Cookie` 头拆成「一行一条」。
   static List<String> parseHeader(String header) => header
       .split(';')
-      .map((line) => line.trim())
+      .map((line) => line.replaceAll('\r', '').replaceAll('\n', '').trim())
       .where((line) => line.contains('='))
       .toList();
 
@@ -41,10 +54,29 @@ abstract final class CookieVault {
   ]) {
     final lines = parseHeader(header);
     if (lines.isEmpty) return const {};
-    return {domain: lines.join('\n')};
+    return {domain.toLowerCase(): lines.join('\n')};
   }
 
-  /// 把一次响应里的 `Set-Cookie` 合进表：同名覆盖，空值或 `Max-Age<=0` 视为删除。
+  static bool _isExpiredAttr(String attr) {
+    final lower = attr.toLowerCase();
+    if (lower.startsWith('max-age=')) {
+      final seconds = int.tryParse(attr.substring('max-age='.length).trim());
+      return (seconds ?? 1) <= 0;
+    }
+    if (lower.startsWith('expires=')) {
+      final dateStr = attr.substring('expires='.length).trim();
+      if (dateStr.contains('1970')) return true;
+      try {
+        final parsed = HttpDate.parse(dateStr);
+        return !parsed.isAfter(DateTime.now().toUtc());
+      } on Object {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  /// 把一次响应里的 `Set-Cookie` 合进表：同名覆盖，空值或 `Max-Age<=0`/已过期 `Expires` 视为删除。
   static Map<String, String> absorb(
     Map<String, String> cookies,
     Uri? url,
@@ -52,43 +84,52 @@ abstract final class CookieVault {
   ) {
     if (setCookies.isEmpty) return cookies;
     final out = Map<String, String>.from(cookies);
+    final requestHost = url?.host.trim().toLowerCase() ?? '';
     for (final raw in setCookies) {
       final parts = raw.split(';');
       final pair = parts.first.trim();
       final index = pair.indexOf('=');
       if (index <= 0) continue;
-      final name = pair.substring(0, index).trim();
-      final value = pair.substring(index + 1).trim();
+      final name = pair
+          .substring(0, index)
+          .replaceAll('\r', '')
+          .replaceAll('\n', '')
+          .trim();
+      final value = pair
+          .substring(index + 1)
+          .replaceAll('\r', '')
+          .replaceAll('\n', '')
+          .trim();
+      if (name.isEmpty) continue;
       String? domain;
       for (final part in parts.skip(1)) {
         final attr = part.trim();
         if (attr.toLowerCase().startsWith('domain=')) {
-          final rawDomain = attr.substring('domain='.length).trim();
-          final bare = rawDomain.replaceFirst(RegExp(r'^\.+'), '');
+          final rawDomain = attr.substring('domain='.length).trim().toLowerCase();
+          final bare = _stripLeadingDots(rawDomain);
           domain = bare.isEmpty ? null : '.$bare';
           break;
         }
       }
-      domain ??= url?.host.isEmpty == false ? '.${url!.host}' : null;
+      // 若指定了 Domain 且请求 host 已知，仅允许同域或微博家族内（weibo.cn/weibo.com/sina）互通，阻止第三方跨站注入。
+      if (domain != null &&
+          requestHost.isNotEmpty &&
+          !matches(domain, requestHost) &&
+          !(isWeibo(requestHost) && isWeibo(domain))) {
+        continue;
+      }
+      domain ??= requestHost.isNotEmpty ? '.$requestHost' : null;
       if (domain == null) continue;
       final expired =
           value.isEmpty ||
-          parts.any((part) {
-            final attr = part.trim();
-            if (attr.toLowerCase().startsWith('max-age=')) {
-              final seconds = int.tryParse(attr.substring('max-age='.length));
-              return (seconds ?? 1) <= 0;
-            }
-            return attr.toLowerCase().startsWith('expires=') &&
-                attr.contains('1970');
-          });
+          parts.skip(1).any((part) => _isExpiredAttr(part.trim()));
       final lines = (out[domain] ?? '')
           .split('\n')
           .where((line) => line.trim().isNotEmpty)
           .toList();
+      final lowerName = name.toLowerCase();
       lines.removeWhere(
-        (line) =>
-            line.split('=').first.trim().toLowerCase() == name.toLowerCase(),
+        (line) => line.split('=').first.trim().toLowerCase() == lowerName,
       );
       if (!expired) lines.add('$name=$value');
       if (lines.isEmpty) {
@@ -118,48 +159,11 @@ abstract final class CookieVault {
     return joinHeader(merged.entries.map((e) => '${e.key}=${e.value}'));
   }
 
-  /// 认证用请求头：按 host 拼，缺 `SUB` / `SUBP` 再从表里其它微博域补上。
-  static String authHeader(Map<String, String> cookies, String host) {
-    if (cookies.isEmpty) return '';
-    final merged = <String, String>{};
-    void absorbLines(String domain) {
-      for (final line in (cookies[domain] ?? '').split('\n')) {
-        final index = line.indexOf('=');
-        if (index <= 0) continue;
-        merged[line.substring(0, index).trim()] = line
-            .substring(index + 1)
-            .trim();
-      }
-    }
-
-    final matched = cookies.keys.where((d) => matches(d, host)).toList()
-      ..sort((a, b) => a.length.compareTo(b.length));
-    for (final domain in matched) {
-      absorbLines(domain);
-    }
-    for (final name in const ['SUB', 'SUBP']) {
-      if ((merged[name] ?? '').isNotEmpty) continue;
-      final candidates =
-          cookies.keys.where((d) => isWeibo(d) && !matches(d, host)).toList()
-            ..sort((a, b) => b.length.compareTo(a.length));
-      for (final domain in candidates) {
-        final has = (cookies[domain] ?? '').split('\n').any((line) {
-          final index = line.indexOf('=');
-          if (index <= 0) return false;
-          return line.substring(0, index).trim() == name &&
-              line.substring(index + 1).trim().isNotEmpty;
-        });
-        if (has) {
-          absorbLines(domain);
-          break;
-        }
-      }
-    }
-    return joinHeader(merged.entries.map((e) => '${e.key}=${e.value}'));
-  }
-
-  /// 桌面端请求头：保留目标域自身的 cookie，仅在缺 `SUB` / `SUBP` / `ALF` 时补。
-  static String desktopAuthHeader(Map<String, String> cookies, String host) {
+  static String _authHeaderWithFallback(
+    Map<String, String> cookies,
+    String host,
+    Set<String> fallbackKeys,
+  ) {
     if (cookies.isEmpty) return '';
     final merged = <String, String>{};
     void absorbDomain(String domain, [Set<String>? onlyIfMissing]) {
@@ -181,15 +185,25 @@ abstract final class CookieVault {
     for (final domain in matched) {
       absorbDomain(domain);
     }
-    const authKeys = {'SUB', 'SUBP', 'ALF'};
-    final others =
-        cookies.keys.where((d) => isWeibo(d) && !matches(d, host)).toList()
-          ..sort((a, b) => b.length.compareTo(a.length));
-    for (final domain in others) {
-      absorbDomain(domain, authKeys);
+    final needsFallback = fallbackKeys.any((k) => (merged[k] ?? '').isEmpty);
+    if (needsFallback) {
+      final others =
+          cookies.keys.where((d) => isWeibo(d) && !matches(d, host)).toList()
+            ..sort((a, b) => b.length.compareTo(a.length));
+      for (final domain in others) {
+        absorbDomain(domain, fallbackKeys);
+      }
     }
     return joinHeader(merged.entries.map((e) => '${e.key}=${e.value}'));
   }
+
+  /// 认证用请求头：按 host 拼，缺 `SUB` / `SUBP` 时仅补这两项，不覆写目标域其它 cookie。
+  static String authHeader(Map<String, String> cookies, String host) =>
+      _authHeaderWithFallback(cookies, host, const {'SUB', 'SUBP'});
+
+  /// 桌面端请求头：保留目标域自身的 cookie，仅在缺 `SUB` / `SUBP` / `ALF` 时补。
+  static String desktopAuthHeader(Map<String, String> cookies, String host) =>
+      _authHeaderWithFallback(cookies, host, const {'SUB', 'SUBP', 'ALF'});
 
   /// 读取指定 host 下某个 cookie 的当前值。
   static String? cookieValue(
@@ -199,14 +213,14 @@ abstract final class CookieVault {
   ) {
     if (cookies.isEmpty) return null;
     String? found;
+    final lowerName = name.toLowerCase();
     final matched = cookies.keys.where((d) => matches(d, host)).toList()
       ..sort((a, b) => a.length.compareTo(b.length));
     for (final domain in matched) {
       for (final line in (cookies[domain] ?? '').split('\n')) {
         final index = line.indexOf('=');
         if (index <= 0) continue;
-        if (line.substring(0, index).trim().toLowerCase() ==
-            name.toLowerCase()) {
+        if (line.substring(0, index).trim().toLowerCase() == lowerName) {
           final value = line.substring(index + 1).trim();
           found = value.isEmpty ? null : value;
         }
@@ -215,10 +229,12 @@ abstract final class CookieVault {
     return found;
   }
 
+  /// RFC 6265 域名匹配：精确匹配或带点边界子域匹配，拒绝空域与后缀伪造（如 `evilweibo.cn`）。
   static bool matches(String domain, String host) {
-    final bare = domain.replaceFirst(RegExp(r'^\.+'), '');
-    return host.toLowerCase() == bare.toLowerCase() ||
-        host.toLowerCase().endsWith(domain.toLowerCase());
+    final bare = _stripLeadingDots(domain.trim().toLowerCase());
+    final h = host.trim().toLowerCase();
+    if (bare.isEmpty || h.isEmpty) return false;
+    return h == bare || h.endsWith('.$bare');
   }
 
   /// 整表灌进 WebView：先清空再逐条设置（切号 / 登录 / 恢复账号态用）。

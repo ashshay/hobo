@@ -93,9 +93,20 @@ class _HoboRefreshState extends State<HoboRefresh>
       ..forward();
   }
 
-  bool _onScroll(ScrollNotification notification) {
-    if (notification.metrics.axis == Axis.vertical) {
-      _atTop = notification.metrics.extentBefore <= 0;
+  void _updateTopFromMetrics(ScrollMetrics metrics) {
+    if (metrics.axis != Axis.vertical) return;
+    _atTop = metrics.extentBefore <= 0;
+    if (!_atTop && _tracking) {
+      _tracking = false;
+      if (_pull > 0) _animateTo(0);
+    }
+  }
+
+  bool _onNotification(Notification notification) {
+    if (notification is ScrollNotification) {
+      _updateTopFromMetrics(notification.metrics);
+    } else if (notification is ScrollMetricsNotification) {
+      _updateTopFromMetrics(notification.metrics);
     }
     return false;
   }
@@ -157,8 +168,8 @@ class _HoboRefreshState extends State<HoboRefresh>
     return Stack(
       children: [
         Positioned.fill(
-          child: NotificationListener<ScrollNotification>(
-            onNotification: _onScroll,
+          child: NotificationListener<Notification>(
+            onNotification: _onNotification,
             child: Listener(
               onPointerDown: _onPointerDown,
               onPointerMove: _onPointerMove,

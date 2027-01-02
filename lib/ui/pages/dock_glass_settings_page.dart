@@ -180,13 +180,34 @@ class _DockGlassSettingsPageState extends State<DockGlassSettingsPage> {
                       children: const [
                         _PreviewHint(),
                         SizedBox(height: 10),
-                        _TextContrastPreviewCard(),
+                        _TextPreviewCard(
+                          title: '如何在高通透液态玻璃与清晰微博阅读之间取得平衡？',
+                          body:
+                              '将磨砂设为 0% 时，底栏如同纯透明水晶镜片，背后每一行正文与配图都会清晰透出并在边缘产生强烈曲率弯折；若经常在纯文字时间线浏览，可将磨砂轻拉到 15%–30% 获得更柔和的对比度。',
+                          footer: '转发 128 · 评论 386 · 赞 2.4万 · 刚刚',
+                          tags: [
+                            _PreviewTag(label: '液态玻璃'),
+                            _PreviewTag(label: '光学折射', color: Color(0xFF00897B)),
+                            _PreviewTag(label: '微博信息流', color: Color(0xFFE65100)),
+                          ],
+                          strongBody: true,
+                        ),
                         SizedBox(height: 12),
-                        _SecondaryArticlePreviewCard(),
+                        _TextPreviewCard.secondary,
                         SizedBox(height: 12),
-                        _ReadingSampleCard(),
+                        _TextPreviewCard(
+                          title: '长列表滚动时，为什么边缘折射比纯半透明更有层次？',
+                          body:
+                              '当彩色卡片和文字滚入底栏下缘时，光线沿圆角胶囊边缘发生曲率弯折，让悬浮底栏自然从信息流上方“浮”出来，而不是生硬地盖在内容上面。',
+                          footer: 'Hobo 客户端 · 上海 · 10 分钟前',
+                        ),
                         SizedBox(height: 12),
-                        _ClosingTextPreviewCard(),
+                        _TextPreviewCard(
+                          title: '密集文字底栏穿透测试 · 0123456789',
+                          body:
+                              '可以随时拖动下方「磨砂效果」与「玻璃折射」滑块，对比 0% 纯透明水晶质感与 20%–55% 轻雾质感在文字密集页面上的阅读舒适度。',
+                          strongBody: true,
+                        ),
                         SizedBox(height: 12),
                         _SpectrumPreviewCard(),
                         SizedBox(height: 12),
@@ -194,7 +215,7 @@ class _DockGlassSettingsPageState extends State<DockGlassSettingsPage> {
                         SizedBox(height: 12),
                         _DarkContrastPreviewCard(),
                         SizedBox(height: 12),
-                        _SecondaryArticlePreviewCard(),
+                        _TextPreviewCard.secondary,
                       ],
                     ),
                   ),
@@ -279,47 +300,70 @@ class _PreviewHint extends StatelessWidget {
   }
 }
 
-class _TextContrastPreviewCard extends StatelessWidget {
-  const _TextContrastPreviewCard();
+class _TextPreviewCard extends StatelessWidget {
+  const _TextPreviewCard({
+    required this.title,
+    required this.body,
+    this.footer,
+    this.tags = const [],
+    this.strongBody = false,
+  });
+
+  static const secondary = _TextPreviewCard(
+    title: '物理弹簧与边缘折射预览',
+    body:
+        '向上滑动即可把下方的彩虹渐变、6 色色带与深色对比卡依次移到底栏背后；左右滑动底栏或滑块时已禁用页面侧滑返回。',
+  );
+
+  final String title;
+  final String body;
+  final String? footer;
+  final List<_PreviewTag> tags;
+  final bool strongBody;
 
   @override
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
     return HoboCard(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(strongBody ? 16 : 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            '如何在高通透液态玻璃与清晰微博阅读之间取得平衡？',
+            title,
             style: AppTextStyle.headline
                 .of(context)
                 .copyWith(color: scheme.onSurface, height: 1.35),
           ),
-          const SizedBox(height: 8),
-          const Row(
-            children: [
-              _PreviewTag(label: '液态玻璃'),
-              SizedBox(width: 6),
-              _PreviewTag(label: '光学折射', color: Color(0xFF00897B)),
-              SizedBox(width: 6),
-              _PreviewTag(label: '微博信息流', color: Color(0xFFE65100)),
-            ],
-          ),
-          const SizedBox(height: 10),
+          if (tags.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                for (var i = 0; i < tags.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 6),
+                  tags[i],
+                ],
+              ],
+            ),
+          ],
+          SizedBox(height: tags.isNotEmpty ? 10 : 8),
           Text(
-            '将磨砂设为 0% 时，底栏如同纯透明水晶镜片，背后每一行正文与配图都会清晰透出并在边缘产生强烈曲率弯折；若经常在纯文字时间线浏览，可将磨砂轻拉到 15%–30% 获得更柔和的对比度。',
-            style: AppTextStyle.body
-                .of(context)
-                .copyWith(fontSize: 15, height: 1.5, color: scheme.onSurface),
+            body,
+            style: AppTextStyle.body.of(context).copyWith(
+              fontSize: strongBody ? 15 : 14.5,
+              height: strongBody ? 1.5 : 1.46,
+              color: strongBody ? scheme.onSurface : scheme.onSurfaceVariant,
+            ),
           ),
-          const SizedBox(height: 10),
-          Text(
-            '转发 128 · 评论 386 · 赞 2.4万 · 刚刚',
-            style: AppTextStyle.caption1
-                .of(context)
-                .copyWith(color: scheme.onSurfaceVariant),
-          ),
+          if (footer != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              footer!,
+              style: AppTextStyle.caption1
+                  .of(context)
+                  .copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ],
         ],
       ),
     );
@@ -346,111 +390,6 @@ class _PreviewTag extends StatelessWidget {
         style: AppTextStyle.caption2
             .of(context, emphasized: true)
             .copyWith(color: fg),
-      ),
-    );
-  }
-}
-
-class _SecondaryArticlePreviewCard extends StatelessWidget {
-  const _SecondaryArticlePreviewCard();
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = context.colorScheme;
-    return HoboCard(
-      padding: const EdgeInsets.all(14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '物理弹簧与边缘折射预览',
-            style: AppTextStyle.headline
-                .of(context)
-                .copyWith(color: scheme.onSurface, height: 1.3),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            '向上滑动即可把下方的彩虹渐变、6 色色带与深色对比卡依次移到底栏背后；左右滑动底栏或滑块时已禁用页面侧滑返回。',
-            style: AppTextStyle.body
-                .of(context)
-                .copyWith(
-                  fontSize: 14,
-                  height: 1.45,
-                  color: scheme.onSurfaceVariant,
-                ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ReadingSampleCard extends StatelessWidget {
-  const _ReadingSampleCard();
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = context.colorScheme;
-    return HoboCard(
-      padding: const EdgeInsets.all(15),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '长列表滚动时，为什么边缘折射比纯半透明更有层次？',
-            style: AppTextStyle.headline
-                .of(context)
-                .copyWith(color: scheme.onSurface, height: 1.35),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '当彩色卡片和文字滚入底栏下缘时，光线沿圆角胶囊边缘发生曲率弯折，让悬浮底栏自然从信息流上方“浮”出来，而不是生硬地盖在内容上面。',
-            style: AppTextStyle.body
-                .of(context)
-                .copyWith(
-                  fontSize: 14.5,
-                  height: 1.48,
-                  color: scheme.onSurfaceVariant,
-                ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Hobo 客户端 · 上海 · 10 分钟前',
-            style: AppTextStyle.caption1
-                .of(context)
-                .copyWith(color: scheme.onSurfaceVariant),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ClosingTextPreviewCard extends StatelessWidget {
-  const _ClosingTextPreviewCard();
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = context.colorScheme;
-    return HoboCard(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '密集文字底栏穿透测试 · 0123456789',
-            style: AppTextStyle.headline
-                .of(context)
-                .copyWith(color: scheme.onSurface, height: 1.35),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '可以随时拖动下方「磨砂效果」与「玻璃折射」滑块，对比 0% 纯透明水晶质感与 20%–55% 轻雾质感在文字密集页面上的阅读舒适度。',
-            style: AppTextStyle.body
-                .of(context)
-                .copyWith(fontSize: 15, height: 1.5, color: scheme.onSurface),
-          ),
-        ],
       ),
     );
   }

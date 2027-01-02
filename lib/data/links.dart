@@ -6,17 +6,24 @@ import 'super_topic_id.dart';
 
 const _weiboMobile = 'https://m.weibo.cn';
 
+final _digitsOnly = RegExp(r'^\d+$');
+final _edgeSlashes = RegExp(r'^/+|/+$');
+final _rawSchemePrefix = RegExp(r'^([a-zA-Z][a-zA-Z0-9+.\-]*):');
+
 String? _queryOf(String link) {
-  final rest = link.contains('?') ? link.substring(link.indexOf('?') + 1) : '';
+  final q = link.indexOf('?');
+  if (q < 0) return '';
+  final rest = link.substring(q + 1);
   final hash = rest.indexOf('#');
   return hash < 0 ? rest : rest.substring(0, hash);
 }
 
 String? _param(String query, String name) {
+  final lowerName = name.toLowerCase();
   for (final part in query.split('&')) {
     final index = part.indexOf('=');
     final key = index < 0 ? part : part.substring(0, index);
-    if (key.toLowerCase() == name.toLowerCase()) {
+    if (key.toLowerCase() == lowerName) {
       final value = index < 0 ? '' : part.substring(index + 1);
       if (value.isNotEmpty) return value;
     }
@@ -40,22 +47,21 @@ String? _weiboPrivateLink(String raw) {
     var body = raw.substring('intent://'.length);
     final intentAt = body.indexOf('#Intent');
     if (intentAt >= 0) body = body.substring(0, intentAt);
-    final path = body.split('?').first;
+    final path = body.split('?').first.toLowerCase();
     final query = _queryOf(body) ?? '';
-    if (path.toLowerCase().contains('video') ||
-        query.toLowerCase().contains('fid=')) {
+    if (path.contains('video') || query.toLowerCase().contains('fid=')) {
       final fid = _param(query, 'fid');
       if (fid != null) return 'https://video.weibo.com/show?fid=$fid';
       return query.isEmpty ? null : '$_weiboMobile/s/video/index?$query';
     }
-    if (path.toLowerCase().contains('pageinfo')) {
+    if (path.contains('pageinfo')) {
       return query.isEmpty ? null : '$_weiboMobile/p/index?$query';
     }
     return null;
   }
   if (!lower.startsWith('sinaweibo://')) return null;
   final body = raw.substring('sinaweibo://'.length);
-  final path = body.split('?').first;
+  final path = body.split('?').first.toLowerCase();
   final query = _queryOf(body) ?? '';
   if (path.startsWith('pageinfo') ||
       query.toLowerCase().contains('containerid=100808')) {
@@ -68,14 +74,14 @@ String? _weiboPrivateLink(String raw) {
   }
   if (path.startsWith('detail') || path.startsWith('status')) {
     final id = _param(query, 'mblogid') ?? _param(query, 'id');
-    if (id != null && RegExp(r'^\d+$').hasMatch(id)) {
+    if (id != null && _digitsOnly.hasMatch(id)) {
       return '$_weiboMobile/detail/$id';
     }
     return null;
   }
   if (path.startsWith('userinfo')) {
     final uid = _param(query, 'uid');
-    if (uid != null && RegExp(r'^\d+$').hasMatch(uid)) {
+    if (uid != null && _digitsOnly.hasMatch(uid)) {
       return '$_weiboMobile/u/$uid';
     }
     final nick = _param(query, 'nick');
@@ -97,7 +103,8 @@ String? resolveWeiboLink(String raw) {
   if (lower.startsWith('http://') || lower.startsWith('https://')) return url;
   if (url.startsWith('//')) return 'https:$url';
   if (url.startsWith('/')) return '$_weiboMobile$url';
-  if (url.contains('://')) return null;
+  // 拒绝带非 http(s) scheme 的链接（如 javascript:, data:, file:, mailto:）。
+  if (_rawSchemePrefix.hasMatch(url)) return null;
   return '$_weiboMobile/$url';
 }
 
@@ -107,9 +114,13 @@ String? unwrapSinaUrl(String? raw) {
   var url = raw.trim();
   var changed = false;
   for (var i = 0; i < 3; i++) {
-    final at = url.toLowerCase().indexOf('sinaurl?');
-    if (at < 0) break;
-    final query = url.substring(at + 'sinaurl?'.length);
+    final lower = url.toLowerCase();
+    final at = lower.indexOf('/sinaurl?');
+    if (at < 0 && !lower.startsWith('sinaurl?')) break;
+    final queryStart = at >= 0 ? at + '/sinaurl?'.length : 'sinaurl?'.length;
+    var query = url.substring(queryStart);
+    final hash = query.indexOf('#');
+    if (hash >= 0) query = query.substring(0, hash);
     String? target;
     for (final part in query.split('&')) {
       final index = part.indexOf('=');
@@ -120,8 +131,8 @@ String? unwrapSinaUrl(String? raw) {
       }
     }
     if (target == null || target.isEmpty) break;
-    final decoded = _decode(target);
-    if (decoded.trim().isEmpty || decoded == url) break;
+    final decoded = _decode(target).trim();
+    if (decoded.isEmpty || decoded == url) break;
     url = decoded;
     changed = true;
   }
@@ -130,34 +141,35 @@ String? unwrapSinaUrl(String? raw) {
 
 /// `m.weibo.cn/n/<昵称>`、`/n/<昵称>` → 昵称（已解码）。
 String? weiboMentionName(String raw) {
-  var path = raw.trim().replaceAll('?', '\u0000');
-  path = path.split('\u0000').first;
+  var path = raw.trim();
+  final q = path.indexOf('?');
+  if (q >= 0) path = path.substring(0, q);
   final hash = path.indexOf('#');
   if (hash >= 0) path = path.substring(0, hash);
   final at = path.indexOf('/n/');
   if (at < 0) return null;
-  final name = path.substring(at + 3).replaceAll(RegExp(r'^/+|/+$'), '');
+  final name = path.substring(at + 3).replaceAll(_edgeSlashes, '');
   if (name.isEmpty || name.contains('/')) return null;
   return _decode(name);
 }
 
 /// `/u/<uid>`、`/profile/<uid>`、`m.weibo.cn/u/<uid>` → uid。
 String? weiboUserId(String raw) {
-  var path = raw.trim().split('?').first.split('#').first;
+  final path = raw.trim().split('?').first.split('#').first;
   for (final prefix in const ['/u/', '/profile/']) {
     final at = path.indexOf(prefix);
     if (at < 0) continue;
     final rest = path.substring(at + prefix.length);
     final id = rest.split('/').first;
-    if (id.isNotEmpty && RegExp(r'^\d+$').hasMatch(id)) return id;
+    if (id.isNotEmpty && _digitsOnly.hasMatch(id)) return id;
   }
   return null;
 }
 
 /// 图片直链（sinaimg 的 large/orj360/bmiddle 等），点了应该开图而不是开网页。
 bool isImageLink(String raw) {
-  var path = raw.trim().split('?').first.split('#').first.toLowerCase();
-  if (!path.startsWith('http')) return false;
+  final path = raw.trim().split('?').first.split('#').first.toLowerCase();
+  if (!path.startsWith('http://') && !path.startsWith('https://')) return false;
   return const ['.jpg', '.jpeg', '.png', '.gif', '.webp'].any(path.endsWith);
 }
 
@@ -185,7 +197,7 @@ bool isVideoLink(String raw) {
       lower.startsWith('intent://gotovideo')) {
     return true;
   }
-  var path = lower.split('?').first.split('#').first;
+  final path = lower.split('?').first.split('#').first;
   if (const ['.mp4', '.m4v', '.mov', '.webm', '.m3u8'].any(path.endsWith)) {
     return true;
   }
@@ -222,7 +234,7 @@ String? weiboStatusId(String raw) {
   final head = segments[0];
   final id = segments[1];
   if (head != 'status' && head != 'detail') return null;
-  return RegExp(r'^\d+$').hasMatch(id) ? id : null;
+  return _digitsOnly.hasMatch(id) ? id : null;
 }
 
 /// 普通 `#话题#` 搜索链接 → 话题文本，超话（100808）返回 null。
@@ -231,24 +243,36 @@ String? weiboTopicQuery(String raw) {
   if (trimmed.isEmpty) return null;
   if (superTopicId(trimmed) != null) return null;
 
-  String wrapHash(String value) =>
-      value.startsWith('#') && value.endsWith('#') ? value : '#$value#';
+  String? wrapHash(String value) {
+    final cleaned = value.trim();
+    if (cleaned.isEmpty || cleaned == '#') return null;
+    if (cleaned.startsWith('#') && cleaned.endsWith('#') && cleaned.length > 2) {
+      return cleaned;
+    }
+    return '#$cleaned#';
+  }
 
-  final path = trimmed.split('?').first;
+  final withoutQuery = trimmed.split('?').first;
+  final path = withoutQuery.split('#').first;
   final lowerPath = path.toLowerCase();
 
+  final parsedUri = Uri.tryParse(trimmed);
+  final parsedHost = parsedUri?.host.toLowerCase() ?? '';
+  final isWeiboHost =
+      parsedHost == 'weibo.cn' ||
+      parsedHost.endsWith('.weibo.cn') ||
+      parsedHost == 'weibo.com' ||
+      parsedHost.endsWith('.weibo.com');
+
   final kIndex = lowerPath.indexOf('/k/');
-  if (kIndex >= 0 &&
-      (lowerPath.contains('weibo.cn') ||
-          lowerPath.contains('weibo.com') ||
-          lowerPath.startsWith('/k/'))) {
+  if (kIndex >= 0 && (lowerPath.startsWith('/k/') || isWeiboHost)) {
     final rawName = _decode(path.substring(kIndex + 3)).trim();
     if (rawName.isNotEmpty && !rawName.contains('/')) return wrapHash(rawName);
   }
 
   const sWeiboMarker = 's.weibo.com/weibo/';
   final sWeiboIndex = lowerPath.indexOf(sWeiboMarker);
-  if (sWeiboIndex >= 0) {
+  if (sWeiboIndex >= 0 && parsedHost == 's.weibo.com') {
     final rawSeg = _decode(
       path.substring(sWeiboIndex + sWeiboMarker.length),
     ).trim();
@@ -258,8 +282,8 @@ String? weiboTopicQuery(String raw) {
   final questionAt = trimmed.indexOf('?');
   if (questionAt < 0) return null;
   var rawQuery = trimmed.substring(questionAt + 1);
-  final intentAt = rawQuery.indexOf('#Intent');
-  if (intentAt >= 0) rawQuery = rawQuery.substring(0, intentAt);
+  final hashAt = rawQuery.indexOf('#');
+  if (hashAt >= 0) rawQuery = rawQuery.substring(0, hashAt);
   if (rawQuery.isEmpty) return null;
 
   final cid = _param(rawQuery, 'containerid');
@@ -300,24 +324,13 @@ String? weiboTopicQuery(String raw) {
 /// `http://t.cn/xxxx` 这类短链，点击时先探测目标地址再决定进哪个页面。
 bool isWeiboShortLink(String raw) {
   final trimmed = raw.trim().toLowerCase();
-  return trimmed.startsWith('http://t.cn/') ||
-      trimmed.startsWith('https://t.cn/');
-}
-
-/// 微博小程序（wbox / 微服务）链接在网页端只会展示「打开微博客户端」引导页。
-bool isWeiboWboxLink(String raw) {
-  final uri = Uri.tryParse(raw.trim());
-  if (uri == null) return false;
-  final scheme = uri.scheme.toLowerCase();
-  final host = uri.host.toLowerCase();
-  final path = uri.path.toLowerCase();
-  return switch (scheme) {
-    'https' || 'http' =>
-      (host == 'm.weibo.cn' && (path == '/c/wbox' || path.startsWith('/c/wbox/'))) ||
-          host == 'wbox.h5.weibo.cn',
-    'sinaweibo' => host == 'wbox' || host == 'mpdialog',
-    _ => false,
-  };
+  if (trimmed.startsWith('http://t.cn/')) {
+    return trimmed.length > 'http://t.cn/'.length;
+  }
+  if (trimmed.startsWith('https://t.cn/')) {
+    return trimmed.length > 'https://t.cn/'.length;
+  }
+  return false;
 }
 
 // ── 内置浏览器的导航分流（与 TiebaFrosted 1.4.2 的「外链协议支持」同一套） ──
@@ -336,16 +349,15 @@ const Set<String> _webViewNativeSchemes = {
 /// 不让网页把用户导去读本地文件的敏感协议。
 const Set<String> _blockedLocalSchemes = {'file', 'content', 'chrome'};
 
-/// 提取 URL 的小写 scheme；解析失败或无 scheme 返回空串。
+/// 提取 URL 的小写 scheme；即使 URL 含非法字符导致 `Uri.tryParse` 失败也做前缀回退，确保安全分流不 fail-open。
 String urlSchemeOf(String raw) {
   final trimmed = raw.trim();
   if (trimmed.isEmpty) return '';
-  return Uri.tryParse(trimmed)?.scheme.toLowerCase() ?? '';
+  final parsed = Uri.tryParse(trimmed)?.scheme.toLowerCase();
+  if (parsed != null && parsed.isNotEmpty) return parsed;
+  final match = _rawSchemePrefix.firstMatch(trimmed);
+  return match != null ? match[1]!.toLowerCase() : '';
 }
-
-/// WebView 原生能够自己处理的协议。
-bool isWebViewNativeScheme(String url) =>
-    _webViewNativeSchemes.contains(urlSchemeOf(url));
 
 /// 禁止交由外部应用或网页任意跳转的本地敏感协议。
 bool isBlockedLocalScheme(String url) =>

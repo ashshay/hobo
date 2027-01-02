@@ -10,7 +10,8 @@ String jStr(Object? value, [String def = '']) {
 
 int? jIntOrNull(Object? value) {
   if (value == null) return null;
-  if (value is num) return value.toInt();
+  if (value is int) return value;
+  if (value is double) return value.isFinite ? value.toInt() : null;
   if (value is bool) return value ? 1 : 0;
   return int.tryParse(value.toString().trim());
 }
@@ -19,15 +20,19 @@ int jInt(Object? value, [int def = 0]) => jIntOrNull(value) ?? def;
 
 double? jDoubleOrNull(Object? value) {
   if (value == null) return null;
-  if (value is num) return value.toDouble();
+  if (value is num) {
+    final d = value.toDouble();
+    return d.isFinite ? d : null;
+  }
   if (value is bool) return value ? 1 : 0;
-  return double.tryParse(value.toString().trim());
+  final d = double.tryParse(value.toString().trim());
+  return (d != null && d.isFinite) ? d : null;
 }
 
 bool jBool(Object? value, [bool def = false]) {
   if (value == null) return def;
   if (value is bool) return value;
-  if (value is num) return value != 0;
+  if (value is num) return value.isFinite && value != 0;
   final text = value.toString().trim().toLowerCase();
   if (text.isEmpty) return def;
   if (text == 'true' || text == '1') return true;
@@ -49,31 +54,48 @@ List<dynamic>? jArr(Object? value) {
 }
 
 /// m.weibo.cn 把「粉丝」这类可能上亿的计数压缩成展示字符串下发，
-/// 例如 `"followers_count": "72.3万"` / `"1.2亿"` / `"26"`，直接取整会得到 0。
+/// 例如 `"followers_count": "72.3万"` / `"1.2亿"` / `"1.5千"` / `"26"`，直接取整会得到 0。
 int? parseCount(String? raw) {
   if (raw == null) return null;
-  var text = raw.trim().replaceAll(',', '').replaceAll('+', '');
+  var text = raw.trim();
   if (text.isEmpty) return null;
-  final unit = text.endsWith('亿')
-      ? 100000000.0
-      : text.endsWith('万')
-      ? 10000.0
-      : text.endsWith('千')
-      ? 1000.0
-      : text.toLowerCase().endsWith('w')
-      ? 10000.0
-      : text.toLowerCase().endsWith('k')
-      ? 1000.0
-      : 1.0;
-  final digits = text.replaceAll(RegExp('[亿万什wWkK]'), '').trim();
+  if (text.contains(',') || text.contains('+')) {
+    text = text.replaceAll(',', '').replaceAll('+', '').trim();
+    if (text.isEmpty) return null;
+  }
+  var unit = 1.0;
+  var end = text.length;
+  while (end > 0) {
+    final last = text.codeUnitAt(end - 1);
+    if (last == 0x4EBF) {
+      // '亿'
+      unit *= 100000000.0;
+      end--;
+    } else if (last == 0x4E07 || last == 0x77 || last == 0x57) {
+      // '万', 'w', 'W'
+      unit *= 10000.0;
+      end--;
+    } else if (last == 0x5343 || last == 0x6B || last == 0x4B) {
+      // '千', 'k', 'K'
+      unit *= 1000.0;
+      end--;
+    } else {
+      break;
+    }
+  }
+  final digits = end == text.length ? text : text.substring(0, end).trim();
+  if (digits.isEmpty) return null;
   final value = double.tryParse(digits);
-  if (value == null) return null;
-  return (value * unit).toInt();
+  if (value == null || !value.isFinite) return null;
+  final scaled = value * unit;
+  if (!scaled.isFinite) return null;
+  return scaled.round();
 }
 
 int jCount(Object? value, [int def = 0]) {
   if (value == null) return def;
-  if (value is num) return value.toInt();
+  if (value is int) return value;
+  if (value is double) return value.isFinite ? value.toInt() : def;
   if (value is bool) return value ? 1 : 0;
   return parseCount(value.toString()) ?? def;
 }

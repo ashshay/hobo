@@ -3,6 +3,7 @@
 /// 对应 Kotlin 版 `data/Settings.kt`（SharedPreferences），用 [ChangeNotifier] 让界面跟着变。
 library;
 
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -104,9 +105,10 @@ List<T> orderFeedTabs<T>(
   List<String>? order,
 ) {
   if (order == null || order.isEmpty || tabs.length <= 1) return List<T>.of(tabs);
-  final rank = <String, int>{
-    for (var i = 0; i < order.length; i++) order[i]: i,
-  };
+  final rank = <String, int>{};
+  for (var i = 0; i < order.length; i++) {
+    rank.putIfAbsent(order[i], () => i);
+  }
   final indexed = <(int, int, T)>[
     for (var i = 0; i < tabs.length; i++)
       (rank[keyOf(tabs[i])] ?? (1 << 20), i, tabs[i]),
@@ -312,7 +314,7 @@ List<int> normalizeAccentPalette(Iterable<int> colors) {
   final seen = <int>{};
   final out = <int>[];
   for (final color in colors) {
-    if (color <= 0) continue;
+    if (color <= 0 || color == accentHueCycle) continue;
     final argb = color | 0xFF000000;
     if (!seen.add(argb)) continue;
     out.add(argb);
@@ -368,6 +370,7 @@ String lineHeightScaleLabel(double scale) {
 
 /// 将字号缩放夹在合法区间内并去掉浮点尾差（如 1.1500000000000001）。
 double normalizeFontScale(double value) {
+  if (!value.isFinite) return 1.0;
   final clamped = value.clamp(fontScaleMin, fontScaleMax).toDouble();
   return (clamped * 100).round() / 100;
 }
@@ -375,25 +378,6 @@ double normalizeFontScale(double value) {
 /// 将字体粗细偏移夹在合法档位内。
 int normalizeFontWeightDelta(int value) =>
     value.clamp(fontWeightDeltaMin, fontWeightDeltaMax);
-
-/// 字号挡位的易读描述。
-String fontScaleLabel(double scale) {
-  final pct = (normalizeFontScale(scale) * 100).round();
-  if (pct <= 88) return '$pct% · 紧凑';
-  if (pct <= 96) return '$pct% · 偏小';
-  if (pct <= 104) return '$pct% · 标准';
-  if (pct <= 116) return '$pct% · 偏大';
-  return '$pct% · 特大';
-}
-
-/// 字体粗细档位标签（对应基准正文 W300–W700）。
-String fontWeightLabel(int delta) => switch (normalizeFontWeightDelta(delta)) {
-  -1 => '较细',
-  0 => '标准',
-  1 => '适中',
-  2 => '偏粗',
-  _ => '粗体',
-};
 
 /// 清透液态玻璃底栏默认参数（0% 磨砂 + 100% 折射）。
 const double defaultDockFrostAmount = 0.0;
@@ -413,7 +397,8 @@ const double maxCommentSpacing = 1.6;
 
 /// 把评论区松紧夹到合法区间并按 5% 取整（1.0 是默认那套间距）。
 double normalizeCommentSpacing(double? value) {
-  final clamped = (value ?? 1).clamp(minCommentSpacing, maxCommentSpacing);
+  if (value == null || !value.isFinite) return 1.0;
+  final clamped = value.clamp(minCommentSpacing, maxCommentSpacing).toDouble();
   return (clamped * 100).round() / 100;
 }
 
@@ -423,11 +408,6 @@ double normalizeDockGlassAmount(double value) {
   final clamped = value.clamp(0.0, 1.0).toDouble();
   return (clamped * 100).round() / 100;
 }
-
-String dockGlassStyleLabel(DockGlassPreset style) => switch (style) {
-  DockGlassPreset.prism => 'Prism 磨砂',
-  DockGlassPreset.crystal => '清透液态玻璃',
-};
 
 String dockGlassSummary({
   required bool glassEnabled,
@@ -466,6 +446,7 @@ class Settings extends ChangeNotifier {
 
   List<String> _searchHistory = const [];
   Map<String, String> _userRemarks = {};
+  int _remarksRevision = 0;
   int _darkMode = 0;
   double _fontScale = 1;
   int _fontWeightDelta = 0;
@@ -923,6 +904,8 @@ class Settings extends ChangeNotifier {
   }
 
   List<String> get searchHistory => List.unmodifiable(_searchHistory);
+  int get remarksRevision => _remarksRevision;
+  Map<String, String> get userRemarksView => UnmodifiableMapView(_userRemarks);
   String remarkForUser(String uid) =>
       uid.isEmpty ? '' : (_userRemarks[uid] ?? '');
 
@@ -942,6 +925,7 @@ class Settings extends ChangeNotifier {
       if (_userRemarks[uid] == clean) return;
       _userRemarks[uid] = clean;
     }
+    _remarksRevision++;
     _prefs.setString('user_remarks', jsonEncode(_userRemarks));
     notifyListeners();
   }
@@ -960,6 +944,7 @@ class Settings extends ChangeNotifier {
       }
     }
     if (!changed) return;
+    _remarksRevision++;
     _prefs.setString('user_remarks', jsonEncode(_userRemarks));
     notifyListeners();
   }
@@ -970,12 +955,12 @@ class Settings extends ChangeNotifier {
         if (entry.key.trim().isNotEmpty && entry.value.trim().isNotEmpty)
           entry.key.trim(): entry.value.trim(),
     };
+    _remarksRevision++;
     _prefs.setString('user_remarks', jsonEncode(_userRemarks));
     notifyListeners();
   }
 
   int get darkMode => _darkMode;
-  bool get isDarkMode => _darkMode == 2;
   double get fontScale => _fontScale;
   int get fontWeightDelta => _fontWeightDelta;
   double get lineHeightScale => _lineHeightScale;
@@ -1075,9 +1060,6 @@ class Settings extends ChangeNotifier {
   /// 底栏是否随滚动隐藏；手机底栏与顶栏各自独立。
   bool get bottomBarHidesOnScroll => _autoHideBottomBar;
 
-  bool get chromeHidesOnScroll =>
-      topBarHidesOnScroll || bottomBarHidesOnScroll;
-
   /// 液态玻璃最终档位：模糊总开关关掉时整体退回实色。
   LiquidGlassQuality? get liquidGlassQuality => switch (_liquidGlass) {
     LiquidGlassLevel.off => null,
@@ -1101,8 +1083,6 @@ class Settings extends ChangeNotifier {
             )
           : const NavigationDockGlassStyle.prism();
 
-  /// 卡片背景是否也跟随壁纸取色（Monet 色调）。
-  bool get monetCards => activeColorStyle == ColorStyle.tinted;
   bool get confirmLike => _confirmLike;
   CommentStyle get commentStyle => _commentStyle;
 
@@ -1135,6 +1115,7 @@ class Settings extends ChangeNotifier {
   DataSaverMode get dataSaverMode => _dataSaverMode;
   bool get dataSaverHideImages => _dataSaverHideImages;
   VideoSpeed get videoSpeed => _videoSpeed;
+
   /// 记忆的上一次视频清晰度偏好（例如 `1080`、`720`、`480` 或标签名）；空串为自动。
   String get videoQualityPref => _videoQualityPref;
   bool get enableBlock => _enableBlock;
@@ -1158,9 +1139,57 @@ class Settings extends ChangeNotifier {
   String get updateEtag => _updateEtag;
   String get updateCache => _updateCache;
 
-  void applyMainTab(int value) {
-    _mainTab = value;
-    _prefs.setInt('main_tab', value);
+  void _commitBool(String key, bool value, void Function(bool) set) {
+    set(value);
+    _prefs.setBool(key, value);
+    notifyListeners();
+  }
+
+  void _commitBoolIfChanged(
+    String key,
+    bool current,
+    bool value,
+    void Function(bool) set,
+  ) {
+    if (current == value) return;
+    _commitBool(key, value, set);
+  }
+
+  void _commitIntIfChanged<T>(
+    String key,
+    T current,
+    T value,
+    int encoded,
+    void Function(T) set,
+  ) {
+    if (current == value) return;
+    set(value);
+    _prefs.setInt(key, encoded);
+    notifyListeners();
+  }
+
+  void _commitStringIfChanged<T>(
+    String key,
+    T current,
+    T value,
+    String encoded,
+    void Function(T) set,
+  ) {
+    if (current == value) return;
+    set(value);
+    _prefs.setString(key, encoded);
+    notifyListeners();
+  }
+
+  void _commitDoubleIfChanged(
+    String key,
+    double current,
+    double value,
+    void Function(double) set,
+  ) {
+    if ((current - value).abs() < 0.001) return;
+    set(value);
+    _prefs.setDouble(key, value);
     notifyListeners();
   }
 
@@ -1223,12 +1252,13 @@ class Settings extends ChangeNotifier {
     notifyListeners();
   }
 
-  void applyFeedTabLayout(FeedTabLayout value) {
-    if (_feedTabLayout == value) return;
-    _feedTabLayout = value;
-    _prefs.setString('feed_tab_layout', value.key);
-    notifyListeners();
-  }
+  void applyFeedTabLayout(FeedTabLayout value) => _commitStringIfChanged(
+    'feed_tab_layout',
+    _feedTabLayout,
+    value,
+    value.key,
+    (v) => _feedTabLayout = v,
+  );
 
   /// 保存顶栏固定按钮的启用顺序。传空列表等同于恢复默认全部显示。
   void applyFeedTopBarButtons(Iterable<FeedTopBarButton> buttons) {
@@ -1246,19 +1276,21 @@ class Settings extends ChangeNotifier {
     notifyListeners();
   }
 
-  void applyStatusDisplayStyle(StatusDisplayStyle value) {
-    if (_statusDisplayStyle == value) return;
-    _statusDisplayStyle = value;
-    _prefs.setString('status_display_style', value.key);
-    notifyListeners();
-  }
+  void applyStatusDisplayStyle(StatusDisplayStyle value) =>
+      _commitStringIfChanged(
+        'status_display_style',
+        _statusDisplayStyle,
+        value,
+        value.key,
+        (v) => _statusDisplayStyle = v,
+      );
 
-  void applyStatusColorsMonet(bool value) {
-    if (_statusColorsMonet == value) return;
-    _statusColorsMonet = value;
-    _prefs.setBool('status_colors_monet', value);
-    notifyListeners();
-  }
+  void applyStatusColorsMonet(bool value) => _commitBoolIfChanged(
+    'status_colors_monet',
+    _statusColorsMonet,
+    value,
+    (v) => _statusColorsMonet = v,
+  );
 
   /// 换账号时把落在分组上的栏恢复成内置流：分组是账号里的数据，换了号就不存在。
   void clearGroupFeedTab() {
@@ -1307,11 +1339,8 @@ class Settings extends ChangeNotifier {
     }
   }
 
-  void applyNearbyDevice() {
-    _nearbyCustom = false;
-    _prefs.setBool('nearby_custom', false);
-    notifyListeners();
-  }
+  void applyNearbyDevice() =>
+      _commitBool('nearby_custom', false, (v) => _nearbyCustom = v);
 
   void applyNearbyPlace(String name, double lat, double lon) {
     _nearbyCustom = true;
@@ -1326,46 +1355,43 @@ class Settings extends ChangeNotifier {
     notifyListeners();
   }
 
-  void applyMonetCards(bool value) {
-    applyColorStyle(value ? ColorStyle.tinted : ColorStyle.soft);
-  }
+  void applyColorStyle(ColorStyle value) => _commitIntIfChanged(
+    'color_style',
+    _colorStyle,
+    value,
+    value.index,
+    (v) => _colorStyle = v,
+  );
 
-  void applyColorStyle(ColorStyle value) {
-    if (_colorStyle == value) return;
-    _colorStyle = value;
-    _prefs.setInt('color_style', value.index);
-    notifyListeners();
-  }
+  void applyM3ColorStyle(ColorStyle value) => _commitIntIfChanged(
+    'm3_color_style',
+    _m3ColorStyle,
+    value,
+    value.index,
+    (v) => _m3ColorStyle = v,
+  );
 
-  void applyM3ColorStyle(ColorStyle value) {
-    if (_m3ColorStyle == value) return;
-    _m3ColorStyle = value;
-    _prefs.setInt('m3_color_style', value.index);
-    notifyListeners();
-  }
+  void applyM3GlassMode(M3GlassMode value) => _commitIntIfChanged(
+    'm3_glass_mode',
+    _m3GlassMode,
+    value,
+    value.indexValue,
+    (v) => _m3GlassMode = v,
+  );
 
-  void applyM3GlassMode(M3GlassMode value) {
-    if (_m3GlassMode == value) return;
-    _m3GlassMode = value;
-    _prefs.setInt('m3_glass_mode', value.indexValue);
-    notifyListeners();
-  }
+  void applyM3GlassOpacity(double value) => _commitDoubleIfChanged(
+    'm3_glass_opacity',
+    _m3GlassOpacity,
+    normalizeM3GlassOpacity(value),
+    (v) => _m3GlassOpacity = v,
+  );
 
-  void applyM3GlassOpacity(double value) {
-    final next = normalizeM3GlassOpacity(value);
-    if ((_m3GlassOpacity - next).abs() < 0.001) return;
-    _m3GlassOpacity = next;
-    _prefs.setDouble('m3_glass_opacity', next);
-    notifyListeners();
-  }
-
-  void applyM3GlassBlur(double value) {
-    final next = normalizeM3GlassBlur(value);
-    if ((_m3GlassBlur - next).abs() < 0.001) return;
-    _m3GlassBlur = next;
-    _prefs.setDouble('m3_glass_blur', next);
-    notifyListeners();
-  }
+  void applyM3GlassBlur(double value) => _commitDoubleIfChanged(
+    'm3_glass_blur',
+    _m3GlassBlur,
+    normalizeM3GlassBlur(value),
+    (v) => _m3GlassBlur = v,
+  );
 
   void applyM3GlassPreset(M3GlassPreset preset) {
     final changed =
@@ -1376,120 +1402,124 @@ class Settings extends ChangeNotifier {
     _m3GlassMode = preset.mode;
     _m3GlassOpacity = preset.opacity;
     _m3GlassBlur = preset.blurScale;
-    _prefs.setInt('m3_glass_mode', preset.mode.indexValue);
-    _prefs.setDouble('m3_glass_opacity', preset.opacity);
-    _prefs.setDouble('m3_glass_blur', preset.blurScale);
+    _prefs
+      ..setInt('m3_glass_mode', preset.mode.indexValue)
+      ..setDouble('m3_glass_opacity', preset.opacity)
+      ..setDouble('m3_glass_blur', preset.blurScale);
     notifyListeners();
   }
 
-  void applyM3DockLayout(M3DockLayout value) {
-    if (_m3DockLayout == value) return;
-    _m3DockLayout = value;
-    _prefs.setInt('m3_dock_layout', value.indexValue);
-    notifyListeners();
-  }
+  void applyM3DockLayout(M3DockLayout value) => _commitIntIfChanged(
+    'm3_dock_layout',
+    _m3DockLayout,
+    value,
+    value.indexValue,
+    (v) => _m3DockLayout = v,
+  );
 
-  void applyActiveColorStyle(ColorStyle value) {
-    if (isM3) {
-      applyM3ColorStyle(value);
-    } else {
-      applyColorStyle(value);
-    }
-  }
+  void applyActiveColorStyle(ColorStyle value) =>
+      isM3 ? applyM3ColorStyle(value) : applyColorStyle(value);
 
-  void applyUiStyle(UiStyle value) {
-    if (_uiStyle == value) return;
-    _uiStyle = value;
-    _prefs.setInt('ui_style', value.index);
-    notifyListeners();
-  }
+  void applyUiStyle(UiStyle value) => _commitIntIfChanged(
+    'ui_style',
+    _uiStyle,
+    value,
+    value.index,
+    (v) => _uiStyle = v,
+  );
 
-  void applyPureBlack(bool value) {
-    if (_pureBlack == value) return;
-    _pureBlack = value;
-    _prefs.setBool('pure_black', value);
-    notifyListeners();
-  }
+  void applyPureBlack(bool value) => _commitBoolIfChanged(
+    'pure_black',
+    _pureBlack,
+    value,
+    (v) => _pureBlack = v,
+  );
 
-  void applyContrastLevel(M3ContrastLevel value) {
-    if (_contrastLevel == value) return;
-    _contrastLevel = value;
-    _prefs.setInt('contrast_level', value.index);
-    notifyListeners();
-  }
+  void applyContrastLevel(M3ContrastLevel value) => _commitIntIfChanged(
+    'contrast_level',
+    _contrastLevel,
+    value,
+    value.index,
+    (v) => _contrastLevel = v,
+  );
 
-  void applyV2WelcomeShown(bool value) {
-    if (_v2WelcomeShown == value) return;
-    _v2WelcomeShown = value;
-    _prefs.setBool('v2_welcome_shown', value);
-    notifyListeners();
-  }
+  void applyV2WelcomeShown(bool value) => _commitBoolIfChanged(
+    'v2_welcome_shown',
+    _v2WelcomeShown,
+    value,
+    (v) => _v2WelcomeShown = v,
+  );
 
-  void applyPredictiveBack(bool value) {
-    if (_predictiveBack == value) return;
-    _predictiveBack = value;
-    _prefs.setBool('predictive_back', value);
-    notifyListeners();
-  }
+  void applyPredictiveBack(bool value) => _commitBoolIfChanged(
+    'predictive_back',
+    _predictiveBack,
+    value,
+    (v) => _predictiveBack = v,
+  );
 
-  void applyLiquidGlass(LiquidGlassLevel value) {
-    if (_liquidGlass == value) return;
-    _liquidGlass = value;
-    _prefs.setInt('liquid_glass', value.index);
-    notifyListeners();
-  }
+  void applyLiquidGlass(LiquidGlassLevel value) => _commitIntIfChanged(
+    'liquid_glass',
+    _liquidGlass,
+    value,
+    value.index,
+    (v) => _liquidGlass = v,
+  );
 
   void applyCornerScale(double value) {
+    if (!value.isFinite) return;
     final next =
         (value.clamp(AppCorners.minScale, AppCorners.maxScale) * 100).round() /
         100;
-    if ((_cornerScale - next).abs() < 0.001) return;
-    _cornerScale = next;
-    _prefs.setDouble('corner_scale', next);
-    notifyListeners();
+    _commitDoubleIfChanged(
+      'corner_scale',
+      _cornerScale,
+      next,
+      (v) => _cornerScale = v,
+    );
   }
 
-  void applyReduceMotion(bool value) {
-    if (_reduceMotion == value) return;
-    _reduceMotion = value;
-    _prefs.setBool('reduce_motion', value);
-    notifyListeners();
-  }
+  void applyReduceMotion(bool value) => _commitBoolIfChanged(
+    'reduce_motion',
+    _reduceMotion,
+    value,
+    (v) => _reduceMotion = v,
+  );
 
-  void applyTopBarGlassEdge(bool value) {
-    if (_topBarGlassEdge == value) return;
-    _topBarGlassEdge = value;
-    _prefs.setBool('top_bar_glass_edge', value);
-    notifyListeners();
-  }
+  void applyTopBarGlassEdge(bool value) => _commitBoolIfChanged(
+    'top_bar_glass_edge',
+    _topBarGlassEdge,
+    value,
+    (v) => _topBarGlassEdge = v,
+  );
 
-  void applyDockLayout(DockLayout value) {
-    if (_dockLayout == value) return;
-    _dockLayout = value;
-    _prefs.setInt('dock_layout', value.index);
-    notifyListeners();
-  }
+  void applyDockLayout(DockLayout value) => _commitIntIfChanged(
+    'dock_layout',
+    _dockLayout,
+    value,
+    value.index,
+    (v) => _dockLayout = v,
+  );
 
-  void applyAutoHideBars(bool value) {
-    if (_autoHideBars == value) return;
-    _autoHideBars = value;
-    _prefs.setBool('auto_hide_bars', value);
-    notifyListeners();
-  }
+  void applyAutoHideBars(bool value) => _commitBoolIfChanged(
+    'auto_hide_bars',
+    _autoHideBars,
+    value,
+    (v) => _autoHideBars = v,
+  );
 
-  void applyAutoHideBottomBar(bool value) {
-    if (_autoHideBottomBar == value) return;
-    _autoHideBottomBar = value;
-    _prefs.setBool('auto_hide_bottom_bar', value);
-    notifyListeners();
-  }
+  void applyAutoHideBottomBar(bool value) => _commitBoolIfChanged(
+    'auto_hide_bottom_bar',
+    _autoHideBottomBar,
+    value,
+    (v) => _autoHideBottomBar = v,
+  );
 
-  void applyKeepTopBar(bool value) {
-    if (_keepTopBar == value) return;
-    _keepTopBar = value;
-    _prefs.setBool('keep_top_bar', value);
-    notifyListeners();
-  }
+  void applyKeepTopBar(bool value) => _commitBoolIfChanged(
+    'keep_top_bar',
+    _keepTopBar,
+    value,
+    (v) => _keepTopBar = v,
+  );
 
   /// 设定 / 清除背景图路径；换图时旧图的取色种子一并作废。
   void applyBackgroundImage(String path) {
@@ -1506,10 +1536,13 @@ class Settings extends ChangeNotifier {
 
   void applyBackgroundBlur(int value) {
     final next = normalizeBackgroundBlur(value);
-    if (_backgroundBlur == next) return;
-    _backgroundBlur = next;
-    _prefs.setInt('background_blur', next);
-    notifyListeners();
+    _commitIntIfChanged(
+      'background_blur',
+      _backgroundBlur,
+      next,
+      next,
+      (v) => _backgroundBlur = v,
+    );
   }
 
   void applyBackgroundMonet(bool value) {
@@ -1590,34 +1623,30 @@ class Settings extends ChangeNotifier {
 
   void clearAccentPalette() => applyAccentPalette(const []);
 
-  void applyBlurEffects(bool value) {
-    _blurEffects = value;
-    _prefs.setBool('blur_effects', value);
-    notifyListeners();
-  }
+  void applyBlurEffects(bool value) =>
+      _commitBool('blur_effects', value, (v) => _blurEffects = v);
 
-  void applyDockGlassStyle(DockGlassPreset value) {
-    if (_dockGlassStyle == value) return;
-    _dockGlassStyle = value;
-    _prefs.setInt('dock_glass_style', value.index);
-    notifyListeners();
-  }
+  void applyDockGlassStyle(DockGlassPreset value) => _commitIntIfChanged(
+    'dock_glass_style',
+    _dockGlassStyle,
+    value,
+    value.index,
+    (v) => _dockGlassStyle = v,
+  );
 
-  void applyDockFrostAmount(double value) {
-    final normalized = normalizeDockGlassAmount(value);
-    if ((normalized - _dockFrostAmount).abs() < 0.001) return;
-    _dockFrostAmount = normalized;
-    _prefs.setDouble('dock_frost_amount', normalized);
-    notifyListeners();
-  }
+  void applyDockFrostAmount(double value) => _commitDoubleIfChanged(
+    'dock_frost_amount',
+    _dockFrostAmount,
+    normalizeDockGlassAmount(value),
+    (v) => _dockFrostAmount = v,
+  );
 
-  void applyDockRefractionAmount(double value) {
-    final normalized = normalizeDockGlassAmount(value);
-    if ((normalized - _dockRefractionAmount).abs() < 0.001) return;
-    _dockRefractionAmount = normalized;
-    _prefs.setDouble('dock_refraction_amount', normalized);
-    notifyListeners();
-  }
+  void applyDockRefractionAmount(double value) => _commitDoubleIfChanged(
+    'dock_refraction_amount',
+    _dockRefractionAmount,
+    normalizeDockGlassAmount(value),
+    (v) => _dockRefractionAmount = v,
+  );
 
   void resetDockGlass() {
     if (_dockGlassStyle == DockGlassPreset.prism &&
@@ -1635,30 +1664,22 @@ class Settings extends ChangeNotifier {
     notifyListeners();
   }
 
-  void applyConfirmLike(bool value) {
-    _confirmLike = value;
-    _prefs.setBool('confirm_like', value);
-    notifyListeners();
-  }
+  void applyConfirmLike(bool value) =>
+      _commitBool('confirm_like', value, (v) => _confirmLike = v);
 
-  void applyFavoriteSync(bool value) {
-    _favoriteSync = value;
-    _prefs.setBool('favorite_sync', value);
-    notifyListeners();
-  }
+  void applyFavoriteSync(bool value) =>
+      _commitBool('favorite_sync', value, (v) => _favoriteSync = v);
 
-  void applyConfirmExit(bool value) {
-    _confirmExit = value;
-    _prefs.setBool('confirm_exit', value);
-    notifyListeners();
-  }
+  void applyConfirmExit(bool value) =>
+      _commitBool('confirm_exit', value, (v) => _confirmExit = v);
 
-  void applyCommentStyle(CommentStyle value) {
-    if (_commentStyle == value) return;
-    _commentStyle = value;
-    _prefs.setString('comment_style', value.key);
-    notifyListeners();
-  }
+  void applyCommentStyle(CommentStyle value) => _commitStringIfChanged(
+    'comment_style',
+    _commentStyle,
+    value,
+    value.key,
+    (v) => _commentStyle = v,
+  );
 
   void applyCommentThreaded(bool value) {
     if (_commentThreaded == value) return;
@@ -1668,106 +1689,102 @@ class Settings extends ChangeNotifier {
   }
 
   /// 改评论区松紧：按 5% 取整后落盘，1.0 与默认完全一致。
-  void applyCommentSpacing(double value) {
-    final next = normalizeCommentSpacing(value);
-    if ((_commentSpacing - next).abs() < 0.001) return;
-    _commentSpacing = next;
-    _prefs.setDouble('comment_spacing', next);
-    notifyListeners();
-  }
+  void applyCommentSpacing(double value) => _commitDoubleIfChanged(
+    'comment_spacing',
+    _commentSpacing,
+    normalizeCommentSpacing(value),
+    (v) => _commentSpacing = v,
+  );
 
   void applyStatusSidePadding(double value) {
-    final next = value
-        .clamp(minStatusSidePadding, maxStatusSidePadding)
-        .roundToDouble();
-    if ((_statusSidePadding - next).abs() < 0.001) return;
-    _statusSidePadding = next;
-    _prefs.setDouble('status_side_padding', next);
-    notifyListeners();
+    if (!value.isFinite) return;
+    _commitDoubleIfChanged(
+      'status_side_padding',
+      _statusSidePadding,
+      value.clamp(minStatusSidePadding, maxStatusSidePadding).roundToDouble(),
+      (v) => _statusSidePadding = v,
+    );
   }
 
-  void applyDefaultCommentSort(CommentSort value) {
-    if (_defaultCommentSort == value) return;
-    _defaultCommentSort = value;
-    _prefs.setString('default_comment_sort', value.name);
-    notifyListeners();
-  }
+  void applyDefaultCommentSort(CommentSort value) => _commitStringIfChanged(
+    'default_comment_sort',
+    _defaultCommentSort,
+    value,
+    value.name,
+    (v) => _defaultCommentSort = v,
+  );
 
   /// 钉住屏幕形态。只影响骨架（侧栏 / 双栏 / 内容列），主壳收到通知后当场重排。
-  void applyTabletLayout(TabletLayout value) {
-    if (_tabletLayout == value) return;
-    _tabletLayout = value;
-    _prefs.setInt('tablet_layout', value.index);
-    notifyListeners();
-  }
+  void applyTabletLayout(TabletLayout value) => _commitIntIfChanged(
+    'tablet_layout',
+    _tabletLayout,
+    value,
+    value.index,
+    (v) => _tabletLayout = v,
+  );
 
-  void applyQuickSwitchAccount(bool value) {
-    _quickSwitchAccount = value;
-    _prefs.setBool('quick_switch_account', value);
-    notifyListeners();
-  }
+  void applyQuickSwitchAccount(bool value) =>
+      _commitBool('quick_switch_account', value, (v) => _quickSwitchAccount = v);
 
-  void applyNotifyComments(bool value) {
-    if (_notifyComments == value) return;
-    _notifyComments = value;
-    _prefs.setBool('notify_comments', value);
-    notifyListeners();
-  }
+  void applyNotifyComments(bool value) => _commitBoolIfChanged(
+    'notify_comments',
+    _notifyComments,
+    value,
+    (v) => _notifyComments = v,
+  );
 
-  void applyNotifyLikes(bool value) {
-    if (_notifyLikes == value) return;
-    _notifyLikes = value;
-    _prefs.setBool('notify_likes', value);
-    notifyListeners();
-  }
+  void applyNotifyLikes(bool value) => _commitBoolIfChanged(
+    'notify_likes',
+    _notifyLikes,
+    value,
+    (v) => _notifyLikes = v,
+  );
 
-  void applyNotifyBanner(bool value) {
-    if (_notifyBanner == value) return;
-    _notifyBanner = value;
-    _prefs.setBool('notify_banner', value);
-    notifyListeners();
-  }
+  void applyNotifyBanner(bool value) => _commitBoolIfChanged(
+    'notify_banner',
+    _notifyBanner,
+    value,
+    (v) => _notifyBanner = v,
+  );
 
-  void applyNotifyInterval(NotifyInterval value) {
-    if (_notifyInterval == value) return;
-    _notifyInterval = value;
-    _prefs.setInt('notify_interval', value.minutes);
-    notifyListeners();
-  }
+  void applyNotifyInterval(NotifyInterval value) => _commitIntIfChanged(
+    'notify_interval',
+    _notifyInterval,
+    value,
+    value.minutes,
+    (v) => _notifyInterval = v,
+  );
 
-  void applyProfileTabAvatar(bool value) {
-    _profileTabAvatar = value;
-    _prefs.setBool('profile_tab_avatar', value);
-    notifyListeners();
-  }
+  void applyProfileTabAvatar(bool value) =>
+      _commitBool('profile_tab_avatar', value, (v) => _profileTabAvatar = v);
 
-  void applyShowComposeFab(bool value) {
-    if (_showComposeFab == value) return;
-    _showComposeFab = value;
-    _prefs.setBool('show_compose_fab', value);
-    notifyListeners();
-  }
+  void applyShowComposeFab(bool value) => _commitBoolIfChanged(
+    'show_compose_fab',
+    _showComposeFab,
+    value,
+    (v) => _showComposeFab = v,
+  );
 
-  void applyClipboardDetect(bool value) {
-    if (_clipboardDetect == value) return;
-    _clipboardDetect = value;
-    _prefs.setBool('clipboard_detect', value);
-    notifyListeners();
-  }
+  void applyClipboardDetect(bool value) => _commitBoolIfChanged(
+    'clipboard_detect',
+    _clipboardDetect,
+    value,
+    (v) => _clipboardDetect = v,
+  );
 
-  void applyReverseBrowse(bool value) {
-    if (_reverseBrowse == value) return;
-    _reverseBrowse = value;
-    _prefs.setBool('reverse_browse', value);
-    notifyListeners();
-  }
+  void applyReverseBrowse(bool value) => _commitBoolIfChanged(
+    'reverse_browse',
+    _reverseBrowse,
+    value,
+    (v) => _reverseBrowse = v,
+  );
 
-  void applyCommunityGroupPromptSeen(bool value) {
-    if (_communityGroupPromptSeen == value) return;
-    _communityGroupPromptSeen = value;
-    _prefs.setBool('community_group_prompt_seen', value);
-    notifyListeners();
-  }
+  void applyCommunityGroupPromptSeen(bool value) => _commitBoolIfChanged(
+    'community_group_prompt_seen',
+    _communityGroupPromptSeen,
+    value,
+    (v) => _communityGroupPromptSeen = v,
+  );
 
   void applyImageBrowseQuality(ImageBrowseQuality value) {
     _imageBrowseQuality = value;
@@ -1775,19 +1792,20 @@ class Settings extends ChangeNotifier {
     notifyListeners();
   }
 
-  void applyDataSaverMode(DataSaverMode value) {
-    if (_dataSaverMode == value) return;
-    _dataSaverMode = value;
-    _prefs.setString('data_saver_mode', value.key);
-    notifyListeners();
-  }
+  void applyDataSaverMode(DataSaverMode value) => _commitStringIfChanged(
+    'data_saver_mode',
+    _dataSaverMode,
+    value,
+    value.key,
+    (v) => _dataSaverMode = v,
+  );
 
-  void applyDataSaverHideImages(bool value) {
-    if (_dataSaverHideImages == value) return;
-    _dataSaverHideImages = value;
-    _prefs.setBool('data_saver_hide_images', value);
-    notifyListeners();
-  }
+  void applyDataSaverHideImages(bool value) => _commitBoolIfChanged(
+    'data_saver_hide_images',
+    _dataSaverHideImages,
+    value,
+    (v) => _dataSaverHideImages = v,
+  );
 
   void applyVideoSpeed(VideoSpeed value) {
     _videoSpeed = value;
@@ -1819,11 +1837,8 @@ class Settings extends ChangeNotifier {
     notifyListeners();
   }
 
-  void applyLocalMode(bool value) {
-    _localMode = value;
-    _prefs.setBool('local_mode', value);
-    notifyListeners();
-  }
+  void applyLocalMode(bool value) =>
+      _commitBool('local_mode', value, (v) => _localMode = v);
 
   void applyUpdateCheckedAt(int value) {
     _updateCheckedAt = value;
@@ -1836,11 +1851,8 @@ class Settings extends ChangeNotifier {
     notifyListeners();
   }
 
-  void applyAutoCheckUpdate(bool value) {
-    _autoCheckUpdate = value;
-    _prefs.setBool('auto_check_update', value);
-    notifyListeners();
-  }
+  void applyAutoCheckUpdate(bool value) =>
+      _commitBool('auto_check_update', value, (v) => _autoCheckUpdate = v);
 
   void applyUpdateCache(String etag, String body) {
     _updateEtag = etag;
@@ -1862,61 +1874,64 @@ class Settings extends ChangeNotifier {
     notifyListeners();
   }
 
-  void applyEnableBlock(bool value) {
-    if (_enableBlock == value) return;
-    _enableBlock = value;
-    _prefs.setBool('enable_block', value);
-    notifyListeners();
-  }
+  void applyEnableBlock(bool value) => _commitBoolIfChanged(
+    'enable_block',
+    _enableBlock,
+    value,
+    (v) => _enableBlock = v,
+  );
 
-  void applyBlockVideoStatus(bool value) {
-    if (_blockVideoStatus == value) return;
-    _blockVideoStatus = value;
-    _prefs.setBool('block_video_status', value);
-    notifyListeners();
-  }
+  void applyBlockVideoStatus(bool value) => _commitBoolIfChanged(
+    'block_video_status',
+    _blockVideoStatus,
+    value,
+    (v) => _blockVideoStatus = v,
+  );
 
-  void applyBlockRetweetStatus(bool value) {
-    if (_blockRetweetStatus == value) return;
-    _blockRetweetStatus = value;
-    _prefs.setBool('block_retweet_status', value);
-    notifyListeners();
-  }
+  void applyBlockRetweetStatus(bool value) => _commitBoolIfChanged(
+    'block_retweet_status',
+    _blockRetweetStatus,
+    value,
+    (v) => _blockRetweetStatus = v,
+  );
 
-  void applyBlockPromoLinks(bool value) {
-    if (_blockPromoLinks == value) return;
-    _blockPromoLinks = value;
-    _prefs.setBool('block_promo_links', value);
-    notifyListeners();
-  }
+  void applyBlockPromoLinks(bool value) => _commitBoolIfChanged(
+    'block_promo_links',
+    _blockPromoLinks,
+    value,
+    (v) => _blockPromoLinks = v,
+  );
 
-  void applyBlockEmptyRetweet(bool value) {
-    if (_blockEmptyRetweet == value) return;
-    _blockEmptyRetweet = value;
-    _prefs.setBool('block_empty_retweet', value);
-    notifyListeners();
-  }
+  void applyBlockEmptyRetweet(bool value) => _commitBoolIfChanged(
+    'block_empty_retweet',
+    _blockEmptyRetweet,
+    value,
+    (v) => _blockEmptyRetweet = v,
+  );
 
-  void applyBlockFastRepost(bool value) {
-    if (_blockFastRepost == value) return;
-    _blockFastRepost = value;
-    _prefs.setBool('block_fast_repost', value);
-    notifyListeners();
-  }
+  void applyBlockFastRepost(bool value) => _commitBoolIfChanged(
+    'block_fast_repost',
+    _blockFastRepost,
+    value,
+    (v) => _blockFastRepost = v,
+  );
 
-  void applyBackgroundAudio(bool value) {
-    if (_backgroundAudio == value) return;
-    _backgroundAudio = value;
-    _prefs.setBool('background_audio', value);
-    notifyListeners();
-  }
+  void applyBackgroundAudio(bool value) => _commitBoolIfChanged(
+    'background_audio',
+    _backgroundAudio,
+    value,
+    (v) => _backgroundAudio = v,
+  );
 
   void applyVideoAspectMode(String value) {
     final clean = value.trim().isEmpty ? 'fit' : value.trim();
-    if (_videoAspectMode == clean) return;
-    _videoAspectMode = clean;
-    _prefs.setString('video_aspect_mode', clean);
-    notifyListeners();
+    _commitStringIfChanged(
+      'video_aspect_mode',
+      _videoAspectMode,
+      clean,
+      clean,
+      (v) => _videoAspectMode = v,
+    );
   }
 
   void applyTranslateConfig({
@@ -1962,29 +1977,30 @@ class Settings extends ChangeNotifier {
     notifyListeners();
   }
 
-  void applyFontScale(double value) {
-    final normalized = normalizeFontScale(value);
-    if ((normalized - _fontScale).abs() < 0.001) return;
-    _fontScale = normalized;
-    _prefs.setDouble('font_scale', normalized);
-    notifyListeners();
-  }
+  void applyFontScale(double value) => _commitDoubleIfChanged(
+    'font_scale',
+    _fontScale,
+    normalizeFontScale(value),
+    (v) => _fontScale = v,
+  );
 
   void applyFontWeightDelta(int value) {
     final normalized = normalizeFontWeightDelta(value);
-    if (normalized == _fontWeightDelta) return;
-    _fontWeightDelta = normalized;
-    _prefs.setInt('font_weight_delta', normalized);
-    notifyListeners();
+    _commitIntIfChanged(
+      'font_weight_delta',
+      _fontWeightDelta,
+      normalized,
+      normalized,
+      (v) => _fontWeightDelta = v,
+    );
   }
 
-  void applyLineHeightScale(double value) {
-    final normalized = normalizeLineHeightScale(value);
-    if ((normalized - _lineHeightScale).abs() < 0.001) return;
-    _lineHeightScale = normalized;
-    _prefs.setDouble('line_height_scale', normalized);
-    notifyListeners();
-  }
+  void applyLineHeightScale(double value) => _commitDoubleIfChanged(
+    'line_height_scale',
+    _lineHeightScale,
+    normalizeLineHeightScale(value),
+    (v) => _lineHeightScale = v,
+  );
 
   void applyFontTuning(FontCategory category, FontTuning tuning) {
     if (tuningOf(category) == tuning) return;
@@ -2056,20 +2072,6 @@ class Settings extends ChangeNotifier {
     notifyListeners();
   }
 
-  double cycleFontScale() {
-    const scales = [0.85, 1.0, 1.15, 1.3];
-    final index = scales.indexWhere((s) => (s - _fontScale).abs() < 0.01);
-    final next = scales[(index < 0 ? 1 : index + 1) % scales.length];
-    applyFontScale(next);
-    return next;
-  }
-
-  int cycleDarkMode() {
-    final next = (_darkMode + 1) % 3;
-    applyDarkMode(next);
-    return next;
-  }
-
   static String _scopedScrollKey(String owner, String key) =>
       'scroll_v2_${owner.isEmpty ? 'guest' : owner}_$key';
 }
@@ -2093,7 +2095,10 @@ List<String> parseSearchHistoryJson(String? raw) {
     final out = <String>[];
     for (final item in decoded) {
       final text = item.toString().trim();
-      if (text.isNotEmpty && !out.contains(text)) out.add(text);
+      if (text.isNotEmpty && !out.contains(text)) {
+        out.add(text);
+        if (out.length >= Settings.searchHistoryLimit) break;
+      }
     }
     return out;
   } on Object {

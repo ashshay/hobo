@@ -37,6 +37,7 @@ class SearchPage extends StatefulWidget {
     this.initialQuery = '',
     this.showBack = true,
     this.expandSearch = false,
+    this.popOnBack = false,
   });
 
   final String initialQuery;
@@ -44,6 +45,9 @@ class SearchPage extends StatefulWidget {
 
   /// 打开即展开并聚焦搜索框（顶栏搜索按钮直达搜索框，不先展示热搜 / 推荐博文胶囊）。
   final bool expandSearch;
+
+  /// 返回时直接退回上一页（从发现页点热搜另起结果页时为 true，直接回到原发现页与滚动位置）。
+  final bool popOnBack;
 
   @override
   State<SearchPage> createState() => _SearchPageState();
@@ -89,19 +93,25 @@ class _SearchPageState extends State<SearchPage>
     count: _DiscoverTab.values.length,
   );
 
+  /// 发现页两个内容页：只挂载访问过的页，避免打开搜索框时把离屏推荐博文整棵树一起建出来。
+  final Set<_DiscoverTab> _mountedDiscover = {_DiscoverTab.hot};
+
   /// 发现页推荐博文流（对标官方版发现页热搜下方推荐微博）。
   DiscoverChannel _discoverChannel = DiscoverChannel.hot;
   final Map<DiscoverChannel, FeedController> _discoverFeeds = {};
-  final ScrollController _hotScroll = ScrollController();
-  final ScrollController _discoverScroll = ScrollController();
+  final ScrollController _hotScroll = _PersistentScrollController();
+  final ScrollController _discoverScroll = _PersistentScrollController();
 
   /// 发现页搜索框展开 / 收起动画。收起后不保留 SearchField 的焦点与键盘。
-  static const Duration _searchMotion = Duration(milliseconds: 320);
+  /// 160ms 既保留展开视觉过渡，也大幅缩短点击发现页搜索按钮后等待弹键盘的延迟。
+  static const Duration _searchMotion = Duration(milliseconds: 160);
   static const double _toolbarHeight = 56;
   late final AnimationController _searchAnim;
   bool _searchOpen = false;
   bool _collapsing = false;
   bool _focusAfterExpand = false;
+  bool _metricsScheduled = false;
+  Timer? _warmFollowedTimer;
 
   /// 系统键盘是否曾经弹起：它落下而搜索框还开着，就是系统返回收起了键盘。
   bool _keyboardWasVisible = false;
@@ -136,14 +146,21 @@ class _SearchPageState extends State<SearchPage>
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      unawaited(context.read<Repo>().warmFollowedUsers());
+      // 延后预热已关注列表，避免页面转场与弹出输入法首帧被同步读盘 JSON 抢占主线程。
+      _warmFollowedTimer = Timer(const Duration(milliseconds: 450), () {
+        if (mounted) unawaited(context.read<Repo>().warmFollowedUsers());
+      });
       if (widget.initialQuery.isNotEmpty) {
         _submit(widget.initialQuery);
       } else {
         _loadHot();
-        _ensureDiscoverFeed(_discoverChannel);
-        if (_focusAfterExpand && _searchOpen && !_collapsing) {
+        if (_focusAfterExpand &&
+            _searchOpen &&
+            !_collapsing &&
+            _query.isEmpty) {
           _focusAfterExpand = false;
+          // 独立搜索页已关闭随键盘压缩与整页重建，首帧直接请求焦点，
+          // 不再等待 CardPageRoute 弹簧拖尾（约 450–550ms）才弹输入法。
           _focus.requestFocus();
         }
       }
@@ -154,6 +171,7 @@ class _SearchPageState extends State<SearchPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _warmFollowedTimer?.cancel();
     _debounce?.cancel();
     _searchAnim.dispose();
     _input.dispose();
@@ -170,24 +188,48 @@ class _SearchPageState extends State<SearchPage>
     super.dispose();
   }
 
+  /// 非订阅读取当前键盘高度：严禁在回调里调 `MediaQuery.maybeViewInsetsOf(context)`，
+  /// 否则会把整棵 SearchPage 订阅到 viewInsets，键盘弹起动画每一帧都整页重建。
+  double _currentKeyboardInset() {
+    final viewBottom = View.maybeOf(context)?.viewInsets.bottom ?? 0;
+    if (viewBottom > 0) return viewBottom;
+    final mq =
+        context
+                .getElementForInheritedWidgetOfExactType<MediaQuery>()
+                ?.widget
+            as MediaQuery?;
+    return mq?.data.viewInsets.bottom ?? 0;
+  }
+
   /// 系统键盘收起时同步把搜索框反向收缩：有些机型（尤其手势返回）不会
   /// 把焦点从输入框上移走，只把软键盘落下去，仅靠 PopScope 兜不住。
   @override
   void didChangeMetrics() {
+    if (_metricsScheduled) return;
+    _metricsScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _metricsScheduled = false;
       if (!mounted) return;
-      final visible =
-          (MediaQuery.maybeViewInsetsOf(context)?.bottom ?? 0) > 0;
+      if (ModalRoute.of(context)?.isCurrent != true) {
+        _keyboardWasVisible = false;
+        return;
+      }
+      final visible = _currentKeyboardInset() > 0;
       if (visible) {
-        // 只有本页搜索框真正持有焦点时，键盘才算由它唤起。带 initialQuery
-        // 打开的结果页可能正好撞上发现页键盘收起，不能把那一串 inset 变化
-        // 当成自己的键盘被系统返回收起，否则会立刻清空搜索自动退回浏览页。
-        if (_searchOpen && _focus.hasFocus) _keyboardWasVisible = true;
+        // 只有本页搜索框尚未提交结果且真正持有焦点时，键盘才算由它唤起。
+        // 带 initialQuery 打开的结果页或已提交搜索词后，键盘收起途中残余帧不应置位，
+        // 否则会误以为本页键盘被系统返回收起并自动退回浏览页。
+        if (_query.isEmpty && _searchOpen && _focus.hasFocus) {
+          _keyboardWasVisible = true;
+        }
         return;
       }
       if (!_keyboardWasVisible) return;
       _keyboardWasVisible = false;
-      if (_searchOpen && !_collapsing) _collapseSearch();
+      // 仅在尚未提交搜索结果（仍在输入态）时，随系统收起键盘反向收缩搜索框；
+      // 点击搜索历史 / 热搜 / 联想或回车提交后，_submit() 主动 unfocus() 收键盘，
+      // 绝不能误触发 _collapseSearch() 把刚打开的搜索结果退回搜索页。
+      if (_searchOpen && !_collapsing && _query.isEmpty) _collapseSearch();
     });
   }
 
@@ -292,6 +334,16 @@ class _SearchPageState extends State<SearchPage>
     }
   }
 
+  /// 主动释放搜索框与路由当前焦点，避免提交热搜或从详情页返回时自动弹起输入法。
+  void _unfocusSearch() {
+    _focusAfterExpand = false;
+    _focus.unfocus();
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary != null && primary != _focus) {
+      primary.unfocus();
+    }
+  }
+
   /// 收起搜索框：键盘落下、输入清空，动画反向收缩到右侧小胶囊。
   void _collapseSearch() {
     if (!_searchOpen || _collapsing) return;
@@ -300,21 +352,23 @@ class _SearchPageState extends State<SearchPage>
     _setChromeHidden(false);
     _debounce?.cancel();
     _suggestSeq++;
-    _focus.unfocus();
+    _unfocusSearch();
     _updatingInput = true;
     _input.clear();
     _updatingInput = false;
     _collapsing = true;
-    _focusAfterExpand = false;
     setState(() {
       _draft = '';
       _query = '';
       _suggestions = const [];
       _followedCandidates = const [];
     });
-    // 独立搜索页可能是带着关键词直接进来的：回到搜索浏览页时补拉热搜 / 推荐。
+    // 独立搜索页可能是带着关键词直接进来的：回到搜索浏览页时补拉热搜。
     if (_hot.isEmpty && !_loadingHot) _loadHot();
-    if (_discoverFeeds.isEmpty) _ensureDiscoverFeed(_discoverChannel);
+    if (_mountedDiscover.contains(_DiscoverTab.posts) &&
+        _discoverFeeds.isEmpty) {
+      _ensureDiscoverFeed(_discoverChannel);
+    }
     _searchAnim.duration = disabled ? Duration.zero : _searchMotion;
     if (disabled) {
       _searchAnim.value = 0;
@@ -326,11 +380,16 @@ class _SearchPageState extends State<SearchPage>
   void _onSearchAnimStatus(AnimationStatus status) {
     if (!mounted) return;
     if (status == AnimationStatus.completed) {
-      if (!_focusAfterExpand) return;
+      if (!_focusAfterExpand || _query.isNotEmpty) {
+        _focusAfterExpand = false;
+        return;
+      }
       _focusAfterExpand = false;
       // 等 SearchField 这一帧真正挂上 FocusNode 再请求焦点。
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _searchOpen && !_collapsing) _focus.requestFocus();
+        if (mounted && _searchOpen && !_collapsing && _query.isEmpty) {
+          _focus.requestFocus();
+        }
       });
     } else if (status == AnimationStatus.dismissed && _searchOpen) {
       setState(() {
@@ -344,16 +403,16 @@ class _SearchPageState extends State<SearchPage>
   /// 没有输入时再真正退回上一页（发现页则收起搜索框）。
   bool get _hasSearchText => _query.isNotEmpty || _draft.isNotEmpty;
 
+  /// 返回时是否应先在页内收起搜索态，而不是直接弹出当前路由：
+  /// - 发现页（无上一页）：搜索框展开时先收起搜索框；
+  /// - 从发现页点热搜另起的结果页（[SearchPage.popOnBack]）：直接退回原发现页，
+  ///   保留发现页的榜单、搜索历史折叠状态与滚动位置，不再叠出第二层热搜页；
+  /// - 其他独立搜索页（如顶栏直达搜索）：有搜索词 / 草稿时先回到本页热搜列表（issue #54）。
+  bool get _shouldCollapseOnBack =>
+      widget.showBack ? (!widget.popOnBack && _hasSearchText) : _searchOpen;
+
   void _handleBack() {
-    if (!widget.showBack) {
-      if (_searchOpen) {
-        _collapseSearch();
-      } else {
-        Navigator.of(context).maybePop();
-      }
-      return;
-    }
-    if (_hasSearchText) {
+    if (_shouldCollapseOnBack) {
       _collapseSearch();
       return;
     }
@@ -397,7 +456,9 @@ class _SearchPageState extends State<SearchPage>
 
   bool _onHotScroll(ScrollNotification notification) {
     if (notification.metrics.axis != Axis.vertical) return false;
-    if (notification is ScrollUpdateNotification) {
+    if (notification is ScrollStartNotification) {
+      _hotLastPixels = notification.metrics.pixels;
+    } else if (notification is ScrollUpdateNotification) {
       final pixels = notification.metrics.pixels;
       final delta = pixels - _hotLastPixels;
       _hotLastPixels = pixels;
@@ -418,11 +479,11 @@ class _SearchPageState extends State<SearchPage>
     _keyboardWasVisible = false;
     _setChromeHidden(false);
     // 发现页是底栏的一级页面，自己没有路由可退：点热搜就另起一页搜索，
-    // 返回时才回得到发现页，而不是把整个 App 退掉。
+    // 返回时直接弹回发现页（保留原热搜列表滚动位置），而不是把整个 App 退掉。
     if (!widget.showBack) {
       _collapseSearch();
       context.read<Settings>().pushSearchHistory(query);
-      openSearch(context, query: query);
+      openSearch(context, query: query, popOnBack: true);
       return;
     }
     _debounce?.cancel();
@@ -432,7 +493,8 @@ class _SearchPageState extends State<SearchPage>
       ..text = query
       ..selection = TextSelection.collapsed(offset: query.length);
     _updatingInput = false;
-    _focus.unfocus();
+    _keyboardWasVisible = false;
+    _unfocusSearch();
     context.read<Settings>().pushSearchHistory(query);
     _feed?.dispose();
     _users?.dispose();
@@ -478,11 +540,27 @@ class _SearchPageState extends State<SearchPage>
     _ensureDiscoverFeed(channel);
   }
 
+  void _mountDiscover(int index) {
+    if (index < 0 || index >= _DiscoverTab.values.length) return;
+    final tab = _DiscoverTab.values[index];
+    if (_mountedDiscover.contains(tab)) return;
+    setState(() => _mountedDiscover.add(tab));
+    if (tab == _DiscoverTab.posts) {
+      _ensureDiscoverFeed(_discoverChannel);
+    }
+  }
+
   void _switchDiscoverTab(_DiscoverTab tab) {
     if (tab == _discoverTab) return;
     _discoverScrollAccum = 0;
     _setChromeHidden(false);
-    setState(() => _discoverTab = tab);
+    setState(() {
+      _discoverTab = tab;
+      _mountedDiscover.add(tab);
+    });
+    if (tab == _DiscoverTab.posts) {
+      _ensureDiscoverFeed(_discoverChannel);
+    }
   }
 
   Future<void> _refreshDiscoverFeed() async {
@@ -585,16 +663,20 @@ class _SearchPageState extends State<SearchPage>
     final leading = _buildBarLeading();
     return PopScope(
       // 有搜索词 / 草稿时，系统返回与点搜索框清空按钮一致：先回到搜索浏览页，
-      // 而不是把整个搜索页弹回微博首页（issue #54）。没有输入时再真正返回。
+      // 而不是把整个搜索页弹回微博首页（issue #54）。
+      // 从发现页点热搜另起的结果页（popOnBack）则直接弹回发现页，保留原滚动位置。
       // 发现页是底栏一级页面：搜索框展开时，返回先收起搜索框而不是退出 App。
-      canPop: widget.showBack ? !_hasSearchText : !_searchOpen,
+      canPop: !_shouldCollapseOnBack,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (widget.showBack ? _hasSearchText : _searchOpen) {
+        if (_shouldCollapseOnBack) {
           _collapseSearch();
         }
       },
       child: PrismScaffold(
+        // 搜索框固定在顶栏、正文均为可滚动列表；关闭随键盘逐帧压缩页面高度，
+        // 避免软键盘弹出动画期间每帧触发布局重排与整页重绘导致掉帧卡顿。
+        resizeToAvoidBottomInset: false,
         bar: HoboAppBar(
           leading: leading,
           // 顶栏内容自己留了左右对称的 44dp 槽位（返回 / 搜索），标题铺满整条
@@ -628,11 +710,15 @@ class _SearchPageState extends State<SearchPage>
                   ),
                 ),
         ),
-        // 点内容区空白：清空输入并反向收缩（列表项、按钮自己的点击优先）。
-        body: GestureDetector(
-          behavior: HitTestBehavior.translucent,
-          onTap: _searchOpen ? _collapseSearch : null,
-          child: Builder(builder: _buildBody),
+        // 点内容区空白：尚未提交搜索词时清空输入并反向收缩，已展示搜索结果时仅收起键盘不退回热搜页。
+        body: RepaintBoundary(
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: _searchOpen
+                ? (_query.isEmpty ? _collapseSearch : _unfocusSearch)
+                : null,
+            child: Builder(builder: _buildBody),
+          ),
         ),
       ),
     );
@@ -774,6 +860,9 @@ class _SearchPageState extends State<SearchPage>
       key: const ValueKey('discover-search-field'),
       controller: _input,
       focusNode: _focus,
+      // 首次从顶栏进搜索页由 initState 首帧回调显式请求焦点；不要长期开启
+      // autofocus，否则收起后再点热搜展开搜索框或从详情页返回时会把输入法重新弹起。
+      autofocus: false,
       hintText: '搜索微博、用户、话题',
       onSubmitted: () => _submit(_input.text),
       onChanged: (_) {},
@@ -849,22 +938,49 @@ class _SearchPageState extends State<SearchPage>
             ),
           ],
           emptyTitle: '没有找到「$_query」',
-          onOpenStatus: (status) => openStatus(context, status),
-          onOpenUser: (user) => openUser(context, user),
-          onOpenImage: (pics, index) =>
-              openImages(context, pics: pics, index: index),
-          onOpenVideo: (videos, index) => openVideos(context, videos, index: index),
-          onLink: (url) => handleLink(context, url),
-          onOpenArticle: (article) => openArticle(context, article),
-          onEditHistory: (status) => openStatusEditHistory(context, status),
-          onLongPressStatus: (status) => showStatusActions(context, status),
+          onOpenStatus: (status) {
+            _unfocusSearch();
+            openStatus(context, status);
+          },
+          onOpenUser: (user) {
+            _unfocusSearch();
+            openUser(context, user);
+          },
+          onOpenImage: (pics, index) {
+            _unfocusSearch();
+            openImages(context, pics: pics, index: index);
+          },
+          onOpenVideo: (videos, index) {
+            _unfocusSearch();
+            openVideos(context, videos, index: index);
+          },
+          onLink: (url) {
+            _unfocusSearch();
+            handleLink(context, url);
+          },
+          onOpenArticle: (article) {
+            _unfocusSearch();
+            openArticle(context, article);
+          },
+          onEditHistory: (status) {
+            _unfocusSearch();
+            openStatusEditHistory(context, status);
+          },
+          onLongPressStatus: (status) {
+            _unfocusSearch();
+            return showStatusActions(context, status);
+          },
         );
       case _SearchMode.users:
         final users = _users;
         if (users == null) return const SizedBox.shrink();
         return UserListView(
           controller: users,
-          onOpen: (user) => openUser(context, user),
+          topInset: topInset,
+          onOpen: (user) {
+            _unfocusSearch();
+            openUser(context, user);
+          },
           emptyTitle: '没有找到相关用户',
         );
       case _SearchMode.topics:
@@ -888,7 +1004,10 @@ class _SearchPageState extends State<SearchPage>
           itemBuilder: (context, index) {
             final topic = _topics[index];
             return HoboCard(
-              onPressed: () => openTopic(context, topic.title),
+              onPressed: () {
+                _unfocusSearch();
+                openTopic(context, topic.title);
+              },
               padding: const EdgeInsets.all(14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -963,6 +1082,7 @@ class _SearchPageState extends State<SearchPage>
                     query: draft,
                     tag: tags.tagOf(followed[i].id),
                     onPressed: () {
+                      _keyboardWasVisible = false;
                       _focus.unfocus();
                       openUser(context, followed[i]);
                     },
@@ -1024,6 +1144,8 @@ class _SearchPageState extends State<SearchPage>
       );
     }
 
+    children.add(const _KeyboardBottomSpacer());
+
     return ListView(
       padding: EdgeInsets.fromLTRB(
         16,
@@ -1068,9 +1190,12 @@ class _SearchPageState extends State<SearchPage>
       index: _discoverTab.index,
       onIndexChanged: (index) =>
           _switchDiscoverTab(_DiscoverTab.values[index]),
+      onNeedsPage: _mountDiscover,
       children: [
         _buildHotPage(context, settings, matcher, bottomPad),
-        _buildPostsPage(context, bottomPad),
+        _mountedDiscover.contains(_DiscoverTab.posts)
+            ? _buildPostsPage(context, bottomPad)
+            : const SizedBox.shrink(),
       ],
     );
   }
@@ -1818,19 +1943,19 @@ class _TopicPageState extends State<TopicPage> with TickerProviderStateMixin {
           ),
         ),
       ),
-      body: HoboPager(
-        controller: _pager,
-        index: _channels.indexOf(_channel),
-        onIndexChanged: (index) => _selectChannel(_channels[index]),
-        onNeedsPage: _mount,
-        children: [
-          for (final channel in _channels)
-            _mounted.contains(channel)
-                ? Builder(
-                    builder: (bodyContext) => _listFor(bodyContext, channel),
-                  )
-                : const SizedBox.shrink(),
-        ],
+      body: Builder(
+        builder: (context) => HoboPager(
+          controller: _pager,
+          index: _channels.indexOf(_channel),
+          onIndexChanged: (index) => _selectChannel(_channels[index]),
+          onNeedsPage: _mount,
+          children: [
+            for (final channel in _channels)
+              _mounted.contains(channel)
+                  ? _listFor(context, channel)
+                  : const SizedBox.shrink(),
+          ],
+        ),
       ),
     );
   }
@@ -1854,3 +1979,59 @@ class _TopicPageState extends State<TopicPage> with TickerProviderStateMixin {
     );
   }
 }
+
+/// 仅在候选列表尾部订阅键盘高度，让最后几项候选能滚出键盘上方，
+/// 同时不把整棵 SearchPage 订阅到 `MediaQuery.viewInsets`。
+class _KeyboardBottomSpacer extends StatelessWidget {
+  const _KeyboardBottomSpacer();
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(height: MediaQuery.viewInsetsOf(context).bottom);
+  }
+}
+
+/// 列表因切换候选 / 搜索结果页而短暂卸载时记住滚动位置，重新挂载首帧即恢复。
+class _PersistentScrollController extends ScrollController {
+  _PersistentScrollController() : super(keepScrollOffset: false);
+
+  double _savedOffset = 0;
+
+  @override
+  ScrollPosition createScrollPosition(
+    ScrollPhysics physics,
+    ScrollContext context,
+    ScrollPosition? oldPosition,
+  ) {
+    return ScrollPositionWithSingleContext(
+      physics: physics,
+      context: context,
+      initialPixels: _savedOffset,
+      keepScrollOffset: false,
+      oldPosition: oldPosition,
+      debugLabel: debugLabel,
+    );
+  }
+
+  @override
+  void attach(ScrollPosition position) {
+    super.attach(position);
+    position.addListener(_rememberOffset);
+  }
+
+  @override
+  void detach(ScrollPosition position) {
+    if (position.hasPixels) {
+      _savedOffset = position.pixels;
+    }
+    position.removeListener(_rememberOffset);
+    super.detach(position);
+  }
+
+  void _rememberOffset() {
+    if (positions.length == 1 && position.hasPixels) {
+      _savedOffset = position.pixels;
+    }
+  }
+}
+

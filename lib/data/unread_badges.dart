@@ -130,9 +130,13 @@ class UnreadBadges extends ChangeNotifier {
       return;
     }
     if (_busy) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    if (!force && _lastAt > 0 && now - _lastAt < minGap.inMilliseconds) return;
     _busy = true;
+    final startedIdentity = _identity;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (!force && _lastAt > 0 && now - _lastAt < minGap.inMilliseconds) {
+      _busy = false;
+      return;
+    }
     _lastAt = now;
     try {
       final atMeFuture = _safe(() => repo.atMe(1, force: true));
@@ -141,15 +145,27 @@ class UnreadBadges extends ChangeNotifier {
       final atPage = await atMeFuture;
       final atCommentPage = await atCommentFuture;
       final messages = await dmFuture;
-      if (_disposed) return;
+      if (_disposed || _identity != startedIdentity) return;
 
       if (atPage != null || atCommentPage != null) {
         final ids = <String>{};
-        for (final status in atPage?.items ?? const []) {
-          if (status.id.isNotEmpty) ids.add('s:${status.id}');
+        if (atPage != null) {
+          for (final status in atPage.items) {
+            if (status.id.isNotEmpty) ids.add('s:${status.id}');
+          }
+        } else {
+          for (final id in _atIds) {
+            if (id.startsWith('s:')) ids.add(id);
+          }
         }
-        for (final comment in atCommentPage?.items ?? const []) {
-          if (comment.id.isNotEmpty) ids.add('c:${comment.id}');
+        if (atCommentPage != null) {
+          for (final comment in atCommentPage.items) {
+            if (comment.id.isNotEmpty) ids.add('c:${comment.id}');
+          }
+        } else {
+          for (final id in _atIds) {
+            if (id.startsWith('c:')) ids.add(id);
+          }
         }
         _atIds = ids;
       }

@@ -22,6 +22,7 @@ class WeiboLinkSegment extends WeiboSegment {
     required this.text,
     required this.url,
     this.isSuperTopic = false,
+    this.superTopicContainerId,
   });
 
   final String text;
@@ -29,6 +30,9 @@ class WeiboLinkSegment extends WeiboSegment {
 
   /// 是否指向超话容器（`100808` + 32 位十六进制）。
   final bool isSuperTopic;
+
+  /// 已解析好的规范超话容器 ID（非超话时为 null），避免重复拆解 URL。
+  final String? superTopicContainerId;
 }
 
 class WeiboEmojiSegment extends WeiboSegment {
@@ -39,7 +43,7 @@ class WeiboEmojiSegment extends WeiboSegment {
 }
 
 final _token = RegExp(
-  r'''<a\b([^>]*)>([\s\S]*?)</a>|<img\b([^>]*)>|</?([a-zA-Z][\w-]*)\b[^>]*>''',
+  r'''<a\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)</a>|<img\b((?:[^>"']|"[^"]*"|'[^']*')*)>|</?([a-zA-Z][\w-]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>''',
   caseSensitive: false,
 );
 final _tag = RegExp(r'<[^>]*>');
@@ -48,16 +52,26 @@ final _tag = RegExp(r'<[^>]*>');
 final _attr = RegExp(
   r'''([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))''',
 );
-final _numericEntity = RegExp(r'&#(\d+);');
-final _hexEntity = RegExp(r'&#[xX]([0-9a-fA-F]+);');
+final _anyEntity = RegExp(r'&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|([a-zA-Z]+));');
 final _doubleEncodedNumeric = RegExp(r'&amp;#(\d+);');
-final _namedEntity = RegExp(r'&(\w+);');
 final _trailingLineSpaces = RegExp(r'[ \t]+\n');
 final _excessNewlines = RegExp(r'\n{3,}');
+final _hashEdge = RegExp(r'^#+|#+$');
+final _invisibleChars = RegExp('[\uFFFC\u200B\uFEFF]');
 
 const _parseCacheCapacity = 512;
 final LinkedHashMap<String, List<WeiboSegment>> _parseCache =
     LinkedHashMap<String, List<WeiboSegment>>();
+final LinkedHashMap<
+  String,
+  ({
+    List<WeiboSegment> segments,
+    List<({String containerId, String title, String url})> superTopics,
+  })
+>
+_edgeCache = LinkedHashMap();
+final LinkedHashMap<String, String> _stripCache =
+    LinkedHashMap<String, String>();
 
 const _namedEntities = <String, String>{
   'amp': '&',
@@ -91,30 +105,48 @@ String normalizeWeiboHtml(String html) {
   return normalized;
 }
 
+/// 单趟 HTML 实体解码：不会二次解开 `&#38;lt;` 之类的嵌套实体，且过滤非法 UTF-16 代理项。
 String decodeHtmlEntities(String input) {
   if (!input.contains('&')) return input;
-  var out = input.replaceAllMapped(_numericEntity, (m) {
-    final code = int.tryParse(m[1]!);
-    if (code == null || code <= 0 || code > 0x10FFFF) return m[0]!;
-    return String.fromCharCode(code);
+  return input.replaceAllMapped(_anyEntity, (m) {
+    final dec = m[1];
+    if (dec != null) {
+      final code = int.tryParse(dec);
+      if (code == null ||
+          code <= 0 ||
+          code > 0x10FFFF ||
+          (code >= 0xD800 && code <= 0xDFFF)) {
+        return m[0]!;
+      }
+      return String.fromCharCode(code);
+    }
+    final hex = m[2];
+    if (hex != null) {
+      final code = int.tryParse(hex, radix: 16);
+      if (code == null ||
+          code <= 0 ||
+          code > 0x10FFFF ||
+          (code >= 0xD800 && code <= 0xDFFF)) {
+        return m[0]!;
+      }
+      return String.fromCharCode(code);
+    }
+    final named = m[3]!;
+    return _namedEntities[named.toLowerCase()] ?? m[0]!;
   });
-  out = out.replaceAllMapped(_hexEntity, (m) {
-    final code = int.tryParse(m[1]!, radix: 16);
-    if (code == null || code <= 0 || code > 0x10FFFF) return m[0]!;
-    return String.fromCharCode(code);
-  });
-  return out.replaceAllMapped(
-    _namedEntity,
-    (m) => _namedEntities[m[1]!.toLowerCase()] ?? m[0]!,
-  );
 }
 
 String _cleanText(String text) {
-  return decodeHtmlEntities(text)
-      .replaceAll('\uFFFC', '')
-      .replaceAll('\u200B', '')
-      .replaceAll('\uFEFF', '')
-      .replaceAll('\u00A0', ' ');
+  var out = decodeHtmlEntities(text);
+  if (out.contains('\uFFFC') ||
+      out.contains('\u200B') ||
+      out.contains('\uFEFF')) {
+    out = out.replaceAll(_invisibleChars, '');
+  }
+  if (out.contains('\u00A0')) {
+    out = out.replaceAll('\u00A0', ' ');
+  }
+  return out;
 }
 
 Map<String, String> _attributesOf(String source) {
@@ -127,22 +159,35 @@ Map<String, String> _attributesOf(String source) {
 
 String _absoluteImageUrl(String url) {
   final trimmed = decodeHtmlEntities(url).trim();
-  if (trimmed.startsWith('//')) return 'https:$trimmed';
-  if (trimmed.startsWith('http')) return trimmed;
   if (trimmed.isEmpty) return '';
+  if (trimmed.startsWith('//')) return 'https:$trimmed';
+  final lower = trimmed.toLowerCase();
+  if (lower.startsWith('http://') || lower.startsWith('https://')) {
+    return trimmed;
+  }
   return 'https://wx1.sinaimg.cn/thumb150/$trimmed';
 }
 
 final _emailLead = RegExp(r'[A-Za-z0-9._%+-]$');
 
+bool _isUrlAtSign(String text, int atIndex) {
+  if (atIndex <= 0 || text.codeUnitAt(atIndex - 1) != 0x2F) return false;
+  // 转发链 `//@昵称` 必须识别为 @ 提及；仅排除 `http(s)://.../@user`。
+  if (atIndex >= 2 && text.codeUnitAt(atIndex - 2) == 0x2F) return false;
+  final schemeAt = text.lastIndexOf('://', atIndex);
+  if (schemeAt < 0) return false;
+  for (var i = schemeAt + 3; i < atIndex; i++) {
+    final c = text.codeUnitAt(i);
+    if (c <= 0x20) return false;
+  }
+  return true;
+}
+
 /// HTML → 片段列表。链接里嵌套的标签会被压平成文字，链接本身保留可点。
 List<WeiboSegment> parseWeiboHtml(String html) {
   if (html.isEmpty) return const [];
-  final cached = _parseCache.remove(html);
-  if (cached != null) {
-    _parseCache[html] = cached;
-    return cached;
-  }
+  final cached = _parseCache[html];
+  if (cached != null) return cached;
   final source = normalizeWeiboHtml(html);
   final segments = <WeiboSegment>[];
   final buffer = StringBuffer();
@@ -156,7 +201,8 @@ List<WeiboSegment> parseWeiboHtml(String html) {
     var pos = 0;
     for (final match in weiboMentionPattern.allMatches(text)) {
       if (match.start > 0 &&
-          _emailLead.hasMatch(text.substring(match.start - 1, match.start))) {
+          (_emailLead.hasMatch(text.substring(match.start - 1, match.start)) ||
+              _isUrlAtSign(text, match.start))) {
         continue;
       }
       final name = match[1]!;
@@ -189,7 +235,9 @@ List<WeiboSegment> parseWeiboHtml(String html) {
     final imageAttrs = match[3];
     if (anchorAttrs != null && anchorBody != null) {
       flush();
-      final url = decodeHtmlEntities(_attributesOf(anchorAttrs)['href'] ?? '').trim();
+      final url = decodeHtmlEntities(
+        _attributesOf(anchorAttrs)['href'] ?? '',
+      ).trim();
       final text = _cleanText(anchorBody.replaceAll(_tag, '')).trim();
       if (text.isEmpty) continue;
       if (url.isEmpty) {
@@ -201,10 +249,22 @@ List<WeiboSegment> parseWeiboHtml(String html) {
         }
       } else {
         final unwrapped = unwrapSinaUrl(url) ?? url;
-        final resolved = resolveWeiboLink(unwrapped) ?? unwrapped;
-        final isSuper = superTopicId(resolved) != null;
+        // intent:// 必须由 superTopicId 直接校验 #Intent;...;scheme=sinaweibo;...;end，
+        // 不能先经 resolveWeiboLink 剥掉 fragment 绕过校验。
+        final String? cid;
+        if (unwrapped.toLowerCase().startsWith('intent://')) {
+          cid = superTopicId(unwrapped);
+        } else {
+          final resolved = resolveWeiboLink(unwrapped) ?? unwrapped;
+          cid = superTopicId(resolved);
+        }
         segments.add(
-          WeiboLinkSegment(text: text, url: url, isSuperTopic: isSuper),
+          WeiboLinkSegment(
+            text: text,
+            url: url,
+            isSuperTopic: cid != null,
+            superTopicContainerId: cid,
+          ),
         );
       }
       continue;
@@ -242,22 +302,34 @@ List<WeiboSegment> parseWeiboHtml(String html) {
 /// 将正文首尾连续的超话链接从片段列表中剥离出来（保留正文中间语义相关的超话提及）。
 ///
 /// 严格依赖 [WeiboLinkSegment.isSuperTopic]（即 `100808` + 32 位十六进制容器校验），
-/// 不会误伤普通 `#话题#`、`@用户` 或外链。
+/// 不会误伤普通 `#话题#`、`@用户` 或外链。结果带 LRU 缓存，保证相同 HTML 返回
+/// 同一 `segments` 引用以便 [WeiboText] 命中 Span 缓存。
 ({
   List<WeiboSegment> segments,
   List<({String containerId, String title, String url})> superTopics,
 })
 splitEdgeSuperTopics(String html) {
-  final source = parseWeiboHtml(html);
-  if (source.isEmpty) {
+  if (html.isEmpty) {
     return (
       segments: const <WeiboSegment>[],
       superTopics: const <({String containerId, String title, String url})>[],
     );
   }
+  final cached = _edgeCache[html];
+  if (cached != null) return cached;
+
+  final source = parseWeiboHtml(html);
+  if (source.isEmpty) {
+    const empty = (
+      segments: <WeiboSegment>[],
+      superTopics: <({String containerId, String title, String url})>[],
+    );
+    return empty;
+  }
 
   String? topicIdOf(WeiboSegment seg) {
     if (seg is! WeiboLinkSegment || !seg.isSuperTopic) return null;
+    if (seg.superTopicContainerId != null) return seg.superTopicContainerId;
     final unwrapped = unwrapSinaUrl(seg.url) ?? seg.url;
     final resolved = resolveWeiboLink(unwrapped) ?? unwrapped;
     return superTopicId(resolved);
@@ -267,15 +339,12 @@ splitEdgeSuperTopics(String html) {
       seg is WeiboTextSegment && seg.text.trim().isEmpty;
 
   String cleanTopicTitle(String raw) =>
-      raw.replaceAll(RegExp(r'^#+|#+$'), '').replaceAll('\u00a0', ' ').trim();
+      raw.replaceAll(_hashEdge, '').replaceAll('\u00a0', ' ').trim();
 
-  final extracted = <({String containerId, String title, String url})>[];
+  final startTopics = <({String containerId, String title, String url})>[];
+  final endTopicsReversed =
+      <({String containerId, String title, String url})>[];
   final seen = <String>{};
-  void collect(WeiboLinkSegment seg, String cid) {
-    final title = cleanTopicTitle(seg.text);
-    if (title.isEmpty || !seen.add(cid)) return;
-    extracted.add((containerId: cid, title: title, url: seg.url));
-  }
 
   // 剥离开头连续的超话链接（以及它们之间的纯空白）。
   var start = 0;
@@ -288,12 +357,17 @@ splitEdgeSuperTopics(String html) {
     if (cursor >= source.length) break;
     final cid = topicIdOf(source[cursor]);
     if (cid == null) break;
-    collect(source[cursor] as WeiboLinkSegment, cid);
+    final seg = source[cursor] as WeiboLinkSegment;
+    final title = cleanTopicTitle(seg.text);
+    if (title.isEmpty) break;
+    if (seen.add(cid)) {
+      startTopics.add((containerId: cid, title: title, url: seg.url));
+    }
     start = cursor + 1;
     consumedStartTopic = true;
   }
 
-  // 剥离结尾连续的超话链接（以及它们之间的纯空白）。
+  // 剥离结尾连续的超话链接（先逆序扫，再翻回文档顺序）。
   var end = source.length;
   var consumedEndTopic = false;
   while (end > start) {
@@ -304,70 +378,111 @@ splitEdgeSuperTopics(String html) {
     if (cursor < start) break;
     final cid = topicIdOf(source[cursor]);
     if (cid == null) break;
-    collect(source[cursor] as WeiboLinkSegment, cid);
+    final seg = source[cursor] as WeiboLinkSegment;
+    final title = cleanTopicTitle(seg.text);
+    if (title.isEmpty) break;
+    endTopicsReversed.add((containerId: cid, title: title, url: seg.url));
     end = cursor;
     consumedEndTopic = true;
   }
 
+  final extracted = <({String containerId, String title, String url})>[
+    ...startTopics,
+  ];
+  for (final item in endTopicsReversed.reversed) {
+    if (seen.add(item.containerId)) extracted.add(item);
+  }
+
+  final ({
+    List<WeiboSegment> segments,
+    List<({String containerId, String title, String url})> superTopics,
+  })
+  result;
   if (extracted.isEmpty) {
-    return (
+    result = (
       segments: source,
       superTopics: const <({String containerId, String title, String url})>[],
     );
-  }
-
-  final body = source.sublist(start, end).toList();
-  // 去掉因剥离首尾超话而遗留的多余前导/尾随空白或换行。
-  if (consumedStartTopic) {
-    while (body.isNotEmpty && isBlank(body.first)) {
-      body.removeAt(0);
-    }
-    if (body.isNotEmpty && body.first is WeiboTextSegment) {
-      final trimmed = (body.first as WeiboTextSegment).text.trimLeft();
-      if (trimmed.isEmpty) {
+  } else {
+    final body = source.sublist(start, end).toList();
+    // 去掉因剥离首尾超话而遗留的多余前导/尾随空白或换行。
+    if (consumedStartTopic) {
+      while (body.isNotEmpty && isBlank(body.first)) {
         body.removeAt(0);
-      } else {
-        body[0] = WeiboTextSegment(trimmed);
+      }
+      if (body.isNotEmpty && body.first is WeiboTextSegment) {
+        final trimmed = (body.first as WeiboTextSegment).text.trimLeft();
+        if (trimmed.isEmpty) {
+          body.removeAt(0);
+        } else {
+          body[0] = WeiboTextSegment(trimmed);
+        }
       }
     }
-  }
-  if (consumedEndTopic) {
-    while (body.isNotEmpty && isBlank(body.last)) {
-      body.removeLast();
-    }
-    if (body.isNotEmpty && body.last is WeiboTextSegment) {
-      final trimmed = (body.last as WeiboTextSegment).text.trimRight();
-      if (trimmed.isEmpty) {
+    if (consumedEndTopic) {
+      while (body.isNotEmpty && isBlank(body.last)) {
         body.removeLast();
-      } else {
-        body[body.length - 1] = WeiboTextSegment(trimmed);
+      }
+      if (body.isNotEmpty && body.last is WeiboTextSegment) {
+        final trimmed = (body.last as WeiboTextSegment).text.trimRight();
+        if (trimmed.isEmpty) {
+          body.removeLast();
+        } else {
+          body[body.length - 1] = WeiboTextSegment(trimmed);
+        }
       }
     }
+    result = (
+      segments: List<WeiboSegment>.unmodifiable(body),
+      superTopics:
+          List<({String containerId, String title, String url})>.unmodifiable(
+            extracted,
+          ),
+    );
   }
 
-  return (
-    segments: List<WeiboSegment>.unmodifiable(body),
-    superTopics: List<({String containerId, String title, String url})>.unmodifiable(
-      extracted,
-    ),
-  );
+  if (_edgeCache.length >= _parseCacheCapacity) {
+    _edgeCache.remove(_edgeCache.keys.first);
+  }
+  _edgeCache[html] = result;
+  return result;
 }
 
-/// 纯文本：链接只留文字，表情留 alt。
+/// 纯文本：链接只留文字，表情留 alt。结果带 LRU 缓存。
 String stripHtml(String? html) {
-  if (html == null || html.trim().isEmpty) return '';
-  return parseWeiboHtml(html)
-      .map(
-        (segment) => switch (segment) {
-          WeiboTextSegment(:final text) => text,
-          WeiboLinkSegment(:final text) => text,
-          WeiboEmojiSegment(:final alt) => alt,
-        },
-      )
-      .join()
-      .replaceAll(_trailingLineSpaces, '\n')
-      .replaceAll(_excessNewlines, '\n\n')
-      .trim();
+  if (html == null || html.isEmpty) return '';
+  final cached = _stripCache[html];
+  if (cached != null) return cached;
+  final trimmed = html.trim();
+  if (trimmed.isEmpty) return '';
+  final String result;
+  if (!trimmed.contains('<') && !trimmed.contains('&')) {
+    result = _cleanText(
+      trimmed,
+    ).replaceAll(_trailingLineSpaces, '\n').replaceAll(_excessNewlines, '\n\n').trim();
+  } else {
+    final buf = StringBuffer();
+    for (final segment in parseWeiboHtml(html)) {
+      switch (segment) {
+        case WeiboTextSegment(:final text):
+          buf.write(text);
+        case WeiboLinkSegment(:final text):
+          buf.write(text);
+        case WeiboEmojiSegment(:final alt):
+          buf.write(alt);
+      }
+    }
+    result = buf
+        .toString()
+        .replaceAll(_trailingLineSpaces, '\n')
+        .replaceAll(_excessNewlines, '\n\n')
+        .trim();
+  }
+  if (_stripCache.length >= _parseCacheCapacity) {
+    _stripCache.remove(_stripCache.keys.first);
+  }
+  _stripCache[html] = result;
+  return result;
 }
 
 /// 私信正文里的 emoji 是 `<img alt="[可爱]">`，纯文本要换成 alt 文本而不是占位符。

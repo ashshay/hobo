@@ -513,27 +513,69 @@ abstract final class Updater {
     return candidates.first;
   }
 
+  static final _versionCorePattern = RegExp(r'^\d+(\.\d+)*$');
+  static final _mdHeadingPattern = RegExp(r'^#+\s*');
+  static final _mdBulletPattern = RegExp(r'^[-*]\s+');
+
   static String normalizeVersion(String tag) {
     var value = tag.trim();
     if (value.toLowerCase().startsWith('v')) value = value.substring(1);
     final plus = value.indexOf('+');
     if (plus > 0) value = value.substring(0, plus);
     final dash = value.indexOf('-');
-    if (dash > 0) value = value.substring(0, dash);
-    return RegExp(r'^\d+(\.\d+)*$').hasMatch(value) ? value : '';
+    if (dash > 0) {
+      final core = value.substring(0, dash);
+      final pre = value.substring(dash + 1).trim();
+      if (!_versionCorePattern.hasMatch(core)) return '';
+      return pre.isEmpty ? core : '$core-$pre';
+    }
+    return _versionCorePattern.hasMatch(value) ? value : '';
   }
 
-  /// 段对段比较；缺失的段按 0 算。
+  /// SemVer 段对段比较：核心版本缺失段按 0 算；相同核心版本时预发布号小于正式版，
+  /// 预发布段按点分段逐段比（纯数字按数值比，如 `2.1.5-fix.5 < 2.1.5-fix.6 < 2.1.5`）。
   static int compareVersions(String left, String right) {
-    final a = left.split('.').map((s) => int.tryParse(s.trim()) ?? 0).toList();
-    final b = right.split('.').map((s) => int.tryParse(s.trim()) ?? 0).toList();
+    (String core, String pre) split(String raw) {
+      var v = raw.trim();
+      if (v.toLowerCase().startsWith('v')) v = v.substring(1);
+      final plus = v.indexOf('+');
+      if (plus > 0) v = v.substring(0, plus);
+      final dash = v.indexOf('-');
+      if (dash > 0) return (v.substring(0, dash), v.substring(dash + 1));
+      return (v, '');
+    }
+
+    final (leftCore, leftPre) = split(left);
+    final (rightCore, rightPre) = split(right);
+    final a = leftCore
+        .split('.')
+        .map((s) => int.tryParse(s.trim()) ?? 0)
+        .toList();
+    final b = rightCore
+        .split('.')
+        .map((s) => int.tryParse(s.trim()) ?? 0)
+        .toList();
     final length = a.length > b.length ? a.length : b.length;
     for (var i = 0; i < length; i++) {
       final x = i < a.length ? a[i] : 0;
       final y = i < b.length ? b[i] : 0;
       if (x != y) return x.compareTo(y);
     }
-    return 0;
+    if (leftPre.isEmpty && rightPre.isEmpty) return 0;
+    if (leftPre.isEmpty) return 1;
+    if (rightPre.isEmpty) return -1;
+    final pa = leftPre.split('.');
+    final pb = rightPre.split('.');
+    final preLen = pa.length < pb.length ? pa.length : pb.length;
+    for (var i = 0; i < preLen; i++) {
+      final na = int.tryParse(pa[i]);
+      final nb = int.tryParse(pb[i]);
+      final cmp = (na != null && nb != null)
+          ? na.compareTo(nb)
+          : pa[i].compareTo(pb[i]);
+      if (cmp != 0) return cmp;
+    }
+    return pa.length.compareTo(pb.length);
   }
 
   /// 把 Release 说明整理成适合弹窗阅读的纯文本：去掉 Markdown 标记并限制行数。
@@ -542,10 +584,10 @@ abstract final class Updater {
     for (final source in raw.split('\n')) {
       var line = source.trimRight();
       if (line.startsWith('#')) {
-        line = line.replaceFirst(RegExp(r'^#+\s*'), '');
+        line = line.replaceFirst(_mdHeadingPattern, '');
       }
       line = line.replaceAll('`', '').replaceAll('**', '');
-      line = line.replaceFirst(RegExp(r'^[-*]\s+'), '· ');
+      line = line.replaceFirst(_mdBulletPattern, '· ');
       if (line.trim().isEmpty) continue;
       lines.add(line);
       if (lines.length >= maxLines) break;

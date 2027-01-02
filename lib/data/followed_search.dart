@@ -1,11 +1,16 @@
 import 'follow_tags.dart';
 import 'models.dart';
 
+final _leadingAt = RegExp(r'^@+');
+
 /// 规范化博主搜索词：去掉首尾空白及开头的 `@`，支持 `@昵称` 直接命中。
 String normalizeFollowedQuery(String raw) =>
-    raw.trim().replaceFirst(RegExp(r'^@+'), '').trim();
+    raw.trim().replaceFirst(_leadingAt, '').trim();
 
 /// 把命中子串拆成高亮与普通两类片段（不区分大小写），供搜索候选项着色。
+///
+/// 当 Unicode 大小写折叠改变字符长度（例如 `'İ'.toLowerCase() == 'i\u0307'`）时，
+/// 通过原始下标映射避免 `substring` 越界或错位，保证拼接结果恒等于 [text]。
 List<({String text, bool hit})> highlightMatchSlices(
   String text,
   String query,
@@ -16,19 +21,57 @@ List<({String text, bool hit})> highlightMatchSlices(
   }
   final lowerText = text.toLowerCase();
   final lowerQuery = clean.toLowerCase();
+  if (lowerQuery.isEmpty) return [(text: text, hit: false)];
+  if (lowerText.length == text.length && lowerQuery.length == clean.length) {
+    final out = <({String text, bool hit})>[];
+    var cursor = 0;
+    while (cursor < text.length) {
+      final idx = lowerText.indexOf(lowerQuery, cursor);
+      if (idx < 0) {
+        out.add((text: text.substring(cursor), hit: false));
+        break;
+      }
+      if (idx > cursor) {
+        out.add((text: text.substring(cursor, idx), hit: false));
+      }
+      out.add((text: text.substring(idx, idx + clean.length), hit: true));
+      cursor = idx + clean.length;
+    }
+    return out;
+  }
+
+  // Unicode 变长折叠回退：建立 lowerText 每个 code unit 对应的原字符串下标。
+  final buf = StringBuffer();
+  final origStart = <int>[];
+  final origEnd = <int>[];
+  for (var i = 0; i < text.length; i++) {
+    final folded = text[i].toLowerCase();
+    buf.write(folded);
+    for (var j = 0; j < folded.length; j++) {
+      origStart.add(i);
+      origEnd.add(i + 1);
+    }
+  }
+  final foldedText = buf.toString();
   final out = <({String text, bool hit})>[];
-  var cursor = 0;
-  while (cursor < text.length) {
-    final idx = lowerText.indexOf(lowerQuery, cursor);
-    if (idx < 0) {
-      out.add((text: text.substring(cursor), hit: false));
-      break;
+  var searchFrom = 0;
+  var origCursor = 0;
+  while (searchFrom < foldedText.length) {
+    final idx = foldedText.indexOf(lowerQuery, searchFrom);
+    if (idx < 0) break;
+    final matchOrigStart = origStart[idx];
+    final matchOrigEnd = origEnd[idx + lowerQuery.length - 1];
+    if (matchOrigStart >= origCursor) {
+      if (matchOrigStart > origCursor) {
+        out.add((text: text.substring(origCursor, matchOrigStart), hit: false));
+      }
+      out.add((text: text.substring(matchOrigStart, matchOrigEnd), hit: true));
+      origCursor = matchOrigEnd;
     }
-    if (idx > cursor) {
-      out.add((text: text.substring(cursor, idx), hit: false));
-    }
-    out.add((text: text.substring(idx, idx + clean.length), hit: true));
-    cursor = idx + clean.length;
+    searchFrom = idx + lowerQuery.length;
+  }
+  if (origCursor < text.length) {
+    out.add((text: text.substring(origCursor), hit: false));
   }
   return out;
 }
@@ -47,6 +90,7 @@ User mergeUserSnapshot(User base, User incoming) {
   return User(
     id: base.id.isNotEmpty ? base.id : incoming.id,
     name: name,
+    sex: incoming.sex != 0 ? incoming.sex : base.sex,
     remark: remark,
     avatar: avatar,
     verified: incoming.verified || base.verified,
@@ -62,6 +106,7 @@ User mergeUserSnapshot(User base, User incoming) {
     mbtype: incoming.mbtype > 0 ? incoming.mbtype : base.mbtype,
     mbrank: incoming.mbrank > 0 ? incoming.mbrank : base.mbrank,
     svip: incoming.svip || base.svip,
+    fanBadge: incoming.fanBadge ?? base.fanBadge,
   );
 }
 

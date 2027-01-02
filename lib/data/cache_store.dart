@@ -30,15 +30,18 @@ class CacheStore {
   CacheStore._(this._dir);
 
   static CacheStore? _instance;
+  static Future<CacheStore>? _pendingInstance;
 
-  static Future<CacheStore> instance() async {
+  static Future<CacheStore> instance() {
     final existing = _instance;
-    if (existing != null) return existing;
-    final root = await appDataDir();
-    final store = CacheStore._(Directory(p.join(root.path, 'http-cache')));
-    await store._dir.create(recursive: true);
-    _instance = store;
-    return store;
+    if (existing != null) return Future<CacheStore>.value(existing);
+    return _pendingInstance ??= () async {
+      final root = await appDataDir();
+      final store = CacheStore._(Directory(p.join(root.path, 'http-cache')));
+      await store._dir.create(recursive: true);
+      _instance = store;
+      return store;
+    }();
   }
 
   final Directory _dir;
@@ -47,6 +50,7 @@ class CacheStore {
   static const _trimWriteStep = 10;
 
   int _generation = 0;
+  int _tmpSeq = 0;
   int _writesSinceTrim = 0;
   DateTime _lastTrimAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _trimming = false;
@@ -54,8 +58,10 @@ class CacheStore {
   /// 缓存根目录，供图片磁盘缓存等子目录复用。
   Directory get directory => _dir;
 
-  String key(String url, String? cookie) =>
-      sha256.convert(utf8.encode('${cookie ?? ''}\n$url')).toString();
+  String key(String url, String? cookie) {
+    final c = cookie ?? '';
+    return sha256.convert(utf8.encode('${c.length}:$c\n$url')).toString();
+  }
 
   Future<Map<String, dynamic>?> readAsync(String url, String? cookie) async {
     final file = File(p.join(_dir.path, '${key(url, cookie)}.json'));
@@ -81,10 +87,10 @@ class CacheStore {
   }
 
   Future<void> _writeRawAsync(String path, String raw, int gen) async {
+    final tmp = File('$path.${++_tmpSeq}.tmp');
     try {
       if (gen != _generation) return;
       final file = File(path);
-      final tmp = File('$path.tmp');
       await tmp.writeAsString(raw, flush: false);
       if (gen != _generation) {
         if (await tmp.exists()) await tmp.delete();
@@ -94,6 +100,11 @@ class CacheStore {
       _maybeScheduleTrim();
     } on Object {
       // 磁盘写失败不影响本次请求。
+      try {
+        if (await tmp.exists()) await tmp.delete();
+      } on Object {
+        // 忽略临时文件清理失败。
+      }
     }
   }
 

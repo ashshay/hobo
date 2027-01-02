@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
@@ -18,6 +20,7 @@ import 'image_origin.dart';
 import 'press_scale.dart';
 import 'remote_image.dart';
 import 'sex_badge.dart';
+import 'status_style_scope.dart';
 import 'weibo_text.dart';
 
 /// 缩略图与看图页共用的 Hero tag：点开缩略图时做放大动画。
@@ -160,11 +163,14 @@ class StatusCard extends StatelessWidget {
       status.media,
       status.retweeted,
     );
-    var flat = false;
-    try {
-      flat = context.select<Settings, bool>((s) => s.flatStatusStyle);
-    } on Object {
-      // 独立预览 / 单测里可能没注入 Settings，回退默认卡片风格。
+    final scopedStyle = StatusStyleScope.maybeOf(context);
+    var flat = scopedStyle?.flatStatusStyle ?? false;
+    if (scopedStyle == null) {
+      try {
+        flat = context.select<Settings, bool>((s) => s.flatStatusStyle);
+      } on Object {
+        // 独立预览 / 单测里可能没注入 Settings，回退默认卡片风格。
+      }
     }
     final content = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -223,27 +229,6 @@ class StatusCard extends StatelessWidget {
                       }
                       onLink?.call(url);
                     },
-            ),
-          ],
-          if (translatedText != null && translatedText!.trim().isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: ShapeDecoration(
-                color: context.colorScheme.primaryContainer.withValues(
-                  alpha: 0.35,
-                ),
-                shape: AppShape.all(context.corner(AppCorner.sm)),
-              ),
-              child: Text(
-                translatedText!.trim(),
-                style: AppTextStyle.footnote.of(context).copyWith(
-                  fontSize: 13.5,
-                  height: 1.45,
-                  color: context.colorScheme.onSurface,
-                ),
-              ),
             ),
           ],
           if (translatedText != null && translatedText!.trim().isNotEmpty) ...[
@@ -516,7 +501,55 @@ class _CollapsibleWeiboText extends StatefulWidget {
 }
 
 class _CollapsibleWeiboTextState extends State<_CollapsibleWeiboText> {
+  static const _cacheLimit = 512;
+  static final LinkedHashMap<Object, bool> _overflowCache =
+      LinkedHashMap<Object, bool>();
+
   bool _expanded = false;
+
+  static void _cachePut(Object key, bool value) {
+    _overflowCache.remove(key);
+    _overflowCache[key] = value;
+    if (_overflowCache.length > _cacheLimit) {
+      _overflowCache.remove(_overflowCache.keys.first);
+    }
+  }
+
+  /// 保守的 O(n) 行数上界估算：按宽体汉字（1.35× 字号）排布仍未超过
+  /// [maxLines] 时必定不会溢出，直接跳过昂贵的 `TextPainter.layout`。
+  static bool _canSkipTextPainter(
+    String text,
+    double maxWidth,
+    TextStyle style,
+    TextScaler textScaler,
+    int maxLines,
+  ) {
+    if (maxLines >= 200) return true;
+    if (text.length <= 60 && !text.contains('\n')) return true;
+    if (style.letterSpacing != null && style.letterSpacing! > 0) return false;
+    final fontSize = textScaler.scale(style.fontSize ?? 16.0);
+    if (fontSize <= 0) return false;
+    final minCharsPerLine = (maxWidth / (fontSize * 1.35)).floor();
+    if (minCharsPerLine < 4) return false;
+    var lines = 1;
+    var segLen = 0;
+    for (var i = 0; i < text.length; i++) {
+      if (text.codeUnitAt(i) == 0x0A) {
+        if (segLen > minCharsPerLine) {
+          lines += (segLen - 1) ~/ minCharsPerLine;
+        }
+        lines++;
+        if (lines > maxLines) return false;
+        segLen = 0;
+      } else {
+        segLen++;
+      }
+    }
+    if (segLen > minCharsPerLine) {
+      lines += (segLen - 1) ~/ minCharsPerLine;
+    }
+    return lines <= maxLines;
+  }
 
   String _measureText() {
     final segments = widget.segments ?? parseWeiboHtml(widget.html);
@@ -551,17 +584,44 @@ class _CollapsibleWeiboTextState extends State<_CollapsibleWeiboText> {
       builder: (context, constraints) {
         final maxWidth = constraints.maxWidth;
         var overflows = false;
-        if (maxWidth.isFinite && maxWidth > 0) {
-          final text = _measureText();
-          if (text.length > 60) {
-            final painter = TextPainter(
-              text: TextSpan(text: text, style: widget.style),
-              textDirection: Directionality.of(context),
-              textScaler: MediaQuery.textScalerOf(context),
-              maxLines: widget.collapsedMaxLines,
-            )..layout(maxWidth: maxWidth);
-            overflows = painter.didExceedMaxLines;
-            painter.dispose();
+        if (!_expanded && maxWidth.isFinite && maxWidth > 0) {
+          final textDirection = Directionality.of(context);
+          final textScaler = MediaQuery.textScalerOf(context);
+          final cacheKey = (
+            widget.html,
+            widget.plainText,
+            widget.segments?.length ?? -1,
+            maxWidth.round(),
+            widget.style.fontSize,
+            widget.style.fontWeight,
+            widget.style.height,
+            widget.style.letterSpacing,
+            textScaler.scale(100).round(),
+            widget.collapsedMaxLines,
+            textDirection,
+          );
+          final cached = _overflowCache[cacheKey];
+          if (cached != null) {
+            overflows = cached;
+          } else {
+            final text = _measureText();
+            if (!_canSkipTextPainter(
+              text,
+              maxWidth,
+              widget.style,
+              textScaler,
+              widget.collapsedMaxLines,
+            )) {
+              final painter = TextPainter(
+                text: TextSpan(text: text, style: widget.style),
+                textDirection: textDirection,
+                textScaler: textScaler,
+                maxLines: widget.collapsedMaxLines,
+              )..layout(maxWidth: maxWidth);
+              overflows = painter.didExceedMaxLines;
+              painter.dispose();
+            }
+            _cachePut(cacheKey, overflows);
           }
         }
         return Column(
@@ -615,29 +675,34 @@ class _Header extends StatelessWidget {
   Widget build(BuildContext context) {
     final user = status.user;
     final uid = user?.id ?? '';
-    final authorName = remarkNameOf(context, uid, user?.name ?? '微博');
-    final hasRemark = hasRemarkOf(context, uid);
-    var flat = false;
-    try {
-      flat = context.select<Settings, bool>((s) => s.flatStatusStyle);
-    } on Object {
-      // 独立预览 / 单测里可能没注入 Settings，按卡片风格处理。
+    final remarkInfo = remarkInfoOf(context, uid, user?.name ?? '微博');
+    final authorName = remarkInfo.name;
+    final hasRemark = remarkInfo.hasRemark;
+    final scopedStyle = StatusStyleScope.maybeOf(context);
+    var flat = scopedStyle?.flatStatusStyle ?? false;
+    if (scopedStyle == null) {
+      try {
+        flat = context.select<Settings, bool>((s) => s.flatStatusStyle);
+      } on Object {
+        // 独立预览 / 单测里可能没注入 Settings，按卡片风格处理。
+      }
     }
     // 扁平风格对齐微博国际版：时间来源一行灰字，不再把精确时间与 IP 属地
     // 全塞进来，避免头部一行过于拥挤。
-    final meta = flat
-        ? [
-            formatWeiboTime(status.createdAt),
-            if (status.source.isNotEmpty) status.source,
-          ].join(' ')
-        : joinMeta([
-            formatWeiboTime(status.createdAt),
-            // 「1小时前」这类相对时间再补一条准确发布时间。
-            if (isRelativeWeiboTime(status.createdAt))
-              formatWeiboTimeExact(status.createdAt),
-            status.source,
-            if (status.region.isNotEmpty) status.region,
-          ]);
+    final String meta;
+    if (flat) {
+      final time = formatWeiboTime(status.createdAt);
+      meta = status.source.isNotEmpty ? '$time ${status.source}' : time;
+    } else {
+      final timePair = formatWeiboTimePair(status.createdAt);
+      meta = joinMeta([
+        timePair.display,
+        // 「1小时前」这类相对时间再补一条准确发布时间。
+        if (timePair.exact != null) timePair.exact!,
+        status.source,
+        if (status.region.isNotEmpty) status.region,
+      ]);
+    }
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
@@ -1237,7 +1302,7 @@ class _SinglePic extends StatelessWidget {
       width: width,
       maxCacheWidth: isTallLong ? 480 : 1080,
       fit: BoxFit.cover,
-      filterQuality: FilterQuality.medium,
+      filterQuality: FilterQuality.low,
       placeholderColor: context.colorScheme.surfaceContainerHighest,
     );
     Widget tile = ImagePressFeedback(
@@ -1255,13 +1320,13 @@ class _SinglePic extends StatelessWidget {
                 const Positioned(
                   right: 8,
                   top: 8,
-                  child: _LiveBadge(),
+                  child: _MediaCornerBadge('LIVE'),
                 )
               else if (pic.isGif)
                 const Positioned(
                   right: 8,
                   top: 8,
-                  child: _GifBadge(),
+                  child: _MediaCornerBadge('GIF'),
                 ),
               ?overlay,
             ],
@@ -1285,8 +1350,10 @@ class _SinglePic extends StatelessWidget {
   }
 }
 
-class _LiveBadge extends StatelessWidget {
-  const _LiveBadge();
+class _MediaCornerBadge extends StatelessWidget {
+  const _MediaCornerBadge(this.label);
+
+  final String label;
 
   @override
   Widget build(BuildContext context) {
@@ -1297,30 +1364,7 @@ class _LiveBadge extends StatelessWidget {
         shape: AppShape.full,
       ),
       child: Text(
-        'LIVE',
-        style: AppTextStyle.caption2.of(context).copyWith(
-          fontSize: 9,
-          fontWeight: FontWeight.w700,
-          color: const Color(0xFFFFFFFF),
-        ),
-      ),
-    );
-  }
-}
-
-class _GifBadge extends StatelessWidget {
-  const _GifBadge();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: const ShapeDecoration(
-        color: Color(0x99000000),
-        shape: AppShape.full,
-      ),
-      child: Text(
-        'GIF',
+        label,
         style: AppTextStyle.caption2.of(context).copyWith(
           fontSize: 9,
           fontWeight: FontWeight.w700,
@@ -1400,13 +1444,13 @@ class _PicTile extends StatelessWidget {
                 const Positioned(
                   right: 6,
                   top: 6,
-                  child: _LiveBadge(),
+                  child: _MediaCornerBadge('LIVE'),
                 )
               else if (pic.isGif)
                 const Positioned(
                   right: 6,
                   top: 6,
-                  child: _GifBadge(),
+                  child: _MediaCornerBadge('GIF'),
                 ),
               ?overlay,
             ],
@@ -2235,7 +2279,7 @@ class _UnifiedPicTile extends StatelessWidget {
             const Positioned(
               right: 5,
               top: 5,
-              child: _LiveBadge(),
+              child: _MediaCornerBadge('LIVE'),
             ),
           if (overflowLabel != null) _OverflowOverlay(label: overflowLabel!),
         ],
@@ -3313,10 +3357,23 @@ class _PaidTag extends StatelessWidget {
   }
 }
 
-class _LiveCardBlock extends StatelessWidget {
-  const _LiveCardBlock({required this.card, this.onTap});
+class _RichRowCard extends StatelessWidget {
+  const _RichRowCard({
+    required this.leading,
+    required this.title,
+    required this.subtitle,
+    this.titleMaxLines = 2,
+    this.subtitleGap = 3,
+    this.trailing,
+    this.onTap,
+  });
 
-  final LiveCardInfo card;
+  final Widget leading;
+  final String title;
+  final String subtitle;
+  final int titleMaxLines;
+  final double subtitleGap;
+  final Widget? trailing;
   final VoidCallback? onTap;
 
   @override
@@ -3329,82 +3386,26 @@ class _LiveCardBlock extends StatelessWidget {
       onPressed: onTap,
       child: Row(
         children: [
-          if (card.cover.isNotEmpty)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(context.corner(AppCorner.sm)),
-              child: SizedBox(
-                width: 96,
-                height: 60,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    RemoteImage(url: card.cover, width: 96, height: 60),
-                    Positioned(
-                      left: 4,
-                      top: 4,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1.5,
-                        ),
-                        decoration: ShapeDecoration(
-                          color: card.isLive
-                              ? const Color(0xFFE53935)
-                              : const Color(0x99000000),
-                          shape: AppShape.full,
-                        ),
-                        child: Text(
-                          card.statusLabel,
-                          style: const TextStyle(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFFFFFFFF),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            )
-          else
-            Container(
-              width: 48,
-              height: 48,
-              alignment: Alignment.center,
-              decoration: ShapeDecoration(
-                color: card.isLive
-                    ? const Color(0x26E53935)
-                    : scheme.surfaceContainerHighest,
-                shape: AppShape.all(context.corner(AppCorner.sm)),
-              ),
-              child: GlyphIcon(
-                HoboGlyphs.play,
-                size: 20,
-                color: card.isLive
-                    ? const Color(0xFFE53935)
-                    : scheme.onSurfaceVariant,
-              ),
-            ),
+          leading,
           const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  card.title,
-                  maxLines: 2,
+                  title,
+                  maxLines: titleMaxLines,
                   overflow: TextOverflow.ellipsis,
                   style: AppTextStyle.subheadline.of(context).copyWith(
                     fontWeight: FontWeight.w600,
                     color: scheme.onSurface,
                   ),
                 ),
-                const SizedBox(height: 3),
+                SizedBox(height: subtitleGap),
                 Text(
-                  card.viewerCount > 0
-                      ? '${card.statusLabel} · ${formatCount(card.viewerCount)} 人观看'
-                      : card.statusLabel,
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: AppTextStyle.caption1.of(context).copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
@@ -3412,8 +3413,85 @@ class _LiveCardBlock extends StatelessWidget {
               ],
             ),
           ),
+          ?trailing,
         ],
       ),
+    );
+  }
+}
+
+class _LiveCardBlock extends StatelessWidget {
+  const _LiveCardBlock({required this.card, this.onTap});
+
+  final LiveCardInfo card;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final leading = card.cover.isNotEmpty
+        ? ClipRRect(
+            borderRadius: BorderRadius.circular(context.corner(AppCorner.sm)),
+            child: SizedBox(
+              width: 96,
+              height: 60,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  RemoteImage(url: card.cover, width: 96, height: 60),
+                  Positioned(
+                    left: 4,
+                    top: 4,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 1.5,
+                      ),
+                      decoration: ShapeDecoration(
+                        color: card.isLive
+                            ? const Color(0xFFE53935)
+                            : const Color(0x99000000),
+                        shape: AppShape.full,
+                      ),
+                      child: Text(
+                        card.statusLabel,
+                        style: const TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFFFFFFFF),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          )
+        : Container(
+            width: 48,
+            height: 48,
+            alignment: Alignment.center,
+            decoration: ShapeDecoration(
+              color: card.isLive
+                  ? const Color(0x26E53935)
+                  : scheme.surfaceContainerHighest,
+              shape: AppShape.all(context.corner(AppCorner.sm)),
+            ),
+            child: GlyphIcon(
+              HoboGlyphs.play,
+              size: 20,
+              color: card.isLive
+                  ? const Color(0xFFE53935)
+                  : scheme.onSurfaceVariant,
+            ),
+          );
+    return _RichRowCard(
+      leading: leading,
+      title: card.title,
+      subtitle: card.viewerCount > 0
+          ? '${card.statusLabel} · ${formatCount(card.viewerCount)} 人观看'
+          : card.statusLabel,
+      onTap: onTap,
     );
   }
 }
@@ -3430,69 +3508,40 @@ class _AudioCardBlock extends StatelessWidget {
     final dur = card.duration > Duration.zero
         ? '${card.duration.inMinutes}:${(card.duration.inSeconds % 60).toString().padLeft(2, '0')}'
         : '';
-    return PressSurface(
-      fill: scheme.surfaceContainerHigh.withValues(alpha: 0.55),
-      shape: AppShape.all(context.corner(AppCorner.md)),
-      padding: const EdgeInsets.all(10),
-      onPressed: onTap,
-      child: Row(
-        children: [
-          if (card.cover.isNotEmpty)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(context.corner(AppCorner.sm)),
-              child: RemoteImage(url: card.cover, width: 52, height: 52),
-            )
-          else
-            Container(
-              width: 52,
-              height: 52,
-              alignment: Alignment.center,
-              decoration: ShapeDecoration(
-                color: scheme.primary.withValues(alpha: 0.14),
-                shape: AppShape.all(context.corner(AppCorner.sm)),
-              ),
-              child: GlyphIcon(
-                HoboGlyphs.play,
-                size: 20,
-                color: scheme.primary,
-              ),
+    final leading = card.cover.isNotEmpty
+        ? ClipRRect(
+            borderRadius: BorderRadius.circular(context.corner(AppCorner.sm)),
+            child: RemoteImage(url: card.cover, width: 52, height: 52),
+          )
+        : Container(
+            width: 52,
+            height: 52,
+            alignment: Alignment.center,
+            decoration: ShapeDecoration(
+              color: scheme.primary.withValues(alpha: 0.14),
+              shape: AppShape.all(context.corner(AppCorner.sm)),
             ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  card.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTextStyle.subheadline.of(context).copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: scheme.onSurface,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  [
-                    if (card.artist.isNotEmpty) card.artist,
-                    if (dur.isNotEmpty) dur,
-                  ].join(' · '),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTextStyle.caption1.of(context).copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
+            child: GlyphIcon(
+              HoboGlyphs.play,
+              size: 20,
+              color: scheme.primary,
             ),
-          ),
-          GlyphIcon(
-            Glyphs.chevronForward,
-            size: 16,
-            color: scheme.onSurfaceVariant,
-          ),
-        ],
+          );
+    return _RichRowCard(
+      leading: leading,
+      title: card.title,
+      titleMaxLines: 1,
+      subtitleGap: 2,
+      subtitle: [
+        if (card.artist.isNotEmpty) card.artist,
+        if (dur.isNotEmpty) dur,
+      ].join(' · '),
+      trailing: GlyphIcon(
+        Glyphs.chevronForward,
+        size: 16,
+        color: scheme.onSurfaceVariant,
       ),
+      onTap: onTap,
     );
   }
 }

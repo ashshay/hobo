@@ -127,7 +127,7 @@ String formatTransferBytes(int bytes) {
 
 /// 格式化下载速率为易读文案。
 String formatTransferSpeed(double bytesPerSecond) {
-  if (bytesPerSecond <= 1) return '';
+  if (!bytesPerSecond.isFinite || bytesPerSecond <= 1) return '';
   final rounded = bytesPerSecond.round();
   return '${formatTransferBytes(rounded)}/s';
 }

@@ -208,7 +208,14 @@ Future<File> writeArchiveFile({
   final base = await getApplicationDocumentsDirectory();
   final dir = Directory(p.join(base.path, 'archives'));
   await dir.create(recursive: true);
-  final safeName = fileName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+  final baseName = p.basename(fileName.trim()).replaceAll(
+    RegExp(r'[\\/:*?"<>|]'),
+    '_',
+  );
+  final safeName =
+      (baseName.isEmpty || baseName == '.' || baseName == '..')
+      ? 'archive_${DateTime.now().millisecondsSinceEpoch}.txt'
+      : baseName;
   final file = File(p.join(dir.path, safeName));
   await file.writeAsString(content, flush: true);
   return file;

@@ -259,6 +259,7 @@ class NoticeCenter extends ChangeNotifier {
     }
     if (_busy) return;
     _busy = true;
+    final startedIdentity = _identity;
     if (_items.isEmpty) {
       _loading = true;
       _error = null;
@@ -274,7 +275,7 @@ class NoticeCenter extends ChangeNotifier {
           : null;
       final commentPage = comments == null ? null : await comments;
       final likePage = likes == null ? null : await likes;
-      if (_disposed) return;
+      if (_disposed || _identity != startedIdentity) return;
 
       final known = {for (final item in _items) item.id};
       final primedBefore = Set<NoticeKind>.of(_primedKinds);

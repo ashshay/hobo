@@ -32,7 +32,6 @@ import 'pages/image_viewer_page.dart';
 import 'pages/library_pages.dart';
 import 'pages/login_page.dart';
 import 'pages/long_image_page.dart';
-import 'pages/messages_page.dart';
 import 'pages/nearby_page.dart';
 import 'pages/notice_center_page.dart';
 import 'pages/onboarding_page.dart';
@@ -217,8 +216,16 @@ void openSearch(
   BuildContext context, {
   String query = '',
   bool expand = false,
+  bool popOnBack = false,
 }) {
-  pushPage(context, SearchPage(initialQuery: query, expandSearch: expand));
+  pushPage(
+    context,
+    SearchPage(
+      initialQuery: query,
+      expandSearch: expand,
+      popOnBack: popOnBack,
+    ),
+  );
 }
 
 /// 打开完整热搜榜。选中某一条时返回它的标题，发现页拿到后直接发起搜索。
@@ -467,10 +474,6 @@ void openChat(
       initialDraft: initialDraft,
     ),
   );
-}
-
-void openMessages(BuildContext context) {
-  pushPage(context, MessagesPage());
 }
 
 void openRelations(

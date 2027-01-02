@@ -674,6 +674,11 @@ class Repo extends ChangeNotifier {
   final Map<String, String> _uidByNameCache = {};
   final Map<String, int> _likeBusy = {};
 
+  /// 近期已确认成功的点赞 / 取消赞覆盖表（TTL 内兜底微博信息流边缘缓存或未下发
+  /// `attitudes_status` 的接口，避免刚赞完立刻刷新红心短暂回弹）。
+  static const _likeOverrideTtlMs = 2 * 60 * 1000;
+  final Map<String, ({bool liked, int at})> _likeOverrides = {};
+
   /// 点赞被服务端限流后的退避闸门，见 [LikeGate]。
   final _likeGate = LikeGate();
 
@@ -702,8 +707,6 @@ class Repo extends ChangeNotifier {
   bool get guest => !hasSession();
 
   bool isFavorited(String id) => id.isNotEmpty && localFavoriteIds[id] == true;
-
-  bool isDeleted(String id) => id.isNotEmpty && deletedStatusIds[id] == true;
 
   bool toggleLocalFavorite(Status status) {
     final nowFavorited = store.toggleFavorite(status);
@@ -998,17 +1001,20 @@ class Repo extends ChangeNotifier {
             ),
       );
       if (renewed == null) return false;
-      final header = CookieVault.authHeader(renewed, 'm.weibo.cn');
-      if (!header.contains('SUB=')) return false;
-      final at = DateTime.now().millisecondsSinceEpoch;
-      store.updateCookies(renewed);
-      final record = store.sessionForRenewal();
-      if (record == null ||
-          (active.uid.isNotEmpty && record.uid != active.uid)) {
+      if ((CookieVault.cookieValue(renewed, 'm.weibo.cn', 'SUB') ?? '')
+          .isEmpty) {
         return false;
       }
+      final current = store.sessionForRenewal();
+      if (current == null ||
+          (active.uid.isNotEmpty && current.uid != active.uid)) {
+        return false;
+      }
+      final header = CookieVault.authHeader(renewed, 'm.weibo.cn');
+      final at = DateTime.now().millisecondsSinceEpoch;
+      store.updateCookies(renewed);
       store.markSessionRenewed(active.uid, at);
-      session = record.copyWith(
+      session = current.copyWith(
         cookie: header,
         cookies: renewed,
         renewedAt: at,
@@ -1120,26 +1126,55 @@ class Repo extends ChangeNotifier {
     _followedSyncPending = null;
     _voteCache.clear();
     _statusVoteIdCache.clear();
+    _likeOverrides.clear();
     _superTopicCheckInKey = '';
     _checkedInSuperTopics = <String>{};
   }
 
-  Future<void> updateSession(
-    String cookie,
-    String uid, {
-    Map<String, String>? cookies,
-  }) async {
-    _lastHeartbeatAttemptAt = 0;
-    _injectedCookieSignature = '';
-    await resetAccountCaches();
-    settings.applyLocalMode(false);
-    final table = (cookies != null && cookies.isNotEmpty)
-        ? Map<String, String>.from(cookies)
-        : CookieVault.seed(cookie);
-    store.saveSession(cookie, uid: uid, cookies: table);
-    session = store.session();
-    await injectCookies(session?.cookies);
-    _notify();
+  /// 对解析出的微博套用本会话近期已确认成功的点赞/取消赞状态（TTL 2 分钟）。
+  ///
+  /// 服务端正常返回 `attitudes_status` 时与之保持一致；若服务端流接口存在短时缓存
+  /// 延迟或未下发该字段，则在 TTL 内保留刚确认成功的点赞状态。
+  @visibleForTesting
+  Status applyLikeState(Status status, {int? nowMs}) {
+    if (_likeOverrides.isEmpty) return status;
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    var result = status;
+    final retweeted = status.retweeted;
+    if (retweeted != null) {
+      final updatedRetweeted = applyLikeState(retweeted, nowMs: now);
+      if (!identical(updatedRetweeted, retweeted)) {
+        result = result.copyWith(retweeted: updatedRetweeted);
+      }
+    }
+    final override = _likeOverrides[result.id];
+    if (override == null) return result;
+    if (now - override.at > _likeOverrideTtlMs) {
+      _likeOverrides.remove(result.id);
+      return result;
+    }
+    if (result.liked == override.liked) return result;
+    return result.copyWith(
+      liked: override.liked,
+      attitudes: override.liked
+          ? math.max(1, result.attitudes)
+          : result.attitudes,
+    );
+  }
+
+  List<Status> _applyLikeStates(List<Status> items) {
+    if (_likeOverrides.isEmpty || items.isEmpty) return items;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return [for (final s in items) applyLikeState(s, nowMs: now)];
+  }
+
+  FeedPage _applyLikeStatesPage(FeedPage page) {
+    if (_likeOverrides.isEmpty || page.items.isEmpty) return page;
+    return FeedPage(
+      _applyLikeStates(page.items),
+      page.sinceId,
+      hasMore: page.hasMore,
+    );
   }
 
   Future<void> switchAccount(Account account) async {
@@ -1211,7 +1246,7 @@ class Repo extends ChangeNotifier {
       }
       throw ApiException(message);
     }
-    return page;
+    return _applyLikeStatesPage(page);
   }
 
   static const _desktopFollowPrefix = 'desktop:';
@@ -1221,7 +1256,11 @@ class Repo extends ChangeNotifier {
   /// 不可用时回退移动端 `/feed/friends`。
   ///
   /// 游标带 `desktop:` 前缀，保证一次翻页会话只用一个来源，不把两套流混在一起。
-  Future<FeedPage> friends({String? maxId, bool force = false}) async {
+  Future<FeedPage> friends({
+    String? maxId,
+    bool force = false,
+    int count = 25,
+  }) async {
     final trimmed = (maxId ?? '').trim();
     final desktopCursor = trimmed.startsWith(_desktopFollowPrefix)
         ? trimmed.substring(_desktopFollowPrefix.length)
@@ -1229,7 +1268,7 @@ class Repo extends ChangeNotifier {
     FeedPage? page;
     if (hasSession() && (trimmed.isEmpty || desktopCursor != null)) {
       try {
-        page = await _friendsDesktop(desktopCursor);
+        page = await _friendsDesktop(desktopCursor, count: count);
       } on Object {
         // 已经用桌面端游标翻到一半时不能悄悄切回移动端，否则两套流会错位。
         if (desktopCursor != null) rethrow;
@@ -1251,12 +1290,12 @@ class Repo extends ChangeNotifier {
     return page;
   }
 
-  Future<FeedPage> _friendsDesktop(String? maxId) async {
+  Future<FeedPage> _friendsDesktop(String? maxId, {int count = 25}) async {
     final params = <String, String?>{
       'list_id': '',
       'refresh': '4',
       'since_id': '0',
-      'count': '25',
+      'count': '${count.clamp(10, 100)}',
       if (maxId != null && maxId.isNotEmpty) 'max_id': maxId,
     };
     final xsrf = _desktopXsrf();
@@ -1266,10 +1305,12 @@ class Repo extends ChangeNotifier {
       referer: 'https://weibo.com/',
       xsrfToken: xsrf.isEmpty ? null : xsrf,
     );
-    final items = orderGroupTimelineItems(
-      statusesOf(
-        root.arr('statuses') ?? root.obj('data')?.arr('statuses'),
-        preserveFollowedPromoted: true,
+    final items = _applyLikeStates(
+      orderGroupTimelineItems(
+        statusesOf(
+          root.arr('statuses') ?? root.obj('data')?.arr('statuses'),
+          preserveFollowedPromoted: true,
+        ),
       ),
     );
     if (items.isEmpty && root.intOf('ok', 1) != 1) {
@@ -1424,7 +1465,7 @@ class Repo extends ChangeNotifier {
       throw ApiException(message);
     }
     final arr = data.arr('statuses');
-    final items = statusesOf(arr);
+    final items = _applyLikeStates(statusesOf(arr));
     final next = _firstNonEmpty([data.str('max_id'), data.str('since_id')]);
     return FeedPage(items, next.isEmpty ? null : next);
   }
@@ -1472,13 +1513,14 @@ class Repo extends ChangeNotifier {
   }
 
   /// 某个关注分组的时间线（网页版 `ajax/feed/groupstimeline`）。
-  Future<FeedPage> groupFeed(String gid, {String? maxId}) async {
+  Future<FeedPage> groupFeed(String gid, {String? maxId, int? count}) async {
     if (gid.isEmpty) return const FeedPage([], null);
+    final effectiveCount = (count ?? _groupFeedPageSize).clamp(10, 100);
     final params = <String, String?>{
       'list_id': gid,
       'refresh': '4',
       'fast_refresh': '1',
-      'count': '$_groupFeedPageSize',
+      'count': '$effectiveCount',
       if (maxId != null && maxId.isNotEmpty) 'max_id': maxId,
     };
     final Map<String, dynamic> root;
@@ -1493,10 +1535,12 @@ class Repo extends ChangeNotifier {
       }
       rethrow;
     }
-    final items = orderGroupTimelineItems(
-      statusesOf(
-        root.arr('statuses') ?? root.obj('data')?.arr('statuses'),
-        preserveFollowedPromoted: true,
+    final items = _applyLikeStates(
+      orderGroupTimelineItems(
+        statusesOf(
+          root.arr('statuses') ?? root.obj('data')?.arr('statuses'),
+          preserveFollowedPromoted: true,
+        ),
       ),
     );
     if (items.isEmpty && root.intOf('ok', 1) != 1) {
@@ -2428,9 +2472,10 @@ class Repo extends ChangeNotifier {
     final parsed = Status.from(root.obj('data'));
     if (parsed == null) return null;
     final favorited = isFavorited(id);
-    return parsed.favorited == favorited
+    final withFavorite = parsed.favorited == favorited
         ? parsed
         : parsed.copyWith(favorited: favorited);
+    return applyLikeState(withFavorite);
   }
 
   /// 桌面端微博详情（`weibo.com/ajax/statuses/show`）：与分组流 `groupstimeline` 同源，
@@ -2467,9 +2512,10 @@ class Repo extends ChangeNotifier {
         final parsed = Status.from(payload);
         if (parsed == null) return null;
         final favorited = isFavorited(cleanId);
-        return parsed.favorited == favorited
+        final withFavorite = parsed.favorited == favorited
             ? parsed
             : parsed.copyWith(favorited: favorited);
+        return applyLikeState(withFavorite);
       } on ApiHttpException catch (e) {
         if (loggedIn && !warmed && (e.code == 400 || e.code == 403)) {
           warmed = true;
@@ -3118,7 +3164,67 @@ class Repo extends ChangeNotifier {
     );
   }
 
-  Future<bool> like(String id, {required bool liked}) async {
+  static const _desktopLikeUrl = 'https://weibo.com/ajax/statuses/setLike';
+  static const _desktopCancelLikeUrl =
+      'https://weibo.com/ajax/statuses/cancelLike';
+
+  static bool _isLikeRateLimit(String? errno, String message) {
+    if (errno == '20016') return true;
+    final lower = message.toLowerCase();
+    return message.contains('频繁') || lower.contains('too fast');
+  }
+
+  /// 桌面端点赞 / 取消点赞（`weibo.com/ajax/statuses/setLike|cancelLike`）。
+  /// 移动端 `m.weibo.cn/api/attitudes/create` 短时间连赞 3~4 条就会触发严格风控
+  /// （「操作频繁，请您稍后再试」），改走桌面端 AJAX 可显著降低误限流。
+  Future<bool> _likeDesktop(
+    String id, {
+    required bool liked,
+    String? setLikeUrl,
+    String? cancelLikeUrl,
+  }) async {
+    final target = liked
+        ? (cancelLikeUrl ?? _desktopCancelLikeUrl)
+        : (setLikeUrl ?? _desktopLikeUrl);
+    var refreshedXsrf = false;
+    if (_desktopXsrf().isEmpty) {
+      await _warmDesktopXsrf(_desktopCookie());
+      refreshedXsrf = true;
+    }
+    while (true) {
+      try {
+        final root = await Api.postDesktopForm(
+          target,
+          {'id': id},
+          cookie: _desktopCookie(),
+          xsrfToken: _desktopXsrf().isEmpty ? null : _desktopXsrf(),
+          referer: 'https://weibo.com/',
+        );
+        if (root.intOf('ok', 0) == 1 || root.str('code') == '100000') {
+          return true;
+        }
+        final msg = _favoriteError(root, '操作失败');
+        final errno = firstNonEmpty([root.str('errno'), root.str('error_code')]);
+        throw ApiException(msg, errno.isEmpty ? null : errno);
+      } on ApiHttpException catch (e) {
+        if (!refreshedXsrf && (e.code == 400 || e.code == 403)) {
+          refreshedXsrf = true;
+          await _warmDesktopXsrf(_desktopCookie());
+          continue;
+        }
+        rethrow;
+      }
+    }
+  }
+
+  Future<bool> like(
+    String id, {
+    required bool liked,
+    @visibleForTesting String? desktopSetLikeUrl,
+    @visibleForTesting String? desktopCancelLikeUrl,
+    @visibleForTesting String? mobileCreateUrl,
+    @visibleForTesting String? mobileDestroyUrl,
+  }) async {
     // 微博被限流后会把窗口一直往后推，所以撞上以后先自己停手，
     // 而不是让用户每点一次就再去撞一次。
     if (_likeGate.blocked) {
@@ -3131,22 +3237,52 @@ class Repo extends ChangeNotifier {
     }
     _likeBusy[id] = now;
     try {
-      final ok = await _postOk(
-        liked
-            ? 'https://m.weibo.cn/api/attitudes/destroy'
-            : 'https://m.weibo.cn/api/attitudes/create',
-        liked ? {'id': id} : {'id': id, 'attitude': 'heart'},
-      );
+      bool ok;
+      try {
+        ok = await _likeDesktop(
+          id,
+          liked: liked,
+          setLikeUrl: desktopSetLikeUrl,
+          cancelLikeUrl: desktopCancelLikeUrl,
+        );
+      } on ApiException catch (e) {
+        // 明确命中频率限制时不重复撞移动端接口，直接记录退避。
+        if (_isLikeRateLimit(e.errno, e.message)) rethrow;
+        // 部分会话仅带 m.weibo.cn cookie 或桌面端返回未登录/未知错误时，回退移动端接口。
+        ok = await _postOk(
+          liked
+              ? (mobileDestroyUrl ?? 'https://m.weibo.cn/api/attitudes/destroy')
+              : (mobileCreateUrl ?? 'https://m.weibo.cn/api/attitudes/create'),
+          liked ? {'id': id} : {'id': id, 'attitude': 'heart'},
+        );
+      } on ApiHttpException {
+        ok = await _postOk(
+          liked
+              ? (mobileDestroyUrl ?? 'https://m.weibo.cn/api/attitudes/destroy')
+              : (mobileCreateUrl ?? 'https://m.weibo.cn/api/attitudes/create'),
+          liked ? {'id': id} : {'id': id, 'attitude': 'heart'},
+        );
+      }
+      if (ok) {
+        _likeOverrides[id] = (
+          liked: !liked,
+          at: DateTime.now().millisecondsSinceEpoch,
+        );
+      }
       Api.cache?.invalidate(
         Api.url('https://m.weibo.cn/statuses/show', {'id': id}),
         cookie(),
+      );
+      Api.cache?.invalidate(
+        Api.url('https://weibo.com/ajax/statuses/show', {'id': id}),
+        _desktopCookieOrFallback(),
       );
       _likeGate.onAccepted();
       return ok;
     } on ApiException catch (e) {
       _likeBusy.remove(id);
-      // 20016 = 「update weibo too fast」：服务端限流，退避。
-      if (e.errno == '20016') {
+      // 20016 = 「update weibo too fast」/ 「操作频繁」：服务端限流，退避。
+      if (_isLikeRateLimit(e.errno, e.message)) {
         _likeGate.onRejected();
       }
       rethrow;
@@ -3207,9 +3343,15 @@ class Repo extends ChangeNotifier {
   }
 
   /// weibo.com 的 `XSRF-TOKEN` 不见得种着（网页登录过的会话也常常只有 SUB/SUBP）。
-  /// 缺了就先去打一次网页首页，让服务端用 `Set-Cookie` 把它发下来，[Repo._absorbCookies]
-  /// 会顺手并进会话。
+  /// 先用桌面端 UA 调轻量的 `ajax/statuses/config` 种下令牌（避免移动端 UA 访问
+  /// `weibo.com/` 被 302 到 `m.weibo.cn`），拿不到再退回 `weibo.com/` HTML。
   Future<void> _warmDesktopXsrf(String cookie) async {
+    try {
+      await Api.getDesktop('https://weibo.com/ajax/statuses/config', cookie);
+    } on Object {
+      // 失败时继续尝试首页 HTML。
+    }
+    if (_desktopXsrf().isNotEmpty) return;
     try {
       await Api.getHtml('https://weibo.com/', cookie);
     } on Object {
@@ -3355,7 +3497,7 @@ class Repo extends ChangeNotifier {
       page: page,
       known: {...known, ..._prevFavoriteIds},
     );
-    final items = result.items;
+    final items = _applyLikeStates(result.items);
     _prevFavoriteIds = {for (final status in items) status.id};
     if (items.isNotEmpty) {
       store.addFavorites(items);
@@ -3364,7 +3506,15 @@ class Repo extends ChangeNotifier {
         localFavoriteIds[status.id] = true;
       }
     }
-    return result;
+    if (identical(items, result.items)) return result;
+    return FavoritePage(
+      items: items,
+      rawCount: result.rawCount,
+      skipped: result.skipped,
+      nextCursor: result.nextCursor,
+      reachedEnd: result.reachedEnd,
+      repeated: result.repeated,
+    );
   }
 
   /// 信息流「收藏」栏目：登录态直接读微博收藏夹，和顶栏收藏页读的是同一份。
@@ -3374,7 +3524,7 @@ class Repo extends ChangeNotifier {
   /// 的那些。用户看起来就是「旧收藏同步不过来」。纯本地模式照旧只有本机。
   Future<FeedPage> favoriteFeed({String? cursor, bool force = false}) async {
     if (session?.loggedIn != true) {
-      return FeedPage(store.favorites(), null, hasMore: false);
+      return FeedPage(_applyLikeStates(store.favorites()), null, hasMore: false);
     }
     final page = await onlineFavorites(cursor: cursor, force: force);
     return FeedPage(page.items, page.nextCursor, hasMore: page.hasMore);
@@ -4419,11 +4569,13 @@ class Repo extends ChangeNotifier {
           xsrfToken: xsrf.isEmpty ? null : xsrf,
         );
         if (root.intOf('ok', 0) == 1 && root.obj('data') != null) {
-          return parseDesktopUserStatuses(
-            root,
-            uid: uid,
-            page: page,
-            currentSinceId: sinceId,
+          return _applyLikeStatesPage(
+            parseDesktopUserStatuses(
+              root,
+              uid: uid,
+              page: page,
+              currentSinceId: sinceId,
+            ),
           );
         }
         if (!warmed) {
@@ -4598,7 +4750,7 @@ class Repo extends ChangeNotifier {
           final arr =
               root.obj('data')?.arr('list') ??
               root.obj('data')?.arr('statuses');
-          final items = statusesOf(arr);
+          final items = _applyLikeStates(statusesOf(arr));
           return FeedPage(
             items,
             items.isNotEmpty ? '${current + 1}' : null,
@@ -4975,21 +5127,6 @@ class Repo extends ChangeNotifier {
       for (final e in arr)
         if (jObj(e) != null) jObj(e)!,
     ];
-  }
-
-  /// 取消一条定时待发微博。
-  Future<bool> cancelScheduledStatus(String id) async {
-    _loginCookie();
-    await _warmDesktopXsrf(_desktopCookie());
-    final root = await Api.postDesktopJson(
-      'https://weibo.com/ajax/statuses/schedule/cancel',
-      jsonEncode({'id': id}),
-      cookie: _desktopCookie(),
-      xsrfToken: _desktopXsrf().isEmpty ? null : _desktopXsrf(),
-      referer: 'https://weibo.com/',
-    );
-    if (root.intOf('ok', 0) == 1) return true;
-    throw ApiException(root.str('msg', '取消定时微博失败'));
   }
 
   /// 撤回一条私信（仅自己 2 分钟内发出的消息）。
@@ -5426,8 +5563,6 @@ class Repo extends ChangeNotifier {
     );
     return parseNearbyPlaces(root);
   }
-
-  void clearLocalHistory() => store.clearHistory();
 }
 
 String _firstNonEmpty(List<String> values) {

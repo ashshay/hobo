@@ -69,8 +69,8 @@ FavoritePage parseFavoritePage(
     }
     // 收藏条目有两种形态：直接就是一条微博，或者 `{mblog: 微博}` / `{status: 微博}`
     // 包一层。包一层时**不能**拿外层的 id 当微博 id——写收藏要用的是内层 status id。
-    final status =
-        Status.from(o.obj('mblog') ?? o.obj('status') ?? o) ?? Status.from(o);
+    final wrapped = o.obj('mblog') ?? o.obj('status');
+    final status = wrapped != null ? Status.from(wrapped) : Status.from(o);
     if (status == null) {
       skipped++;
       continue;

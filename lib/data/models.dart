@@ -1087,11 +1087,14 @@ class VoteInfo {
   bool get hasVoted => parted || options.any((o) => o.selected);
 }
 
+final _voteIdQueryPattern = RegExp(r'vote_id=([0-9a-zA-Z_\-]+)');
+final _voteIdPagePattern = RegExp(r'231716([0-9a-zA-Z_\-]+)');
+
 String? extractVoteId(String? text) {
   if (text == null || text.trim().isEmpty) return null;
-  final byQuery = RegExp(r'vote_id=([0-9a-zA-Z_\-]+)').firstMatch(text);
+  final byQuery = _voteIdQueryPattern.firstMatch(text);
   if (byQuery != null) return byQuery[1];
-  final byPage = RegExp(r'231716([0-9a-zA-Z_\-]+)').firstMatch(text);
+  final byPage = _voteIdPagePattern.firstMatch(text);
   if (byPage != null) return byPage[1];
   return null;
 }
@@ -1537,6 +1540,7 @@ class Status {
     int? reposts,
     int? reads,
     User? user,
+    Status? retweeted,
   }) {
     return Status(
       id: id,
@@ -1547,7 +1551,7 @@ class Status {
       user: user ?? this.user,
       media: media,
       bigPic: bigPic,
-      retweeted: retweeted,
+      retweeted: retweeted ?? this.retweeted,
       reposts: reposts ?? this.reposts,
       comments: comments ?? this.comments,
       attitudes: attitudes ?? this.attitudes,
@@ -1748,7 +1752,7 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
       titleText.contains('快转');
   final fastRepostUser = firstNonEmpty([
     o.str('hobo_fast_repost_user'),
-    if (isFastRepost) titleText.replaceAll(RegExp(r'快转了?$'), '').trim(),
+    if (isFastRepost) titleText.replaceAll(_fastRepostTailPattern, '').trim(),
   ]);
 
   final editCount = o.intOf('edit_count', o.intOf('editCount'));
@@ -1759,6 +1763,8 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
       o.boolean('edited') ||
       o.boolean('is_edit') ||
       o.boolean('isEdit');
+  final rawReads =
+      o['reads_count'] ?? o['read_count'] ?? o['readsCount'] ?? o['reads'];
 
   return Status(
     id: id,
@@ -1773,11 +1779,8 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
     reposts: o.intOf('reposts_count'),
     comments: o.intOf('comments_count'),
     attitudes: o.intOf('attitudes_count'),
-    reads: o.count(
-      'reads_count',
-      o.count('read_count', o.count('readsCount', o.count('reads'))),
-    ),
-    liked: o.boolean('liked'),
+    reads: rawReads == null ? 0 : jCount(rawReads),
+    liked: _parseLikedState(o),
     favorited: o.boolean('favorited'),
     region: o.str('region_name'),
     editCount: editCount,
@@ -1798,6 +1801,18 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
     fastRepostUser: fastRepostUser,
   );
 }
+
+/// 微博不同接口对「当前用户是否已赞」的字段名不统一：
+/// - 桌面端 `weibo.com/ajax/*` 与移动端 `m.weibo.cn` 信息流普遍下发 `attitudes_status`（1=已赞，0=未赞）；
+/// - 评论与本地快照缓存使用布尔 `liked`（部分接口亦可能返回 `attitude_status` / `is_liked` / `isLiked`）。
+bool _parseLikedState(Map<String, dynamic> o) =>
+    o.boolean('liked') ||
+    o.boolean('attitudes_status') ||
+    o.intOf('attitudes_status') > 0 ||
+    o.boolean('attitude_status') ||
+    o.intOf('attitude_status') > 0 ||
+    o.boolean('is_liked') ||
+    o.boolean('isLiked');
 
 LiveCardInfo? _parseLiveCard(Map<String, dynamic>? page) {
   if (page == null) return null;
@@ -2985,7 +3000,7 @@ class Comment {
       likes: o.has('like_count')
           ? o.intOf('like_count')
           : o.intOf('like_counts'),
-      liked: o.boolean('liked'),
+      liked: _parseLikedState(o),
       reply: reply,
       replies: replies,
       replyCount: math.max(rawTotal, replies.length),
@@ -3170,15 +3185,6 @@ enum HotBoard {
 
   final String label;
   final String filterType;
-
-  String get singleTitle => label.endsWith('热搜') ? label : '$label热搜';
-
-  static HotBoard? fromFilterType(String key) {
-    for (final board in values) {
-      if (board.filterType == key) return board;
-    }
-    return null;
-  }
 }
 
 class TopicItem {
@@ -3687,8 +3693,6 @@ class Draft {
 
   /// 评论是否勾选「同时转发」，或转发是否勾选「同时评论」。
   final bool alsoForwardOrComment;
-
-  bool get isCompose => kind == DraftKind.compose;
 }
 
 class HistoryItem {
@@ -4131,6 +4135,9 @@ List<NearbyPlace> parseNearbyPlaces(Map<String, dynamic>? root) {
   return places.values.toList();
 }
 
+final _weiboAbsoluteTimeCache = <String, int>{};
+const _weiboAbsoluteTimeCacheLimit = 512;
+
 /// 微博时间 → 毫秒时间戳。
 ///
 /// 认毫秒数、`EEE MMM dd HH:mm:ss Z yyyy`，以及 m.weibo.cn 那几种人读格式：
@@ -4141,8 +4148,17 @@ int? weiboTimeMillis(String? raw) {
   if (text.isEmpty) return null;
   final numeric = int.tryParse(text);
   if (numeric != null) return numeric;
+  final cached = _weiboAbsoluteTimeCache[text];
+  if (cached != null) return cached;
   final absolute = _parseWeiboDate(text);
-  if (absolute != null) return absolute.millisecondsSinceEpoch;
+  if (absolute != null) {
+    final millis = absolute.millisecondsSinceEpoch;
+    if (_weiboAbsoluteTimeCache.length >= _weiboAbsoluteTimeCacheLimit) {
+      _weiboAbsoluteTimeCache.clear();
+    }
+    _weiboAbsoluteTimeCache[text] = millis;
+    return millis;
+  }
   return _parseRelativeWeiboDate(text)?.millisecondsSinceEpoch;
 }
 
@@ -4158,24 +4174,24 @@ String formatWeiboTime(String? raw) {
   if (raw == null || raw.trim().isEmpty) return '';
   final millis = weiboTimeMillis(raw);
   if (millis == null) return raw;
-  final diff = DateTime.now().millisecondsSinceEpoch - millis;
+  final now = DateTime.now();
+  return _formatWeiboTimeFromMillis(millis, now);
+}
+
+String _formatWeiboTimeFromMillis(int millis, DateTime now) {
+  final diff = now.millisecondsSinceEpoch - millis;
   if (diff < 60000) return '刚刚';
   if (diff < 3600000) return '${diff ~/ 60000}分钟前';
   if (diff < 86400000) return '${diff ~/ 3600000}小时前';
   final date = DateTime.fromMillisecondsSinceEpoch(millis);
-  final now = DateTime.now();
   final month = date.month.toString().padLeft(2, '0');
   final day = date.day.toString().padLeft(2, '0');
   if (date.year == now.year) return '$month-$day';
   return '${date.year}-$month-$day';
 }
 
-/// 准确发布时间：今天只给 `10:23`，今年给 `11-19 10:23`，跨年带年份。
-String formatWeiboTimeExact(String? raw) {
-  final millis = weiboTimeMillis(raw);
-  if (millis == null) return '';
+String _formatWeiboTimeExactFromMillis(int millis, DateTime now) {
   final date = DateTime.fromMillisecondsSinceEpoch(millis);
-  final now = DateTime.now();
   final clock =
       '${date.hour.toString().padLeft(2, '0')}:'
       '${date.minute.toString().padLeft(2, '0')}';
@@ -4186,6 +4202,28 @@ String formatWeiboTimeExact(String? raw) {
   final day = date.day.toString().padLeft(2, '0');
   if (date.year == now.year) return '$month-$day $clock';
   return '${date.year}-$month-$day $clock';
+}
+
+/// 一次性计算「主显示时间 +（若为相对时间则附带的）准确时间」，
+/// 避免单张卡片头部把同一条 `createdAt` 解析三遍并多次调用 `DateTime.now()`。
+({String display, String? exact}) formatWeiboTimePair(String? raw) {
+  if (raw == null || raw.trim().isEmpty) return (display: '', exact: null);
+  final millis = weiboTimeMillis(raw);
+  if (millis == null) return (display: raw, exact: null);
+  final now = DateTime.now();
+  final display = _formatWeiboTimeFromMillis(millis, now);
+  final isRelative = now.millisecondsSinceEpoch - millis < 86400000;
+  return (
+    display: display,
+    exact: isRelative ? _formatWeiboTimeExactFromMillis(millis, now) : null,
+  );
+}
+
+/// 准确发布时间：今天只给 `10:23`，今年给 `11-19 10:23`，跨年带年份。
+String formatWeiboTimeExact(String? raw) {
+  final millis = weiboTimeMillis(raw);
+  if (millis == null) return '';
+  return _formatWeiboTimeExactFromMillis(millis, DateTime.now());
 }
 
 /// 完整发布时间：始终输出 `YYYY-MM-DD HH:mm`（如 `2026-12-29 15:12`）。
@@ -4211,12 +4249,24 @@ bool isRelativeWeiboTime(String? raw) {
   return DateTime.now().millisecondsSinceEpoch - millis < 86400000;
 }
 
+final _fastRepostTailPattern = RegExp(r'快转了?$');
+final _relativeAgePattern = RegExp(r'^(\d+)\s*(秒|分钟|小时|天)前$');
+final _relativeDayPattern = RegExp(r'^(今天|昨天|前天)\s*(\d{1,2}):(\d{2})$');
+final _monthDayPattern = RegExp(r'^(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?$');
+final _fullDatePattern = RegExp(
+  r'^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$',
+);
+final _whitespacePattern = RegExp(r'\s+');
+final _articleColonPattern = RegExp(r'(?:1022:)?(230940\d+)');
+final _articleIdParamPattern = RegExp(r'[?&]id=(\d{6,})');
+final _articlePathPattern = RegExp(r'/article/m/show/id/(\d{6,})');
+
 /// `刚刚` / `N秒前` / `N分钟前` / `N小时前` / `今天 10:23` / `11-19 10:23`。
 DateTime? _parseRelativeWeiboDate(String text) {
   final now = DateTime.now();
   if (text == '刚刚' || text == '现在') return now;
 
-  final relative = RegExp(r'^(\d+)\s*(秒|分钟|小时|天)前$').firstMatch(text);
+  final relative = _relativeAgePattern.firstMatch(text);
   if (relative != null) {
     final value = int.tryParse(relative[1]!) ?? 0;
     final unit = switch (relative[2]) {
@@ -4228,7 +4278,7 @@ DateTime? _parseRelativeWeiboDate(String text) {
     return now.subtract(unit);
   }
 
-  final day = RegExp(r'^(今天|昨天|前天)\s*(\d{1,2}):(\d{2})$').firstMatch(text);
+  final day = _relativeDayPattern.firstMatch(text);
   if (day != null) {
     final back = switch (day[1]) {
       '昨天' => 1,
@@ -4249,8 +4299,7 @@ DateTime? _parseRelativeWeiboDate(String text) {
     );
   }
 
-  final monthDay = RegExp(r'^(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?$')
-      .firstMatch(text);
+  final monthDay = _monthDayPattern.firstMatch(text);
   if (monthDay != null) {
     final month = int.parse(monthDay[1]!);
     final dayOfMonth = int.parse(monthDay[2]!);
@@ -4264,9 +4313,7 @@ DateTime? _parseRelativeWeiboDate(String text) {
     return date;
   }
 
-  final full = RegExp(
-    r'^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$',
-  ).firstMatch(text);
+  final full = _fullDatePattern.firstMatch(text);
   if (full != null) {
     return DateTime(
       int.parse(full[1]!),
@@ -4296,7 +4343,7 @@ const _months = {
 };
 
 DateTime? _parseWeiboDate(String text) {
-  final parts = text.split(RegExp(r'\s+'));
+  final parts = text.split(_whitespacePattern);
   if (parts.length < 6) return null;
   // Mon Nov 17 10:23:45 +0800 2025
   final month = _months[parts[1].toLowerCase()];
@@ -4327,11 +4374,11 @@ String extractArticleId(String rawUrl, [String objectId = '']) {
   for (final source in [objectId, rawUrl]) {
     final trimmed = source.trim();
     if (trimmed.isEmpty) continue;
-    final colonMatch = RegExp(r'(?:1022:)?(230940\d+)').firstMatch(trimmed);
+    final colonMatch = _articleColonPattern.firstMatch(trimmed);
     if (colonMatch != null) return colonMatch.group(1)!;
-    final idParam = RegExp(r'[?&]id=(\d{6,})').firstMatch(trimmed);
+    final idParam = _articleIdParamPattern.firstMatch(trimmed);
     if (idParam != null) return idParam.group(1)!;
-    final pathId = RegExp(r'/article/m/show/id/(\d{6,})').firstMatch(trimmed);
+    final pathId = _articlePathPattern.firstMatch(trimmed);
     if (pathId != null) return pathId.group(1)!;
   }
   return '';

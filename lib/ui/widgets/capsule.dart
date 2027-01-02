@@ -49,12 +49,20 @@ class CapsulePillGeometry {
     required List<double> bounds,
     required double trackHeight,
   }) {
+    if (!position.isFinite || !stretch.isFinite || !pressBoost.isFinite) {
+      position = position.isFinite ? position : 0;
+      stretch = stretch.isFinite ? stretch : 0;
+      pressBoost = pressBoost.isFinite ? pressBoost : 0;
+    }
     final count = bounds.length - 1;
     if (count <= 0) {
       return const CapsulePillGeometry(left: 0, top: 0, width: 0, height: 0);
     }
     final trackWidth = bounds[count];
-    if (trackWidth <= 0 || trackHeight <= 0) {
+    if (!trackWidth.isFinite ||
+        !trackHeight.isFinite ||
+        trackWidth <= 0 ||
+        trackHeight <= 0) {
       return const CapsulePillGeometry(left: 0, top: 0, width: 0, height: 0);
     }
     final maxPos = count - 1.0;
@@ -78,17 +86,22 @@ class CapsulePillGeometry {
     final frac = (clampedPos - slot).clamp(0.0, 1.0);
     final segLeft = lerpDouble(bounds[slot], bounds[slot + 1], frac)!;
     final nextSlot = math.min(slot + 1, count - 1);
-    final baseWidth = lerpDouble(
-      bounds[slot + 1] - bounds[slot],
-      bounds[nextSlot + 1] - bounds[nextSlot],
-      frac,
-    )!;
+    final baseWidth = math.max(
+      0.0,
+      lerpDouble(
+        bounds[slot + 1] - bounds[slot],
+        bounds[nextSlot + 1] - bounds[nextSlot],
+        frac,
+      )!,
+    );
 
     // 水平拉长 + 垂直微压近似保持视觉面积；触壁压缩时反号变「压扁」。
     final netStretch = (stretch - wallCompression * 0.85).clamp(-0.18, 0.22);
     final swell = 1.0 + pressBoost * 0.025;
+    final maxW = math.min(trackWidth, baseWidth * 1.24);
+    final minW = math.min(maxW, baseWidth * 0.78);
     final width = (baseWidth * (1.0 + netStretch) * swell)
-        .clamp(baseWidth * 0.78, math.min(trackWidth, baseWidth * 1.24))
+        .clamp(minW, maxW)
         .toDouble();
     final height = (trackHeight * (1.0 - netStretch * 0.42) * swell)
         .clamp(trackHeight * 0.84, trackHeight)

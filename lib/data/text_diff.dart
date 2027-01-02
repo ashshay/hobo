@@ -2,8 +2,10 @@
 ///
 /// 只做纯文本字符级对比：中文按单字、英文按字符，最后把相邻同类型片段合并成
 /// 可直接渲染的 run 列表。改动范围过大时退化成整段删除 + 整段新增，避免
-/// O(D·(N+M)) 的轨迹表占用过多内存。
+/// 轨迹表占用过多内存。
 library;
+
+import 'dart:typed_data';
 
 enum TextDiffOp { equal, insert, delete }
 
@@ -32,8 +34,8 @@ List<TextDiffRun> diffText(String oldText, String newText) {
   if (oldText.isEmpty) return [TextDiffRun(TextDiffOp.insert, newText)];
   if (newText.isEmpty) return [TextDiffRun(TextDiffOp.delete, oldText)];
 
-  final a = oldText.runes.toList(growable: false);
-  final b = newText.runes.toList(growable: false);
+  final a = Int32List.fromList(oldText.runes.toList(growable: false));
+  final b = Int32List.fromList(newText.runes.toList(growable: false));
 
   // 先裁掉公共前后缀：微博编辑大多只动中间一小段。
   final minLen = a.length < b.length ? a.length : b.length;
@@ -47,8 +49,10 @@ List<TextDiffRun> diffText(String oldText, String newText) {
     suffix++;
   }
 
-  final midA = a.sublist(prefix, a.length - suffix);
-  final midB = b.sublist(prefix, b.length - suffix);
+  final midAStart = prefix;
+  final midAEnd = a.length - suffix;
+  final midBStart = prefix;
+  final midBEnd = b.length - suffix;
 
   final runs = <TextDiffRun>[];
   void add(TextDiffOp op, String text) {
@@ -60,45 +64,52 @@ List<TextDiffRun> diffText(String oldText, String newText) {
     }
   }
 
-  if (prefix > 0) add(TextDiffOp.equal, String.fromCharCodes(a.sublist(0, prefix)));
-  for (final run in _diffMid(midA, midB)) {
+  if (prefix > 0) add(TextDiffOp.equal, String.fromCharCodes(a, 0, prefix));
+  for (final run in _diffMid(
+    Int32List.sublistView(a, midAStart, midAEnd),
+    Int32List.sublistView(b, midBStart, midBEnd),
+  )) {
     add(run.op, run.text);
   }
   if (suffix > 0) {
-    add(
-      TextDiffOp.equal,
-      String.fromCharCodes(a.sublist(a.length - suffix)),
-    );
+    add(TextDiffOp.equal, String.fromCharCodes(a, a.length - suffix, a.length));
   }
   return runs;
 }
 
 /// 对裁掉公共前后缀后的中间段跑 Myers 最短编辑脚本。
-List<TextDiffRun> _diffMid(List<int> a, List<int> b) {
+///
+/// 使用紧凑三角轨迹（第 d 轮只保存 `[-d..d]` 共 `2d+1` 项，内存 O(D^2)）与
+/// O(N) 区间回溯合并，避免全数组复制和逐字符拼接。
+List<TextDiffRun> _diffMid(Int32List a, Int32List b) {
   final n = a.length;
   final m = b.length;
-  String textOf(List<int> list) => String.fromCharCodes(list);
   if (n == 0) {
-    return m == 0 ? const <TextDiffRun>[] : [TextDiffRun(TextDiffOp.insert, textOf(b))];
+    return m == 0
+        ? const <TextDiffRun>[]
+        : [TextDiffRun(TextDiffOp.insert, String.fromCharCodes(b))];
   }
-  if (m == 0) return [TextDiffRun(TextDiffOp.delete, textOf(a))];
-  // 整段重写就不做精细对比了。
+  if (m == 0) return [TextDiffRun(TextDiffOp.delete, String.fromCharCodes(a))];
   if (n + m > 4000) {
     return [
-      TextDiffRun(TextDiffOp.delete, textOf(a)),
-      TextDiffRun(TextDiffOp.insert, textOf(b)),
+      TextDiffRun(TextDiffOp.delete, String.fromCharCodes(a)),
+      TextDiffRun(TextDiffOp.insert, String.fromCharCodes(b)),
     ];
   }
 
-  final max = n + m;
-  final offset = max + 1;
-  final v = List<int>.filled(2 * max + 3, 0);
-  final trace = <List<int>>[];
-  final maxD = 500;
+  const maxD = 500;
+  final limit = n + m < maxD ? n + m : maxD;
+  final offset = limit + 1;
+  final v = Int32List(2 * limit + 3);
+  final trace = <Int32List>[];
   var found = false;
-  var d = 0;
-  for (; d <= max && d <= maxD && !found; d++) {
-    trace.add(List<int>.of(v));
+  for (var d = 0; d <= limit && !found; d++) {
+    // 仅复制当前活跃对角线 [-d..d]，拷贝量缩减至 O(D^2)。
+    final snap = Int32List(2 * d + 1);
+    if (d > 0) {
+      snap.setRange(0, 2 * d + 1, v, offset - d);
+    }
+    trace.add(snap);
     for (var k = -d; k <= d; k += 2) {
       int x;
       if (k == -d || (k != d && v[k - 1 + offset] < v[k + 1 + offset])) {
@@ -119,51 +130,67 @@ List<TextDiffRun> _diffMid(List<int> a, List<int> b) {
     }
   }
   if (!found) {
-    // 改动太碎/太大：退化成整段替换。
     return [
-      TextDiffRun(TextDiffOp.delete, textOf(a)),
-      TextDiffRun(TextDiffOp.insert, textOf(b)),
+      TextDiffRun(TextDiffOp.delete, String.fromCharCodes(a)),
+      TextDiffRun(TextDiffOp.insert, String.fromCharCodes(b)),
     ];
   }
 
-  final rev = <TextDiffRun>[];
+  // 逆序收集连续区间（每个元素记录 op + 在 a/b 中的 [start, end) 范围），
+  // 最终按正序一次性 String.fromCharCodes 构造字符串（严格 O(N)）。
+  final revOps = <TextDiffOp>[];
+  final revStarts = <int>[];
+  final revEnds = <int>[];
+
+  void emitRev(TextDiffOp op, int start, int end) {
+    if (start >= end) return;
+    if (revOps.isNotEmpty && revOps.last == op && revStarts.last == end) {
+      revStarts[revStarts.length - 1] = start;
+    } else {
+      revOps.add(op);
+      revStarts.add(start);
+      revEnds.add(end);
+    }
+  }
+
   var x = n;
   var y = m;
   for (var round = trace.length - 1; round >= 0; round--) {
     final vv = trace[round];
     final k = x - y;
-    int prevK;
-    if (k == -round || (k != round && vv[k - 1 + offset] < vv[k + 1 + offset])) {
+    final int prevK;
+    if (k == -round ||
+        (k != round && vv[k - 1 + round] < vv[k + 1 + round])) {
       prevK = k + 1;
     } else {
       prevK = k - 1;
     }
-    final prevX = vv[prevK + offset];
+    final prevX = (prevK + round >= 0 && prevK + round < vv.length)
+        ? vv[prevK + round]
+        : 0;
     final prevY = prevX - prevK;
-    while (x > prevX && y > prevY) {
-      rev.add(TextDiffRun(TextDiffOp.equal, String.fromCharCode(a[x - 1])));
-      x--;
-      y--;
+    final diagSteps = (x - prevX) < (y - prevY) ? (x - prevX) : (y - prevY);
+    if (diagSteps > 0) {
+      emitRev(TextDiffOp.equal, x - diagSteps, x);
+      x -= diagSteps;
+      y -= diagSteps;
     }
     if (round > 0) {
       if (x == prevX) {
-        rev.add(TextDiffRun(TextDiffOp.insert, String.fromCharCode(b[y - 1])));
+        emitRev(TextDiffOp.insert, y - 1, y);
         y--;
       } else {
-        rev.add(TextDiffRun(TextDiffOp.delete, String.fromCharCode(a[x - 1])));
+        emitRev(TextDiffOp.delete, x - 1, x);
         x--;
       }
     }
   }
 
-  // 回溯得到的是逆序，翻回来并把相邻同类片段合并。
   final out = <TextDiffRun>[];
-  for (final run in rev.reversed) {
-    if (out.isNotEmpty && out.last.op == run.op) {
-      out[out.length - 1] = TextDiffRun(run.op, out.last.text + run.text);
-    } else {
-      out.add(run);
-    }
+  for (var i = revOps.length - 1; i >= 0; i--) {
+    final op = revOps[i];
+    final src = op == TextDiffOp.insert ? b : a;
+    out.add(TextDiffRun(op, String.fromCharCodes(src, revStarts[i], revEnds[i])));
   }
   return out;
 }

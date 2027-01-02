@@ -112,7 +112,13 @@ Map<FontCategory, FontTuning> normalizeFontTuning(
 ) {
   return {
     for (final category in FontCategory.values)
-      category: input[category] ?? const FontTuning(),
+      category: switch (input[category]) {
+        final existing? => FontTuning(
+          scale: stepFontTuning(existing.scale, 0),
+          weight: existing.weight,
+        ),
+        null => const FontTuning(),
+      },
   };
 }
 
@@ -121,10 +127,14 @@ String encodeFontTuning(Map<FontCategory, FontTuning> tuning) => jsonEncode({
 });
 
 Map<FontCategory, FontTuning> decodeFontTuning(String? raw) {
-  if (raw == null || raw.trim().isEmpty) return defaultFontTuning;
+  if (raw == null || raw.trim().isEmpty) {
+    return Map<FontCategory, FontTuning>.of(defaultFontTuning);
+  }
   try {
     final decoded = jsonDecode(raw);
-    if (decoded is! Map) return defaultFontTuning;
+    if (decoded is! Map) {
+      return Map<FontCategory, FontTuning>.of(defaultFontTuning);
+    }
     final parsed = <FontCategory, FontTuning>{};
     for (final entry in decoded.entries) {
       final category = FontCategory.byName(entry.key.toString());
@@ -133,7 +143,7 @@ Map<FontCategory, FontTuning> decodeFontTuning(String? raw) {
     }
     return normalizeFontTuning(parsed);
   } on Object {
-    return defaultFontTuning;
+    return Map<FontCategory, FontTuning>.of(defaultFontTuning);
   }
 }
 

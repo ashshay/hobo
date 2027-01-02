@@ -57,9 +57,7 @@ InlineTrigger? detectInlineTrigger(TextEditingValue value) {
       end: cursor,
     );
   }
-  // `#` 遇到空格或已经闭合则不触发联想。
   if (fragment.contains(' ')) return null;
-  // 若前面有奇数个 `#` 说明正处在打开的话题里。
   var count = 0;
   for (var i = 0; i < before.length; i++) {
     if (before[i] == '#') count++;
@@ -80,11 +78,9 @@ void insertTextAtCursor(TextEditingController controller, String insertion) {
   final sel = value.selection;
   final start = sel.isValid ? sel.start.clamp(0, text.length) : text.length;
   final end = sel.isValid ? sel.end.clamp(0, text.length) : text.length;
-  final nextText = text.replaceRange(start, end, insertion);
-  final nextOffset = start + insertion.length;
   controller.value = TextEditingValue(
-    text: nextText,
-    selection: TextSelection.collapsed(offset: nextOffset),
+    text: text.replaceRange(start, end, insertion),
+    selection: TextSelection.collapsed(offset: start + insertion.length),
   );
 }
 
@@ -97,11 +93,9 @@ void replaceTriggerRange(
   final text = controller.text;
   final start = trigger.start.clamp(0, text.length);
   final end = trigger.end.clamp(start, text.length);
-  final nextText = text.replaceRange(start, end, replacement);
-  final nextOffset = start + replacement.length;
   controller.value = TextEditingValue(
-    text: nextText,
-    selection: TextSelection.collapsed(offset: nextOffset),
+    text: text.replaceRange(start, end, replacement),
+    selection: TextSelection.collapsed(offset: start + replacement.length),
   );
 }
 
@@ -109,7 +103,18 @@ void replaceTriggerRange(
 Future<String?> showMentionPicker(BuildContext context) {
   return showFloatingDialog<String>(
     context: context,
-    child: const _MentionPickerDialog(),
+    child: _SearchPickerDialog<User>(
+      title: '提及用户',
+      hintText: '搜索昵称或从好友里选',
+      emptyText: '没有找到匹配的用户',
+      fetch: (repo, q) => repo.mentionCandidates(q),
+      itemPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+      itemValue: (u) => u.name,
+      leadingOf: (ctx, u) => Avatar(url: u.avatar, size: 34),
+      leadingGap: 10,
+      titleOf: (ctx, u) => remarkNameOf(ctx, u.id, u.name),
+      subtitleOf: (u) => u.description,
+    ),
   );
 }
 
@@ -117,21 +122,58 @@ Future<String?> showMentionPicker(BuildContext context) {
 Future<String?> showTopicPicker(BuildContext context) {
   return showFloatingDialog<String>(
     context: context,
-    child: const _TopicPickerDialog(),
+    child: _SearchPickerDialog<TopicSuggestion>(
+      title: '插入话题',
+      hintText: '搜索或创建 #话题#',
+      emptyText: '输入关键词后回车插入话题',
+      fetch: (repo, q) => repo.topicCandidates(q),
+      itemPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+      itemValue: (t) => t.title,
+      leadingOf: (ctx, _) =>
+          GlyphIcon(HoboGlyphs.hash, size: 17, color: ctx.colorScheme.primary),
+      leadingGap: 8,
+      titleOf: (_, t) => t.title,
+      subtitleOf: (t) => t.desc,
+      submitRaw: (raw) => raw.trim().replaceAll('#', ''),
+    ),
   );
 }
 
-class _MentionPickerDialog extends StatefulWidget {
-  const _MentionPickerDialog();
+class _SearchPickerDialog<T> extends StatefulWidget {
+  const _SearchPickerDialog({
+    required this.title,
+    required this.hintText,
+    required this.emptyText,
+    required this.fetch,
+    required this.itemPadding,
+    required this.itemValue,
+    required this.leadingOf,
+    required this.leadingGap,
+    required this.titleOf,
+    required this.subtitleOf,
+    this.submitRaw,
+  });
+
+  final String title;
+  final String hintText;
+  final String emptyText;
+  final Future<List<T>> Function(Repo repo, String query) fetch;
+  final EdgeInsets itemPadding;
+  final String Function(T item) itemValue;
+  final Widget Function(BuildContext context, T item) leadingOf;
+  final double leadingGap;
+  final String Function(BuildContext context, T item) titleOf;
+  final String Function(T item) subtitleOf;
+  final String Function(String raw)? submitRaw;
 
   @override
-  State<_MentionPickerDialog> createState() => _MentionPickerDialogState();
+  State<_SearchPickerDialog<T>> createState() => _SearchPickerDialogState<T>();
 }
 
-class _MentionPickerDialogState extends State<_MentionPickerDialog> {
+class _SearchPickerDialogState<T> extends State<_SearchPickerDialog<T>> {
   final TextEditingController _query = TextEditingController();
   Timer? _debounce;
-  List<User> _items = const [];
+  List<T> _items = const [];
   bool _loading = true;
   int _seq = 0;
 
@@ -161,7 +203,7 @@ class _MentionPickerDialogState extends State<_MentionPickerDialog> {
     final seq = ++_seq;
     setState(() => _loading = true);
     try {
-      final list = await context.read<Repo>().mentionCandidates(raw);
+      final list = await widget.fetch(context.read<Repo>(), raw);
       if (!mounted || seq != _seq) return;
       setState(() {
         _items = list;
@@ -177,7 +219,7 @@ class _MentionPickerDialogState extends State<_MentionPickerDialog> {
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
     return AlertDialog(
-      title: '提及用户',
+      title: widget.title,
       showRim: false,
       hasFields: true,
       actions: [
@@ -194,161 +236,14 @@ class _MentionPickerDialogState extends State<_MentionPickerDialog> {
             SearchField(
               controller: _query,
               autofocus: true,
-              hintText: '搜索昵称或从好友里选',
-              onSubmitted: () => unawaited(_search(_query.text)),
-            ),
-            const SizedBox(height: 10),
-            SizedBox(
-              height: 280,
-              child: _loading && _items.isEmpty
-                  ? const Center(child: ActivityIndicator(size: 20))
-                  : _items.isEmpty
-                  ? Center(
-                      child: Text(
-                        '没有找到匹配的用户',
-                        style: AppTextStyle.footnote.of(context).copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    )
-                  : ListView.builder(
-                      itemCount: _items.length,
-                      itemBuilder: (context, i) {
-                        final user = _items[i];
-                        final display = remarkNameOf(
-                          context,
-                          user.id,
-                          user.name,
-                        );
-                        return PressSurface(
-                          fill: const Color(0x00000000),
-                          shape: AppShape.all(context.corner(AppCorner.sm)),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 8,
-                          ),
-                          onPressed: () => Navigator.of(context).pop(user.name),
-                          child: Row(
-                            children: [
-                              Avatar(url: user.avatar, size: 34),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      display,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: AppTextStyle.subheadline
-                                          .of(context, emphasized: true)
-                                          .copyWith(color: scheme.onSurface),
-                                    ),
-                                    if (user.description.isNotEmpty)
-                                      Text(
-                                        user.description,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: AppTextStyle.caption2
-                                            .of(context)
-                                            .copyWith(
-                                              color: scheme.onSurfaceVariant,
-                                            ),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _TopicPickerDialog extends StatefulWidget {
-  const _TopicPickerDialog();
-
-  @override
-  State<_TopicPickerDialog> createState() => _TopicPickerDialogState();
-}
-
-class _TopicPickerDialogState extends State<_TopicPickerDialog> {
-  final TextEditingController _query = TextEditingController();
-  Timer? _debounce;
-  List<TopicSuggestion> _items = const [];
-  bool _loading = true;
-  int _seq = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _query.addListener(_scheduleSearch);
-    unawaited(_search(''));
-  }
-
-  @override
-  void dispose() {
-    _debounce?.cancel();
-    _query.dispose();
-    super.dispose();
-  }
-
-  void _scheduleSearch() {
-    _debounce?.cancel();
-    _debounce = Timer(
-      const Duration(milliseconds: 220),
-      () => unawaited(_search(_query.text)),
-    );
-  }
-
-  Future<void> _search(String raw) async {
-    final seq = ++_seq;
-    setState(() => _loading = true);
-    try {
-      final list = await context.read<Repo>().topicCandidates(raw);
-      if (!mounted || seq != _seq) return;
-      setState(() {
-        _items = list;
-        _loading = false;
-      });
-    } on Object {
-      if (!mounted || seq != _seq) return;
-      setState(() => _loading = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = context.colorScheme;
-    return AlertDialog(
-      title: '插入话题',
-      showRim: false,
-      hasFields: true,
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('关闭'),
-        ),
-      ],
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minWidth: 260, maxWidth: 340),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SearchField(
-              controller: _query,
-              autofocus: true,
-              hintText: '搜索或创建 #话题#',
+              hintText: widget.hintText,
               onSubmitted: () {
-                final clean = _query.text.trim().replaceAll('#', '');
-                if (clean.isNotEmpty) {
-                  Navigator.of(context).pop(clean);
+                final rawSubmit = widget.submitRaw;
+                if (rawSubmit != null) {
+                  final clean = rawSubmit(_query.text);
+                  if (clean.isNotEmpty) Navigator.of(context).pop(clean);
+                } else {
+                  unawaited(_search(_query.text));
                 }
               },
             ),
@@ -360,7 +255,7 @@ class _TopicPickerDialogState extends State<_TopicPickerDialog> {
                   : _items.isEmpty
                   ? Center(
                       child: Text(
-                        '输入关键词后回车插入话题',
+                        widget.emptyText,
                         style: AppTextStyle.footnote.of(context).copyWith(
                           color: scheme.onSurfaceVariant,
                         ),
@@ -369,38 +264,33 @@ class _TopicPickerDialogState extends State<_TopicPickerDialog> {
                   : ListView.builder(
                       itemCount: _items.length,
                       itemBuilder: (context, i) {
-                        final topic = _items[i];
+                        final item = _items[i];
+                        final subtitle = widget.subtitleOf(item);
                         return PressSurface(
                           fill: const Color(0x00000000),
                           shape: AppShape.all(context.corner(AppCorner.sm)),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 9,
-                          ),
-                          onPressed: () => Navigator.of(context).pop(topic.title),
+                          padding: widget.itemPadding,
+                          onPressed: () =>
+                              Navigator.of(context).pop(widget.itemValue(item)),
                           child: Row(
                             children: [
-                              GlyphIcon(
-                                HoboGlyphs.hash,
-                                size: 17,
-                                color: scheme.primary,
-                              ),
-                              const SizedBox(width: 8),
+                              widget.leadingOf(context, item),
+                              SizedBox(width: widget.leadingGap),
                               Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(
-                                      topic.title,
+                                      widget.titleOf(context, item),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: AppTextStyle.subheadline
                                           .of(context, emphasized: true)
                                           .copyWith(color: scheme.onSurface),
                                     ),
-                                    if (topic.desc.isNotEmpty)
+                                    if (subtitle.isNotEmpty)
                                       Text(
-                                        topic.desc,
+                                        subtitle,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: AppTextStyle.caption2
@@ -475,25 +365,22 @@ class _InlineSuggestionStripState extends State<InlineSuggestionStrip> {
     final seq = ++_seq;
     final repo = context.read<Repo>();
     try {
+      final List<({String label, String insert, String avatar})> next;
       if (widget.trigger.kind == InlineTriggerKind.mention) {
         final users = await repo.mentionCandidates(widget.trigger.query);
-        if (!mounted || seq != _seq) return;
-        setState(() {
-          _items = [
-            for (final u in users.take(12))
-              (label: u.name, insert: '@${u.name} ', avatar: u.avatar),
-          ];
-        });
+        next = [
+          for (final u in users.take(12))
+            (label: u.name, insert: '@${u.name} ', avatar: u.avatar),
+        ];
       } else {
         final topics = await repo.topicCandidates(widget.trigger.query);
-        if (!mounted || seq != _seq) return;
-        setState(() {
-          _items = [
-            for (final t in topics.take(12))
-              (label: '#${t.title}#', insert: '#${t.title}# ', avatar: ''),
-          ];
-        });
+        next = [
+          for (final t in topics.take(12))
+            (label: '#${t.title}#', insert: '#${t.title}# ', avatar: ''),
+        ];
       }
+      if (!mounted || seq != _seq) return;
+      setState(() => _items = next);
     } on Object {
       if (!mounted || seq != _seq) return;
       setState(() => _items = const []);

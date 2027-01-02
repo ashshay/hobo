@@ -1,3 +1,4 @@
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:prism_ui/icons/icons.dart';
@@ -8,6 +9,7 @@ import '../../data/models.dart';
 import '../../data/network_type.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
+import 'status_style_scope.dart';
 
 /// 微博的图片。附件域名（`attachment.api.weibo.com`）不带 cookie 直接 403，
 /// 所以给微博域名挂上当前会话的 cookie 与 UA；同时支持移动网络省流与无图点击加载。
@@ -45,8 +47,15 @@ class RemoteImage extends StatefulWidget {
 
 class _RemoteImageState extends State<RemoteImage> {
   bool _manualLoaded = false;
+  bool _loaded = false;
+  bool _deferred = false;
+  bool _recheckPostFrameQueued = false;
+  ScrollPosition? _deferredPosition;
 
   Map<String, String>? _headers(BuildContext context, String targetUrl) {
+    if (!targetUrl.contains('weibo.com') && !targetUrl.contains('WEIBO.COM')) {
+      return null;
+    }
     final uri = Uri.tryParse(targetUrl);
     final host = uri?.host.toLowerCase() ?? '';
     if (host.isEmpty) return null;
@@ -56,10 +65,70 @@ class _RemoteImageState extends State<RemoteImage> {
     return {'Cookie': cookie, 'User-Agent': 'Mozilla/5.0'};
   }
 
+  void _attachDeferredListener(BuildContext context) {
+    final pos = Scrollable.maybeOf(context)?.position;
+    if (pos == null) {
+      if (_recheckPostFrameQueued) return;
+      _recheckPostFrameQueued = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _recheckPostFrameQueued = false;
+        if (mounted && _deferred) setState(() => _deferred = false);
+      });
+      return;
+    }
+    if (identical(_deferredPosition, pos)) return;
+    _clearDeferredListener();
+    _deferredPosition = pos;
+    pos.addListener(_onScrollRecheck);
+    pos.isScrollingNotifier.addListener(_onScrollRecheck);
+  }
+
+  void _clearDeferredListener() {
+    final pos = _deferredPosition;
+    if (pos == null) return;
+    _deferredPosition = null;
+    pos.removeListener(_onScrollRecheck);
+    pos.isScrollingNotifier.removeListener(_onScrollRecheck);
+  }
+
+  void _onScrollRecheck() {
+    if (!mounted) {
+      _clearDeferredListener();
+      return;
+    }
+    if (!Scrollable.recommendDeferredLoadingForContext(context)) {
+      _clearDeferredListener();
+      if (!_deferred) return;
+      final phase = WidgetsBinding.instance.schedulerPhase;
+      if (phase == SchedulerPhase.persistentCallbacks ||
+          phase == SchedulerPhase.midFrameMicrotasks) {
+        if (_recheckPostFrameQueued) return;
+        _recheckPostFrameQueued = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _recheckPostFrameQueued = false;
+          if (mounted && _deferred) setState(() => _deferred = false);
+        });
+      } else {
+        setState(() => _deferred = false);
+      }
+    }
+  }
+
   @override
   void didUpdateWidget(covariant RemoteImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.url != widget.url) _manualLoaded = false;
+    if (oldWidget.url != widget.url) {
+      _manualLoaded = false;
+      _loaded = false;
+      _deferred = false;
+      _clearDeferredListener();
+    }
+  }
+
+  @override
+  void dispose() {
+    _clearDeferredListener();
+    super.dispose();
   }
 
   @override
@@ -73,15 +142,21 @@ class _RemoteImageState extends State<RemoteImage> {
     var mode = DataSaverMode.off;
     var hideImages = false;
     if (widget.allowDataSaver) {
-      try {
-        final pair = context.select<Settings, (DataSaverMode, bool)>(
-          (s) => (s.dataSaverMode, s.dataSaverHideImages),
-        );
-        mode = pair.$1;
-        hideImages = pair.$2;
-      } on Object {
-        mode = DataSaverMode.off;
-        hideImages = false;
+      final scoped = StatusStyleScope.maybeOf(context);
+      if (scoped != null) {
+        mode = scoped.dataSaverMode;
+        hideImages = scoped.dataSaverHideImages;
+      } else {
+        try {
+          final pair = context.select<Settings, (DataSaverMode, bool)>(
+            (s) => (s.dataSaverMode, s.dataSaverHideImages),
+          );
+          mode = pair.$1;
+          hideImages = pair.$2;
+        } on Object {
+          mode = DataSaverMode.off;
+          hideImages = false;
+        }
       }
     }
 
@@ -186,6 +261,17 @@ class _RemoteImageState extends State<RemoteImage> {
     Color placeholder,
     int maxCacheWidth,
   ) {
+    // 快速甩滑（fling）期间暂缓新建图片解码与网络请求，等滑动减速后再加载，
+    // 避免一瞬间把几十张擦肩而过的图片塞进解码队列造成掉帧。
+    if (!_loaded && Scrollable.recommendDeferredLoadingForContext(context)) {
+      _deferred = true;
+      _attachDeferredListener(context);
+      return _placeholder(placeholder);
+    }
+    _deferred = false;
+    _loaded = true;
+    _clearDeferredListener();
+
     final width = widget.width;
     final height = widget.height;
     // 按实际显示尺寸解码：微博原图动辄几千像素，列表里全尺寸解码会把

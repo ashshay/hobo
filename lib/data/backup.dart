@@ -343,198 +343,112 @@ BackupSummary applyBackupJson(
   return parsed.summary;
 }
 
-void _applySettingsMap(Settings settings, Map<String, Object?> m) {
-  int? asInt(String k) {
+void _applySettingsMap(Settings s, Map<String, Object?> m) {
+  void onInt(String k, void Function(int) apply) {
     final v = m[k];
-    if (v is int) return v;
-    if (v is num) return v.toInt();
-    return null;
+    if (v is num && v.isFinite) apply(v.toInt());
   }
 
-  double? asDouble(String k) {
+  void onEnum<T>(String k, List<T> values, void Function(T) apply) =>
+      onInt(k, (i) {
+        if (i >= 0 && i < values.length) apply(values[i]);
+      });
+
+  void onDbl(String k, void Function(double) apply) {
     final v = m[k];
-    if (v is num) return v.toDouble();
-    return null;
+    if (v is num && v.isFinite) apply(v.toDouble());
   }
 
-  bool? asBool(String k) {
+  void onBool(String k, void Function(bool) apply) {
     final v = m[k];
-    return v is bool ? v : null;
+    if (v is bool) apply(v);
   }
 
-  String? asString(String k) {
+  void onStr(String k, void Function(String) apply) {
     final v = m[k];
-    return v is String ? v : null;
+    if (v is String) apply(v);
   }
 
-  List<String>? asStringList(String k) {
+  void onList(String k, void Function(List<String>) apply) {
     final v = m[k];
-    if (v is! List) return null;
-    return [for (final item in v) if (item is String) item];
+    if (v is List) apply([for (final e in v) if (e is String) e]);
   }
 
-  final darkMode = asInt('dark_mode');
-  if (darkMode != null) settings.applyDarkMode(darkMode);
-  final uiStyle = asInt('ui_style');
-  if (uiStyle != null) settings.applyUiStyle(UiStyle.fromIndex(uiStyle));
-  final pureBlack = asBool('pure_black');
-  if (pureBlack != null) settings.applyPureBlack(pureBlack);
-  final contrast = asInt('contrast_level');
-  if (contrast != null) {
-    settings.applyContrastLevel(M3ContrastLevel.fromIndex(contrast));
-  }
-  final colorStyle = asInt('color_style');
-  if (colorStyle != null && colorStyle >= 0 && colorStyle < ColorStyle.values.length) {
-    settings.applyColorStyle(ColorStyle.values[colorStyle]);
-  }
-  final m3ColorStyle = asInt('m3_color_style');
-  if (m3ColorStyle != null &&
-      m3ColorStyle >= 0 &&
-      m3ColorStyle < ColorStyle.values.length) {
-    settings.applyM3ColorStyle(ColorStyle.values[m3ColorStyle]);
-  }
-  final accent = asInt('accent_color');
-  if (accent != null) settings.applyAccentColor(accent);
+  onInt('dark_mode', s.applyDarkMode);
+  onInt('ui_style', (v) => s.applyUiStyle(UiStyle.fromIndex(v)));
+  onBool('pure_black', s.applyPureBlack);
+  onInt('contrast_level', (v) => s.applyContrastLevel(M3ContrastLevel.fromIndex(v)));
+  onEnum('color_style', ColorStyle.values, s.applyColorStyle);
+  onEnum('m3_color_style', ColorStyle.values, s.applyM3ColorStyle);
+  onInt('accent_color', s.applyAccentColor);
   final rawPalette = m['accent_palette'];
   if (rawPalette is List) {
-    settings.applyAccentPalette([
-      for (final item in rawPalette)
-        if (item is int) item,
-    ]);
+    s.applyAccentPalette([for (final e in rawPalette) if (e is int) e]);
   }
-  final blurEffects = asBool('blur_effects');
-  if (blurEffects != null) settings.applyBlurEffects(blurEffects);
-  final glass = asInt('liquid_glass');
-  if (glass != null && glass >= 0 && glass < LiquidGlassLevel.values.length) {
-    settings.applyLiquidGlass(LiquidGlassLevel.values[glass]);
-  }
-  final dockGlass = asInt('dock_glass_style');
-  if (dockGlass != null &&
-      dockGlass >= 0 &&
-      dockGlass < DockGlassPreset.values.length) {
-    settings.applyDockGlassStyle(DockGlassPreset.values[dockGlass]);
-  }
-  final frost = asDouble('dock_frost_amount');
-  if (frost != null) settings.applyDockFrostAmount(frost);
-  final refraction = asDouble('dock_refraction_amount');
-  if (refraction != null) settings.applyDockRefractionAmount(refraction);
-  final dockLayout = asInt('dock_layout');
-  if (dockLayout != null &&
-      dockLayout >= 0 &&
-      dockLayout < DockLayout.values.length) {
-    settings.applyDockLayout(DockLayout.values[dockLayout]);
-  }
-  final cornerScale = asDouble('corner_scale');
-  if (cornerScale != null) settings.applyCornerScale(cornerScale);
-  final reduceMotion = asBool('reduce_motion');
-  if (reduceMotion != null) settings.applyReduceMotion(reduceMotion);
-  final topBarGlassEdge = asBool('top_bar_glass_edge');
-  if (topBarGlassEdge != null) settings.applyTopBarGlassEdge(topBarGlassEdge);
-  final autoHideBars = asBool('auto_hide_bars');
-  if (autoHideBars != null) settings.applyAutoHideBars(autoHideBars);
-  final autoHideBottom = asBool('auto_hide_bottom_bar');
-  if (autoHideBottom != null) settings.applyAutoHideBottomBar(autoHideBottom);
-  final keepTopBar = asBool('keep_top_bar');
-  if (keepTopBar != null) settings.applyKeepTopBar(keepTopBar);
-  final fontScale = asDouble('font_scale');
-  if (fontScale != null) settings.applyFontScale(fontScale);
-  final fontWeightDelta = asInt('font_weight_delta');
-  if (fontWeightDelta != null) settings.applyFontWeightDelta(fontWeightDelta);
-  final lineHeightScale = asDouble('line_height_scale');
-  if (lineHeightScale != null) settings.applyLineHeightScale(lineHeightScale);
-  final fontTuningRaw = asString('font_tuning');
-  if (fontTuningRaw != null) {
-    if (fontTuningRaw.isEmpty) {
-      settings.resetFontTuning();
+  onBool('blur_effects', s.applyBlurEffects);
+  onEnum('liquid_glass', LiquidGlassLevel.values, s.applyLiquidGlass);
+  onEnum('dock_glass_style', DockGlassPreset.values, s.applyDockGlassStyle);
+  onDbl('dock_frost_amount', s.applyDockFrostAmount);
+  onDbl('dock_refraction_amount', s.applyDockRefractionAmount);
+  onEnum('dock_layout', DockLayout.values, s.applyDockLayout);
+  onDbl('corner_scale', s.applyCornerScale);
+  onBool('reduce_motion', s.applyReduceMotion);
+  onBool('top_bar_glass_edge', s.applyTopBarGlassEdge);
+  onBool('auto_hide_bars', s.applyAutoHideBars);
+  onBool('auto_hide_bottom_bar', s.applyAutoHideBottomBar);
+  onBool('keep_top_bar', s.applyKeepTopBar);
+  onDbl('font_scale', s.applyFontScale);
+  onInt('font_weight_delta', s.applyFontWeightDelta);
+  onDbl('line_height_scale', s.applyLineHeightScale);
+  onStr('font_tuning', (raw) {
+    if (raw.isEmpty) {
+      s.resetFontTuning();
     } else {
-      final decoded = decodeFontTuning(fontTuningRaw);
-      for (final entry in decoded.entries) {
-        settings.applyFontTuning(entry.key, entry.value);
+      for (final e in decodeFontTuning(raw).entries) {
+        s.applyFontTuning(e.key, e.value);
       }
     }
-  }
-  final commentStyle = asString('comment_style');
-  if (commentStyle != null) {
-    settings.applyCommentStyle(CommentStyle.fromKey(commentStyle));
-  }
-  final commentSpacing = asDouble('comment_spacing');
-  if (commentSpacing != null) settings.applyCommentSpacing(commentSpacing);
-  final statusSidePadding = asDouble('status_side_padding');
-  if (statusSidePadding != null) {
-    settings.applyStatusSidePadding(statusSidePadding);
-  }
-  final defaultSort = asString('default_comment_sort');
-  if (defaultSort != null) {
-    settings.applyDefaultCommentSort(
-      defaultSort == CommentSort.time.name ? CommentSort.time : CommentSort.hot,
-    );
-  }
-  final tablet = asInt('tablet_layout');
-  if (tablet != null) settings.applyTabletLayout(TabletLayout.fromIndex(tablet));
-  final confirmLike = asBool('confirm_like');
-  if (confirmLike != null) settings.applyConfirmLike(confirmLike);
-  final favoriteSync = asBool('favorite_sync');
-  if (favoriteSync != null) settings.applyFavoriteSync(favoriteSync);
-  final confirmExit = asBool('confirm_exit');
-  if (confirmExit != null) settings.applyConfirmExit(confirmExit);
-  final quickSwitch = asBool('quick_switch_account');
-  if (quickSwitch != null) settings.applyQuickSwitchAccount(quickSwitch);
-  final profileTabAvatar = asBool('profile_tab_avatar');
-  if (profileTabAvatar != null) settings.applyProfileTabAvatar(profileTabAvatar);
-  final showComposeFab = asBool('show_compose_fab');
-  if (showComposeFab != null) settings.applyShowComposeFab(showComposeFab);
-  final clipboardDetect = asBool('clipboard_detect');
-  if (clipboardDetect != null) settings.applyClipboardDetect(clipboardDetect);
-  final notifyComments = asBool('notify_comments');
-  if (notifyComments != null) settings.applyNotifyComments(notifyComments);
-  final notifyLikes = asBool('notify_likes');
-  if (notifyLikes != null) settings.applyNotifyLikes(notifyLikes);
-  final notifyBanner = asBool('notify_banner');
-  if (notifyBanner != null) settings.applyNotifyBanner(notifyBanner);
-  final notifyInterval = asInt('notify_interval');
-  if (notifyInterval != null) {
-    settings.applyNotifyInterval(NotifyInterval.fromMinutes(notifyInterval));
-  }
-  final reverseBrowse = asBool('reverse_browse');
-  if (reverseBrowse != null) settings.applyReverseBrowse(reverseBrowse);
-  final monetColorEnabled = asBool('monet_color_enabled');
-  if (monetColorEnabled != null) {
-    settings.applyMonetColorEnabled(monetColorEnabled);
-  }
-  final imgQuality = asString('image_browse_quality');
-  if (imgQuality != null) {
-    settings.applyImageBrowseQuality(ImageBrowseQuality.fromKey(imgQuality));
-  }
-  final dataSaver = asString('data_saver_mode');
-  if (dataSaver != null) {
-    settings.applyDataSaverMode(DataSaverMode.fromKey(dataSaver));
-  }
-  final hideImages = asBool('data_saver_hide_images');
-  if (hideImages != null) settings.applyDataSaverHideImages(hideImages);
-  final videoSpeed = asDouble('video_speed');
-  if (videoSpeed != null) {
-    settings.applyVideoSpeed(VideoSpeed.fromRate(videoSpeed));
-  }
-  final videoQuality = asString('video_quality_pref');
-  if (videoQuality != null) settings.applyVideoQualityPref(videoQuality);
-  final enableBlock = asBool('enable_block');
-  if (enableBlock != null) settings.applyEnableBlock(enableBlock);
-  final blockVideo = asBool('block_video_status');
-  if (blockVideo != null) settings.applyBlockVideoStatus(blockVideo);
-  final blockRetweet = asBool('block_retweet_status');
-  if (blockRetweet != null) settings.applyBlockRetweetStatus(blockRetweet);
-  final blockPromo = asBool('block_promo_links');
-  if (blockPromo != null) settings.applyBlockPromoLinks(blockPromo);
-  final predictiveBack = asBool('predictive_back');
-  if (predictiveBack != null) settings.applyPredictiveBack(predictiveBack);
-  final autoCheckUpdate = asBool('auto_check_update');
-  if (autoCheckUpdate != null) settings.applyAutoCheckUpdate(autoCheckUpdate);
-  final hotBoards = asString('hot_boards');
-  if (hotBoards != null) settings.applyHotBoards(parseHotBoards(hotBoards));
-  final visibleTabs = asStringList('visible_feed_tabs');
-  if (visibleTabs != null && visibleTabs.isNotEmpty) {
-    settings.applyVisibleFeedTabs(visibleTabs);
-  }
-  final tabOrder = asStringList('feed_tab_order');
-  if (tabOrder != null) settings.applyFeedTabOrder(tabOrder);
+  });
+  onStr('comment_style', (v) => s.applyCommentStyle(CommentStyle.fromKey(v)));
+  onDbl('comment_spacing', s.applyCommentSpacing);
+  onDbl('status_side_padding', s.applyStatusSidePadding);
+  onStr(
+    'default_comment_sort',
+    (v) => s.applyDefaultCommentSort(
+      v == CommentSort.time.name ? CommentSort.time : CommentSort.hot,
+    ),
+  );
+  onInt('tablet_layout', (v) => s.applyTabletLayout(TabletLayout.fromIndex(v)));
+  onBool('confirm_like', s.applyConfirmLike);
+  onBool('favorite_sync', s.applyFavoriteSync);
+  onBool('confirm_exit', s.applyConfirmExit);
+  onBool('quick_switch_account', s.applyQuickSwitchAccount);
+  onBool('profile_tab_avatar', s.applyProfileTabAvatar);
+  onBool('show_compose_fab', s.applyShowComposeFab);
+  onBool('clipboard_detect', s.applyClipboardDetect);
+  onBool('notify_comments', s.applyNotifyComments);
+  onBool('notify_likes', s.applyNotifyLikes);
+  onBool('notify_banner', s.applyNotifyBanner);
+  onInt('notify_interval', (v) => s.applyNotifyInterval(NotifyInterval.fromMinutes(v)));
+  onBool('reverse_browse', s.applyReverseBrowse);
+  onBool('monet_color_enabled', s.applyMonetColorEnabled);
+  onStr(
+    'image_browse_quality',
+    (v) => s.applyImageBrowseQuality(ImageBrowseQuality.fromKey(v)),
+  );
+  onStr('data_saver_mode', (v) => s.applyDataSaverMode(DataSaverMode.fromKey(v)));
+  onBool('data_saver_hide_images', s.applyDataSaverHideImages);
+  onDbl('video_speed', (v) => s.applyVideoSpeed(VideoSpeed.fromRate(v)));
+  onStr('video_quality_pref', s.applyVideoQualityPref);
+  onBool('enable_block', s.applyEnableBlock);
+  onBool('block_video_status', s.applyBlockVideoStatus);
+  onBool('block_retweet_status', s.applyBlockRetweetStatus);
+  onBool('block_promo_links', s.applyBlockPromoLinks);
+  onBool('predictive_back', s.applyPredictiveBack);
+  onBool('auto_check_update', s.applyAutoCheckUpdate);
+  onStr('hot_boards', (v) => s.applyHotBoards(parseHotBoards(v)));
+  onList('visible_feed_tabs', (v) {
+    if (v.isNotEmpty) s.applyVisibleFeedTabs(v);
+  });
+  onList('feed_tab_order', s.applyFeedTabOrder);
 }
