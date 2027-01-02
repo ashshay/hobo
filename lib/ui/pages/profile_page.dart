@@ -19,6 +19,7 @@ import '../theme.dart' show formatCount;
 import '../widgets/captcha_dialog.dart';
 import '../widgets/common.dart';
 import '../widgets/custom_cover_actions.dart';
+import '../widgets/date_range_picker.dart';
 import '../widgets/feed_list.dart';
 import '../widgets/glyphs.dart';
 import '../widgets/image_actions.dart';
@@ -65,6 +66,7 @@ class _ProfilePageState extends State<ProfilePage>
 
   ProfileTab _tab = ProfileTab.weibo;
   ProfileFilter _filter = ProfileFilter.all;
+  WeiboTimeSelection _timeSelection = WeiboTimeSelection.any;
 
   /// 胶囊分类条与个人页横向滑动共用同一条弹簧。
   late final HoboPagerController _pager = HoboPagerController(
@@ -80,14 +82,19 @@ class _ProfilePageState extends State<ProfilePage>
   String _uid = '';
   bool _loading = true;
   String? _error;
+  bool _loginRequired = false;
   bool _following = false;
   bool _localHidden = false;
 
   FeedController? _feed;
+  FeedController? _timeFeed;
   FeedController? _featured;
   FeedController? _video;
   FeedController? _likes;
   AlbumController? _album;
+
+  FeedController? get _activeWeiboFeed =>
+      _timeSelection.isActive ? _timeFeed : _feed;
 
   double _lastPixels = 0;
   double _scrollAccum = 0;
@@ -121,6 +128,7 @@ class _ProfilePageState extends State<ProfilePage>
     _scroll.dispose();
     _pager.dispose();
     _feed?.dispose();
+    _timeFeed?.dispose();
     _featured?.dispose();
     _video?.dispose();
     _likes?.dispose();
@@ -180,7 +188,7 @@ class _ProfilePageState extends State<ProfilePage>
       case ProfileTab.about:
         break;
       case ProfileTab.weibo:
-        _feed?.ensureLoaded();
+        _activeWeiboFeed?.ensureLoaded();
         break;
       case ProfileTab.featured:
         _featured ??= _attach(
@@ -226,27 +234,52 @@ class _ProfilePageState extends State<ProfilePage>
     setState(() {
       _loading = true;
       _error = null;
+      _loginRequired = false;
     });
     try {
       final uid = widget.uid.isNotEmpty ? widget.uid : await repo.ownUid();
+      if (!mounted) return;
       if (uid.isEmpty) {
-        if (mounted) setState(() => _loading = false);
+        // 拿不到自己的 uid 不是“找不到这个人”，多半是登录态已失效。
+        final loggedIn = await repo.verifyLogin();
+        if (!mounted) return;
+        setState(() {
+          _loading = false;
+          _loginRequired = !loggedIn;
+          _error = loggedIn ? '无法获取当前账号信息' : null;
+        });
         return;
       }
       final user = await repo.profile(uid);
       if (!mounted) return;
+      if (user == null && (widget.uid.isEmpty || uid == repo.session?.uid)) {
+        // 自己的主页取不到资料：先用 /api/config 复核登录态。
+        // 会话已失效就退回登录入口，不能让人卡在“找不到这个人”。
+        final loggedIn = await repo.verifyLogin();
+        if (!mounted) return;
+        if (!loggedIn) {
+          setState(() {
+            _loading = false;
+            _loginRequired = true;
+          });
+          return;
+        }
+      }
       final feed = _attach(
         FeedController(
           (cursor, {required force}) =>
               repo.userStatuses(uid, sinceId: cursor, force: force),
         ),
       );
+      _timeFeed?.dispose();
       setState(() {
         _uid = uid;
         _user = user;
         _following = user?.following ?? false;
         _loading = false;
         _feed = feed;
+        _timeFeed = null;
+        _timeSelection = WeiboTimeSelection.any;
       });
       feed.ensureLoaded();
     } on Object catch (e) {
@@ -278,7 +311,7 @@ class _ProfilePageState extends State<ProfilePage>
       }());
     }
     final tabTask = switch (_tab) {
-      ProfileTab.weibo => _feed?.refresh(),
+      ProfileTab.weibo => _activeWeiboFeed?.refresh(),
       ProfileTab.featured => _featured?.refresh(),
       ProfileTab.video => _video?.refresh(),
       ProfileTab.album => _album?.refresh(),
@@ -293,6 +326,7 @@ class _ProfilePageState extends State<ProfilePage>
     final repo = context.read<Repo>();
     final next = !_following;
     var verification = const <String, String>{};
+    var verificationChannel = VerificationChannel.mobile;
     // 关注/取关都可能被风控要求先验证；弹出官方易盾/极验人机验证或网页验证，
     // 取消就直接收手，通过后带上验证凭据重发同一次操作，最多连续验证三次。
     for (var attempt = 0; attempt < 3; attempt++) {
@@ -304,12 +338,14 @@ class _ProfilePageState extends State<ProfilePage>
           follow: next,
           user: _user,
           verification: verification,
+          verificationChannel: verificationChannel,
         );
         if (mounted) showHoboToast(context, next ? '已关注' : '已取消关注');
         return;
       } on VerificationRequired catch (e) {
         if (!mounted) return;
         setState(() => _following = !next);
+        final isDesktop = e.channel == VerificationChannel.desktop;
         final result = await showHoboCaptchaDialog(
           context,
           message: e.message,
@@ -317,10 +353,12 @@ class _ProfilePageState extends State<ProfilePage>
           validateType: e.validateType,
           verifyUrl: e.verifyUrl,
           fallbackUrl: 'https://m.weibo.cn/u/$_uid',
+          baseUrl: isDesktop ? 'https://weibo.com/' : 'https://m.weibo.cn/',
         );
         if (!mounted || result == null) return;
         if (result.completedInWeb) {
-          // 用户在内置微博网页完成了验证（甚至可能顺手点了关注），先回源同步一次状态。
+          // 用户在内置微博网页完成了验证（甚至可能顺手点了关注），先同步 Cookie 再回源同步状态。
+          await repo.syncCookiesFromWebView();
           try {
             final refreshed = await repo.profile(_uid, force: true);
             if (!mounted) return;
@@ -338,10 +376,40 @@ class _ProfilePageState extends State<ProfilePage>
             // 资料刷新失败就继续尝试直接重发一次关注。
           }
           verification = const {};
+          verificationChannel = VerificationChannel.mobile;
           continue;
         }
         if (!result.hasFields) return;
-        verification = result.fields;
+        verification = {...e.extraFields, ...result.fields};
+        verificationChannel = e.channel;
+      } on FollowEnvironmentException catch (e) {
+        if (!mounted) return;
+        setState(() => _following = !next);
+        final openedWeb = await showFollowEnvironmentFallbackDialog(
+          context,
+          message: e.message,
+          follow: next,
+          targetUrl: 'https://m.weibo.cn/u/$_uid',
+          pageTitle: (_user?.name.isNotEmpty ?? false) ? _user!.name : '微博主页',
+        );
+        if (!mounted || !openedWeb) return;
+        await repo.syncCookiesFromWebView();
+        try {
+          final refreshed = await repo.profile(_uid, force: true);
+          if (!mounted) return;
+          if (refreshed != null) {
+            setState(() {
+              _user = refreshed;
+              _following = refreshed.following;
+            });
+            if (refreshed.following == next) {
+              showHoboToast(context, next ? '已关注' : '已取消关注');
+            }
+          }
+        } on Object {
+          // 资料刷新失败不打断界面，用户可下拉刷新确认。
+        }
+        return;
       } on Object catch (e) {
         if (!mounted) return;
         setState(() => _following = !next);
@@ -443,6 +511,58 @@ class _ProfilePageState extends State<ProfilePage>
     _pager.endDrag(0, animate: !_disableAnimations);
   }
 
+  SearchMediaType _profileMediaType() => switch (_filter) {
+    ProfileFilter.all => SearchMediaType.all,
+    ProfileFilter.original => SearchMediaType.original,
+    ProfileFilter.image => SearchMediaType.image,
+    ProfileFilter.video => SearchMediaType.video,
+  };
+
+  SearchFilter _profileSearchFilter() =>
+      _timeSelection.applyTo(SearchFilter(mediaType: _profileMediaType()));
+
+  void _rebuildTimeFeed() {
+    _timeFeed?.dispose();
+    if (!_timeSelection.isActive || _uid.isEmpty) {
+      _timeFeed = null;
+      return;
+    }
+    final repo = context.read<Repo>();
+    final uid = _uid;
+    final filter = _profileSearchFilter();
+    final controller = _attach(
+      FeedController(
+        (cursor, {required force}) => repo.searchUserStatusesByFilter(
+          uid,
+          cursor: cursor,
+          filter: filter,
+          force: force,
+        ),
+      ),
+    );
+    _timeFeed = controller;
+    controller.ensureLoaded();
+  }
+
+  void _applyTimeSelection(WeiboTimeSelection next) {
+    if (next == _timeSelection) return;
+    setState(() {
+      _timeSelection = next;
+      _rebuildTimeFeed();
+    });
+  }
+
+  Future<void> _pickTimeRange() async {
+    final name = _user?.name.trim() ?? '';
+    final picked = await showWeiboTimeRangeSheet(
+      context,
+      initial: _timeSelection,
+      title: name.isEmpty ? '按时间查找微博' : '按时间查找 $name 的微博',
+    );
+    if (picked == null || !mounted) return;
+    _applyTimeSelection(picked);
+  }
+
   Future<void> _pickFilter() async {
     await showHoboActionSheet(
       context,
@@ -452,8 +572,13 @@ class _ProfilePageState extends State<ProfilePage>
           (
             filter == _filter ? '✓ ${filter.label}' : filter.label,
             () {
-              if (!mounted) return;
-              setState(() => _filter = filter);
+              if (!mounted || filter == _filter) return;
+              setState(() {
+                _filter = filter;
+                if (_timeSelection.isActive) {
+                  _rebuildTimeFeed();
+                }
+              });
             },
           ),
       ],
@@ -517,7 +642,7 @@ class _ProfilePageState extends State<ProfilePage>
       _loadQueued = false;
       if (!mounted) return;
       final controller = switch (_tab) {
-        ProfileTab.weibo => _feed,
+        ProfileTab.weibo => _activeWeiboFeed,
         ProfileTab.featured => _featured,
         ProfileTab.video => _video,
         ProfileTab.album => _album,
@@ -607,9 +732,29 @@ class _ProfilePageState extends State<ProfilePage>
         hidden: hidden,
         body: _loading
             ? const HoboLoading(label: '正在加载主页…')
+            : _loginRequired
+            ? HoboEmpty(
+                title: '登录已失效',
+                message: '请重新登录后再查看个人主页',
+                action: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    FilledButton(
+                      onPressed: () => openLogin(context),
+                      child: const Text('重新登录'),
+                    ),
+                    const SizedBox(height: 8),
+                    TextButton(onPressed: _load, child: const Text('重试')),
+                  ],
+                ),
+              )
             : HoboEmpty(
-                title: _error ?? '找不到这个人',
-                message: '可能注销了，或者触发了风控',
+                title:
+                    _error ??
+                    (widget.uid.isEmpty ? '主页暂时打不开' : '找不到这个人'),
+                message: widget.uid.isEmpty
+                    ? '可能触发了风控，稍后重试'
+                    : '可能注销了，或者触发了风控',
                 action: TextButton(onPressed: _load, child: const Text('重试')),
               ),
       );
@@ -824,10 +969,13 @@ class _ProfilePageState extends State<ProfilePage>
   }
 
   List<Widget> _weiboSlivers() {
-    final feed = _feed;
+    final feed = _activeWeiboFeed;
     if (feed == null ||
         (feed.items.isEmpty && (feed.loading || !feed.started))) {
-      return [_loadingSliver()];
+      return [
+        if (_timeSelection.isActive) SliverToBoxAdapter(child: _filterRow()),
+        _loadingSliver(),
+      ];
     }
     final items = _visibleWeiboItems(feed);
     if (items.isEmpty && !feed.atEnd) {
@@ -837,15 +985,41 @@ class _ProfilePageState extends State<ProfilePage>
     return [
       SliverToBoxAdapter(child: _filterRow()),
       if (feed.items.isEmpty)
-        _emptySliver(
-          title: feed.error ?? '还没有微博',
-          message: feed.error != null
-              ? '下拉或点刷新再试一次'
-              : (_isSelf ? '发一条试试' : null),
-          action: feed.error == null
-              ? null
-              : TextButton(onPressed: feed.refresh, child: const Text('重试')),
-        )
+        _timeSelection.isActive
+            ? _emptySliver(
+                title:
+                    feed.error ??
+                    '在「${_timeSelection.shortLabel()}」没有找到微博',
+                message: feed.error != null
+                    ? '下拉或点重试再试一次'
+                    : '可更换时间范围，或确认博主是否仅展示半年内微博',
+                action: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextButton(
+                      onPressed: _pickTimeRange,
+                      child: const Text('更换时间'),
+                    ),
+                    TextButton(
+                      onPressed: () =>
+                          _applyTimeSelection(WeiboTimeSelection.any),
+                      child: const Text('查看全部'),
+                    ),
+                  ],
+                ),
+              )
+            : _emptySliver(
+                title: feed.error ?? '还没有微博',
+                message: feed.error != null
+                    ? '下拉或点刷新再试一次'
+                    : (_isSelf ? '发一条试试' : null),
+                action: feed.error == null
+                    ? null
+                    : TextButton(
+                        onPressed: feed.refresh,
+                        child: const Text('重试'),
+                      ),
+              )
       else if (items.isEmpty)
         _emptySliver(title: '没有「${_filter.label}」的微博', message: '换个筛选看看')
       else if (_grid)
@@ -939,11 +1113,26 @@ class _ProfilePageState extends State<ProfilePage>
   Widget _filterRow() {
     final scheme = context.colorScheme;
     final color = scheme.onSurfaceVariant;
+    final side = statusSideOf(context);
+    final rightPad = (side - 6).clamp(0.0, double.infinity);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 8, 0),
+      padding: EdgeInsets.fromLTRB(side, 6, rightPad, 4),
       child: Row(
         children: [
-          const Spacer(),
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: WeiboTimeFilterPill(
+                key: const ValueKey('profile-time-filter-pill'),
+                selection: _timeSelection,
+                onTap: _pickTimeRange,
+                onClear: _timeSelection.isActive
+                    ? () => _applyTimeSelection(WeiboTimeSelection.any)
+                    : null,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
           Semantics(
             container: true,
             button: true,

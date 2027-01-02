@@ -50,7 +50,7 @@
       <div>
         <p class="badge">
           <span class="dot" aria-hidden="true"></span>
-          最新版本 <strong>v2.1.5</strong> · build 56
+          最新版本 <strong>v2.1.6</strong> · build 62
         </p>
         <h1>微博客户端，<br><span>换个做法</span>。</h1>
         <p class="hero-lead">
@@ -62,7 +62,7 @@
         <div class="hero-actions">
           <a class="btn btn--primary" href="https://github.com/ashshay/hobo/releases/latest">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M5 21h14"/></svg>
-            下载 v2.1.5
+            下载 v2.1.6
           </a>
           <a class="btn btn--ghost" href="https://github.com/ashshay/hobo">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12 .5C5.73.5.99 5.24.99 11.5c0 4.86 3.15 8.98 7.52 10.44.55.1.75-.24.75-.53v-1.86c-3.06.67-3.7-1.47-3.7-1.47-.5-1.27-1.23-1.61-1.23-1.61-1-.68.08-.67.08-.67 1.11.08 1.7 1.14 1.7 1.14.99 1.69 2.6 1.2 3.23.92.1-.72.39-1.2.7-1.48-2.44-.28-5.01-1.22-5.01-5.45 0-1.2.43-2.19 1.14-2.96-.12-.28-.5-1.4.1-2.92 0 0 .93-.3 3.05 1.13a10.5 10.5 0 0 1 2.77-.37c.94 0 1.89.13 2.78.37 2.11-1.43 3.04-1.13 3.04-1.13.6 1.52.22 2.64.11 2.92.71.77 1.14 1.76 1.14 2.96 0 4.24-2.58 5.17-5.03 5.44.4.34.75 1.01.75 2.04v3.02c0 .3.2.64.76.53a11.01 11.01 0 0 0 7.51-10.44C23.01 5.24 18.27.5 12 .5Z"/></svg>
@@ -202,8 +202,8 @@
             <strong>前往 Releases 下载对应安装包</strong>
             <p>
               打开 <a href="https://github.com/ashshay/hobo/releases/latest">Releases 页面</a>：
-              Android 手机推荐下载体积更小的 <code>hobo-2.1.5-arm64.apk</code>，平板 / 32 位设备 / 模拟器选择 <code>hobo-2.1.5-universal.apk</code>；
-              iOS 下载 <code>Hobo-2.1.5-56-unsigned.ipa</code>。
+              Android 手机推荐下载体积更小的 <code>hobo-2.1.6-arm64.apk</code>，平板 / 32 位设备 / 模拟器选择 <code>hobo-2.1.6-universal.apk</code>；
+              iOS 下载 <code>Hobo-2.1.6-62-unsigned.ipa</code>。
             </p>
           </li>
           <li>
@@ -221,12 +221,12 @@
         </ol>
 
         <aside class="panel">
-          <h3>这一版的包（v2.1.5）</h3>
+          <h3>这一版的包（v2.1.6）</h3>
           <dl class="spec">
-            <dt>版本</dt><dd>2.1.5（build 56）</dd>
-            <dt>Android ARM64</dt><dd><code>hobo-2.1.5-arm64.apk</code> · 23.6 MB · 主流手机推荐 · Android 7.0+</dd>
-            <dt>Android 通用</dt><dd><code>hobo-2.1.5-universal.apk</code> · 65.1 MB · 全 ABI（arm64 / armv7 / x86_64）</dd>
-            <dt>iOS / iPadOS</dt><dd><code>Hobo-2.1.5-56-unsigned.ipa</code> · CI 自动构建未签名包</dd>
+            <dt>版本</dt><dd>2.1.6（build 62）</dd>
+            <dt>Android ARM64</dt><dd><code>hobo-2.1.6-arm64.apk</code> · 主流手机推荐 · Android 7.0+</dd>
+            <dt>Android 通用</dt><dd><code>hobo-2.1.6-universal.apk</code> · 全 ABI（arm64 / armv7 / x86_64）</dd>
+            <dt>iOS / iPadOS</dt><dd><code>Hobo-2.1.6-62-unsigned.ipa</code> · CI 自动构建未签名包</dd>
             <dt>包名 / Bundle ID</dt><dd><code>com.hobo.app</code></dd>
             <dt>Android 签名</dt><dd>debug keystore（仅供测试与自装）</dd>
           </dl>
@@ -237,7 +237,7 @@
           </p>
           <h3>Android 用 adb 安装</h3>
           <pre class="code"><code><span class="c"># 下载后直接覆盖安装</span>
-          adb install -r hobo-2.1.5-arm64.apk</code></pre>
+          adb install -r hobo-2.1.6-arm64.apk</code></pre>
         </aside>
       </div>
     </div>
@@ -253,11 +253,22 @@
 
       <ol class="log">
         <li>
+          <h3>2.1.6 <time>2027-01-02</time></h3>
+          <ul>
+            <li><strong>线程式评论区与超话内帖子搜索</strong>：多轨线程式楼中楼（折叠 / 钻取 / 设置预览）；超话页新增帖子搜索（关键词、排序、分页）。</li>
+            <li><strong>按时间查找微博</strong>：搜索页新增时间筛选（24 小时 / 7 天 / 30 天 / 自定义日期），全站搜索、超话内搜索、个人主页「搜 TA 的微博」都支持时间区间，个人主页可不输关键词纯按时间查找。</li>
+            <li><strong>底栏刷新指示器（首页 / 发现页）</strong>：向下浏览后底栏按钮变刷新按钮，点击刷新、刷新中旋转、完成后显示新增数量（99+ / 最新），3.2 秒后自动恢复；双击回顶并刷新；发现页推荐博文刷新改为整页替换，不再沿游标补拉十几页。</li>
+            <li><strong>点赞与风控（#15）</strong>：点赞 / 取消点赞改走桌面端 setLike / cancelLike（XSRF 预热与重试），失败回退移动端；解析 attitudes_status，短时保留本地点赞态，刷新后红心不再回弹。</li>
+            <li><strong>搜索与信息流修复（#56 / #51）</strong>：搜索页不再随键盘压缩、消除键盘动画掉帧与结果遮挡；提交搜索后收键盘不再误折叠；信息流断档补拉排除置顶、时间边界提前停、刷新 / 加载互斥、页边界修正与大页补拉。</li>
+            <li><strong>其他</strong>：超话关注 / 取关与风控验证兜底、个人页登录失效「重新登录」、引用微博跳转原生详情（#59）、关注分组冷启动恢复、数据层热路径与边界修复（Aho-Corasick 屏蔽、O(1) 收藏、HTML 解析缓存、紧凑文本 diff、Cookie 域校验等）。</li>
+          </ul>
+        </li>
+        <li>
           <h3>2.1.5 <time>2026-12-31</time></h3>
           <ul>
             <li><strong>Prism 液态玻璃补全（#53）</strong>：带标签 / 搜索栏页面、评论半屏弹层、发微博底栏与个人页折叠顶栏 / 吸顶标签栏统一接入液态玻璃；首页发微博 FAB 联动玻璃等级与样式。</li>
             <li><strong>搜索直达与返回修复（#54）</strong>：首页顶栏搜索直接展开并聚焦搜索框；提交热搜后按系统返回先回到搜索浏览页。</li>
-            <li><strong>顶栏与开关定制</strong>：新增「显示发帖悬浮按钮」开关、「顶栏固定按钮」排序显隐与「微博底色跟随 Monet」（HCT 色相染色）；折叠顶栏自适应补入更多栏目并支持循环滑动。</li>
+            <li><strong>顶栏与开关定制</strong>：新增「显示发帖悬浮按钮」开关、「顶栏固定按钮」排序显隐（可全部取消）与「微博底色跟随 Monet」（HCT 色相染色）；折叠顶栏自适应补入更多栏目并支持循环滑动。</li>
             <li><strong>平板侧栏重设计与麒麟视频兼容</strong>：统一重设计 Prism / M3 76dp 侧栏并新增顶部快捷入口；双栏详情展开时自动隐藏右下角 FAB；修复 Android 12+ 华为麒麟机型视频 / 动图 / 实况播放报错。</li>
           </ul>
         </li>

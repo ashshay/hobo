@@ -17,6 +17,7 @@ import '../font_tuning.dart';
 import '../routes.dart';
 import '../widgets/capsule.dart';
 import '../widgets/common.dart';
+import '../widgets/date_range_picker.dart';
 import '../widgets/feed_list.dart';
 import '../widgets/glyphs.dart';
 import '../widgets/pager.dart';
@@ -37,6 +38,7 @@ class SearchPage extends StatefulWidget {
     this.initialQuery = '',
     this.showBack = true,
     this.expandSearch = false,
+    this.popOnBack = false,
   });
 
   final String initialQuery;
@@ -44,6 +46,9 @@ class SearchPage extends StatefulWidget {
 
   /// 打开即展开并聚焦搜索框（顶栏搜索按钮直达搜索框，不先展示热搜 / 推荐博文胶囊）。
   final bool expandSearch;
+
+  /// 返回时直接退回上一页（从发现页点热搜另起结果页时为 true，直接回到原发现页与滚动位置）。
+  final bool popOnBack;
 
   @override
   State<SearchPage> createState() => _SearchPageState();
@@ -89,19 +94,25 @@ class _SearchPageState extends State<SearchPage>
     count: _DiscoverTab.values.length,
   );
 
+  /// 发现页两个内容页：只挂载访问过的页，避免打开搜索框时把离屏推荐博文整棵树一起建出来。
+  final Set<_DiscoverTab> _mountedDiscover = {_DiscoverTab.hot};
+
   /// 发现页推荐博文流（对标官方版发现页热搜下方推荐微博）。
   DiscoverChannel _discoverChannel = DiscoverChannel.hot;
   final Map<DiscoverChannel, FeedController> _discoverFeeds = {};
-  final ScrollController _hotScroll = ScrollController();
-  final ScrollController _discoverScroll = ScrollController();
+  final ScrollController _hotScroll = _PersistentScrollController();
+  final ScrollController _discoverScroll = _PersistentScrollController();
 
   /// 发现页搜索框展开 / 收起动画。收起后不保留 SearchField 的焦点与键盘。
-  static const Duration _searchMotion = Duration(milliseconds: 320);
+  /// 160ms 既保留展开视觉过渡，也大幅缩短点击发现页搜索按钮后等待弹键盘的延迟。
+  static const Duration _searchMotion = Duration(milliseconds: 160);
   static const double _toolbarHeight = 56;
   late final AnimationController _searchAnim;
   bool _searchOpen = false;
   bool _collapsing = false;
   bool _focusAfterExpand = false;
+  bool _metricsScheduled = false;
+  Timer? _warmFollowedTimer;
 
   /// 系统键盘是否曾经弹起：它落下而搜索框还开着，就是系统返回收起了键盘。
   bool _keyboardWasVisible = false;
@@ -109,6 +120,13 @@ class _SearchPageState extends State<SearchPage>
   /// 发现页两个列表的滚动显隐累计位移；方向反转或到达顶部时清零。
   double _discoverScrollAccum = 0;
   double _hotLastPixels = 0;
+
+  /// 发现页底栏刷新指示器（与首页同款）的滚动累计与命令游标。
+  ChromeController? _chrome;
+  int _seenDiscoverTopRequests = 0;
+  int _seenDiscoverRefreshRequests = 0;
+  bool _discoverRefreshBusy = false;
+  double _discoverIndicatorScrollAccum = 0;
 
   FeedController? _feed;
   UserListController? _users;
@@ -136,14 +154,21 @@ class _SearchPageState extends State<SearchPage>
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      unawaited(context.read<Repo>().warmFollowedUsers());
+      // 延后预热已关注列表，避免页面转场与弹出输入法首帧被同步读盘 JSON 抢占主线程。
+      _warmFollowedTimer = Timer(const Duration(milliseconds: 450), () {
+        if (mounted) unawaited(context.read<Repo>().warmFollowedUsers());
+      });
       if (widget.initialQuery.isNotEmpty) {
         _submit(widget.initialQuery);
       } else {
         _loadHot();
-        _ensureDiscoverFeed(_discoverChannel);
-        if (_focusAfterExpand && _searchOpen && !_collapsing) {
+        if (_focusAfterExpand &&
+            _searchOpen &&
+            !_collapsing &&
+            _query.isEmpty) {
           _focusAfterExpand = false;
+          // 独立搜索页已关闭随键盘压缩与整页重建，首帧直接请求焦点，
+          // 不再等待 CardPageRoute 弹簧拖尾（约 450–550ms）才弹输入法。
           _focus.requestFocus();
         }
       }
@@ -154,6 +179,8 @@ class _SearchPageState extends State<SearchPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _chrome?.removeListener(_handleChromeCommand);
+    _warmFollowedTimer?.cancel();
     _debounce?.cancel();
     _searchAnim.dispose();
     _input.dispose();
@@ -170,24 +197,87 @@ class _SearchPageState extends State<SearchPage>
     super.dispose();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final chrome = context.read<ChromeController>();
+    if (!identical(chrome, _chrome)) {
+      _chrome?.removeListener(_handleChromeCommand);
+      _chrome = chrome..addListener(_handleChromeCommand);
+      _seenDiscoverTopRequests = chrome.discoverTopRequests;
+      _seenDiscoverRefreshRequests = chrome.discoverRefreshRequests;
+    }
+  }
+
+  /// 底栏「发现」格的点击命令：回顶 / 刷新当前发现页内容。
+  void _handleChromeCommand() {
+    final chrome = _chrome;
+    if (chrome == null) return;
+    final wantRefresh =
+        chrome.discoverRefreshRequests != _seenDiscoverRefreshRequests;
+    final wantTop = chrome.discoverTopRequests != _seenDiscoverTopRequests;
+    _seenDiscoverRefreshRequests = chrome.discoverRefreshRequests;
+    _seenDiscoverTopRequests = chrome.discoverTopRequests;
+    // 独立搜索页不接管底栏「发现」按钮。
+    if (widget.showBack) return;
+    // 正在搜索时不刷新被结果页盖住的发现页内容。
+    if (_searchOpen || _query.isNotEmpty || _draft.isNotEmpty) return;
+    if (wantRefresh) {
+      chrome.setHidden(false);
+      unawaited(_refreshDiscoverFromTop());
+    } else if (wantTop) {
+      chrome.setHidden(false);
+      unawaited(_handleDiscoverTop());
+    }
+  }
+
+  /// 非订阅读取当前键盘高度：严禁在回调里调 `MediaQuery.maybeViewInsetsOf(context)`，
+  /// 否则会把整棵 SearchPage 订阅到 viewInsets，键盘弹起动画每一帧都整页重建。
+  double _currentKeyboardInset() {
+    final viewBottom = View.maybeOf(context)?.viewInsets.bottom ?? 0;
+    if (viewBottom > 0) return viewBottom;
+    final mq =
+        context
+                .getElementForInheritedWidgetOfExactType<MediaQuery>()
+                ?.widget
+            as MediaQuery?;
+    return mq?.data.viewInsets.bottom ?? 0;
+  }
+
   /// 系统键盘收起时同步把搜索框反向收缩：有些机型（尤其手势返回）不会
   /// 把焦点从输入框上移走，只把软键盘落下去，仅靠 PopScope 兜不住。
   @override
   void didChangeMetrics() {
+    if (_metricsScheduled) return;
+    _metricsScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _metricsScheduled = false;
       if (!mounted) return;
-      final visible =
-          (MediaQuery.maybeViewInsetsOf(context)?.bottom ?? 0) > 0;
+      if (ModalRoute.of(context)?.isCurrent != true) {
+        _keyboardWasVisible = false;
+        return;
+      }
+      final visible = _currentKeyboardInset() > 0;
       if (visible) {
-        // 只有本页搜索框真正持有焦点时，键盘才算由它唤起。带 initialQuery
-        // 打开的结果页可能正好撞上发现页键盘收起，不能把那一串 inset 变化
-        // 当成自己的键盘被系统返回收起，否则会立刻清空搜索自动退回浏览页。
-        if (_searchOpen && _focus.hasFocus) _keyboardWasVisible = true;
+        // 只有本页搜索框尚未提交结果且真正持有焦点时，键盘才算由它唤起。
+        // 带 initialQuery 打开的结果页或已提交搜索词后，键盘收起途中残余帧不应置位，
+        // 否则会误以为本页键盘被系统返回收起并自动退回浏览页。
+        if (_query.isEmpty && _searchOpen && _focus.hasFocus) {
+          _keyboardWasVisible = true;
+        }
         return;
       }
       if (!_keyboardWasVisible) return;
       _keyboardWasVisible = false;
-      if (_searchOpen && !_collapsing) _collapseSearch();
+      if (_searchOpen && !_collapsing) {
+        // 搜索框里已有输入字符（草稿或结果词）时，收起输入法只释放焦点，
+        // 不自动清空输入内容或折叠搜索栏。
+        if (_hasSearchText || _input.text.isNotEmpty) {
+          _focus.unfocus();
+          return;
+        }
+        _collapseSearch();
+      }
     });
   }
 
@@ -270,6 +360,8 @@ class _SearchPageState extends State<SearchPage>
   void _revealSearch({required bool focus}) {
     final disabled = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     _discoverScrollAccum = 0;
+    _discoverIndicatorScrollAccum = 0;
+    if (!widget.showBack) _chrome?.setDiscoverRefreshPrompt(false);
     _setChromeHidden(false);
     if (_searchOpen && !_collapsing) {
       // 已经在展开途中时不再提前抢焦点，等动画结束的统一回调。
@@ -292,6 +384,16 @@ class _SearchPageState extends State<SearchPage>
     }
   }
 
+  /// 主动释放搜索框与路由当前焦点，避免提交热搜或从详情页返回时自动弹起输入法。
+  void _unfocusSearch() {
+    _focusAfterExpand = false;
+    _focus.unfocus();
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary != null && primary != _focus) {
+      primary.unfocus();
+    }
+  }
+
   /// 收起搜索框：键盘落下、输入清空，动画反向收缩到右侧小胶囊。
   void _collapseSearch() {
     if (!_searchOpen || _collapsing) return;
@@ -300,21 +402,23 @@ class _SearchPageState extends State<SearchPage>
     _setChromeHidden(false);
     _debounce?.cancel();
     _suggestSeq++;
-    _focus.unfocus();
+    _unfocusSearch();
     _updatingInput = true;
     _input.clear();
     _updatingInput = false;
     _collapsing = true;
-    _focusAfterExpand = false;
     setState(() {
       _draft = '';
       _query = '';
       _suggestions = const [];
       _followedCandidates = const [];
     });
-    // 独立搜索页可能是带着关键词直接进来的：回到搜索浏览页时补拉热搜 / 推荐。
+    // 独立搜索页可能是带着关键词直接进来的：回到搜索浏览页时补拉热搜。
     if (_hot.isEmpty && !_loadingHot) _loadHot();
-    if (_discoverFeeds.isEmpty) _ensureDiscoverFeed(_discoverChannel);
+    if (_mountedDiscover.contains(_DiscoverTab.posts) &&
+        _discoverFeeds.isEmpty) {
+      _ensureDiscoverFeed(_discoverChannel);
+    }
     _searchAnim.duration = disabled ? Duration.zero : _searchMotion;
     if (disabled) {
       _searchAnim.value = 0;
@@ -326,11 +430,16 @@ class _SearchPageState extends State<SearchPage>
   void _onSearchAnimStatus(AnimationStatus status) {
     if (!mounted) return;
     if (status == AnimationStatus.completed) {
-      if (!_focusAfterExpand) return;
+      if (!_focusAfterExpand || _query.isNotEmpty) {
+        _focusAfterExpand = false;
+        return;
+      }
       _focusAfterExpand = false;
       // 等 SearchField 这一帧真正挂上 FocusNode 再请求焦点。
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _searchOpen && !_collapsing) _focus.requestFocus();
+        if (mounted && _searchOpen && !_collapsing && _query.isEmpty) {
+          _focus.requestFocus();
+        }
       });
     } else if (status == AnimationStatus.dismissed && _searchOpen) {
       setState(() {
@@ -344,16 +453,16 @@ class _SearchPageState extends State<SearchPage>
   /// 没有输入时再真正退回上一页（发现页则收起搜索框）。
   bool get _hasSearchText => _query.isNotEmpty || _draft.isNotEmpty;
 
+  /// 返回时是否应先在页内收起搜索态，而不是直接弹出当前路由：
+  /// - 发现页（无上一页）：搜索框展开时先收起搜索框；
+  /// - 从发现页点热搜另起的结果页（[SearchPage.popOnBack]）：直接退回原发现页，
+  ///   保留发现页的榜单、搜索历史折叠状态与滚动位置，不再叠出第二层热搜页；
+  /// - 其他独立搜索页（如顶栏直达搜索）：有搜索词 / 草稿时先回到本页热搜列表（issue #54）。
+  bool get _shouldCollapseOnBack =>
+      widget.showBack ? (!widget.popOnBack && _hasSearchText) : _searchOpen;
+
   void _handleBack() {
-    if (!widget.showBack) {
-      if (_searchOpen) {
-        _collapseSearch();
-      } else {
-        Navigator.of(context).maybePop();
-      }
-      return;
-    }
-    if (_hasSearchText) {
+    if (_shouldCollapseOnBack) {
       _collapseSearch();
       return;
     }
@@ -363,13 +472,19 @@ class _SearchPageState extends State<SearchPage>
   /// 发现页两个内容页共用：向下滚动累计超过阈值才藏顶栏/底栏，
   /// 反向滚动或回到顶部立即恢复。阈值与首页 FeedPage 保持一致。
   void _handleDiscoverScroll(double delta, bool atTop) {
+    final chrome = _chrome;
+    final trackIndicator = chrome != null && !widget.showBack;
     if (_searchOpen || _query.isNotEmpty || _draft.isNotEmpty) {
       _discoverScrollAccum = 0;
+      _discoverIndicatorScrollAccum = 0;
+      if (trackIndicator) chrome.setDiscoverRefreshPrompt(false);
       _setChromeHidden(false);
       return;
     }
     if (atTop) {
       _discoverScrollAccum = 0;
+      _discoverIndicatorScrollAccum = 0;
+      if (trackIndicator) chrome.setDiscoverRefreshPrompt(false);
       _setChromeHidden(false);
       return;
     }
@@ -386,6 +501,13 @@ class _SearchPageState extends State<SearchPage>
         ? _hotScroll
         : _discoverScroll;
     final pixels = scroll.hasClients ? scroll.position.pixels : 0.0;
+    if (trackIndicator) {
+      _updateDiscoverIndicatorOnScroll(
+        chrome: chrome,
+        delta: delta,
+        pixels: pixels,
+      );
+    }
     if (_discoverScrollAccum > 24 && pixels > 240) {
       _discoverScrollAccum = 0;
       _setChromeHidden(true);
@@ -395,9 +517,33 @@ class _SearchPageState extends State<SearchPage>
     }
   }
 
+  /// 向下浏览发现页后把底栏「发现」按钮切成刷新按钮（与首页普通模式同一规则）。
+  void _updateDiscoverIndicatorOnScroll({
+    required ChromeController chrome,
+    required double delta,
+    required double pixels,
+  }) {
+    if (chrome.discoverIndicator == HomeIndicatorMode.refreshing ||
+        chrome.discoverIndicator == HomeIndicatorMode.count) {
+      _discoverIndicatorScrollAccum = 0;
+      return;
+    }
+    if (delta > 0) {
+      _discoverIndicatorScrollAccum += delta;
+      if (pixels > 120 && _discoverIndicatorScrollAccum >= 48) {
+        _discoverIndicatorScrollAccum = 0;
+        chrome.setDiscoverRefreshPrompt(true);
+      }
+    } else if (delta < 0) {
+      _discoverIndicatorScrollAccum = 0;
+    }
+  }
+
   bool _onHotScroll(ScrollNotification notification) {
     if (notification.metrics.axis != Axis.vertical) return false;
-    if (notification is ScrollUpdateNotification) {
+    if (notification is ScrollStartNotification) {
+      _hotLastPixels = notification.metrics.pixels;
+    } else if (notification is ScrollUpdateNotification) {
       final pixels = notification.metrics.pixels;
       final delta = pixels - _hotLastPixels;
       _hotLastPixels = pixels;
@@ -418,11 +564,11 @@ class _SearchPageState extends State<SearchPage>
     _keyboardWasVisible = false;
     _setChromeHidden(false);
     // 发现页是底栏的一级页面，自己没有路由可退：点热搜就另起一页搜索，
-    // 返回时才回得到发现页，而不是把整个 App 退掉。
+    // 返回时直接弹回发现页（保留原热搜列表滚动位置），而不是把整个 App 退掉。
     if (!widget.showBack) {
       _collapseSearch();
       context.read<Settings>().pushSearchHistory(query);
-      openSearch(context, query: query);
+      openSearch(context, query: query, popOnBack: true);
       return;
     }
     _debounce?.cancel();
@@ -432,7 +578,8 @@ class _SearchPageState extends State<SearchPage>
       ..text = query
       ..selection = TextSelection.collapsed(offset: query.length);
     _updatingInput = false;
-    _focus.unfocus();
+    _keyboardWasVisible = false;
+    _unfocusSearch();
     context.read<Settings>().pushSearchHistory(query);
     _feed?.dispose();
     _users?.dispose();
@@ -465,7 +612,10 @@ class _SearchPageState extends State<SearchPage>
     final controller = FeedController(
       (cursor, {required force}) =>
           repo.discoverFeed(channel, sinceId: cursor, force: force),
-      keepPreviousOnRefresh: true,
+      // 推荐流不是时间线：刷新就用最新一页整体替换，不能沿用「保留旧列表 +
+      // 断档补拉」——推荐条目与旧列表不重叠时会一路沿游标补到末尾，
+      // 一次刷新发出十几页请求、刷新药丸长时间不落，列表还会被撑到几百条。
+      keepPreviousOnRefresh: false,
     );
     _discoverFeeds[channel] = controller;
     unawaited(controller.ensureLoaded());
@@ -478,16 +628,129 @@ class _SearchPageState extends State<SearchPage>
     _ensureDiscoverFeed(channel);
   }
 
+  void _mountDiscover(int index) {
+    if (index < 0 || index >= _DiscoverTab.values.length) return;
+    final tab = _DiscoverTab.values[index];
+    if (_mountedDiscover.contains(tab)) return;
+    setState(() => _mountedDiscover.add(tab));
+    if (tab == _DiscoverTab.posts) {
+      _ensureDiscoverFeed(_discoverChannel);
+    }
+  }
+
   void _switchDiscoverTab(_DiscoverTab tab) {
     if (tab == _discoverTab) return;
     _discoverScrollAccum = 0;
+    _discoverIndicatorScrollAccum = 0;
     _setChromeHidden(false);
-    setState(() => _discoverTab = tab);
+    setState(() {
+      _discoverTab = tab;
+      _mountedDiscover.add(tab);
+    });
+    if (tab == _DiscoverTab.posts) {
+      _ensureDiscoverFeed(_discoverChannel);
+    }
+    final chrome = _chrome;
+    if (chrome != null && !widget.showBack) {
+      if (chrome.discoverIndicator != HomeIndicatorMode.refreshing) {
+        chrome.resetDiscoverIndicator();
+        final scroll = tab == _DiscoverTab.hot ? _hotScroll : _discoverScroll;
+        if (scroll.hasClients && scroll.position.pixels > 120) {
+          chrome.setDiscoverRefreshPrompt(true);
+        }
+      }
+    }
   }
 
   Future<void> _refreshDiscoverFeed() async {
-    final feed = _ensureDiscoverFeed(_discoverChannel);
-    await feed.refresh();
+    await _refreshDiscoverContent();
+  }
+
+  /// 刷新发现页当前内容（热搜 / 推荐博文），并把过程反馈到底栏「发现」指示器。
+  Future<void> _refreshDiscoverContent() async {
+    final chrome = _chrome;
+    if (chrome == null || widget.showBack || _discoverRefreshBusy) return;
+    _discoverRefreshBusy = true;
+    final wasPrompt = chrome.discoverIndicator == HomeIndicatorMode.refresh;
+    chrome.beginDiscoverRefresh();
+    try {
+      if (_discoverTab == _DiscoverTab.hot) {
+        if (_loadingHot) {
+          chrome.cancelDiscoverRefresh(restoreRefresh: wasPrompt);
+          return;
+        }
+        await _loadHot();
+        if (!mounted) return;
+        if (_hotError != null) {
+          chrome.cancelDiscoverRefresh(restoreRefresh: wasPrompt);
+        } else {
+          chrome.completeDiscoverRefresh(0);
+        }
+        return;
+      }
+      final feed = _ensureDiscoverFeed(_discoverChannel);
+      if (feed.loading || feed.refreshing) {
+        // 首次加载 / 上一次刷新还在进行：别把指示器提前切成「0 条」。
+        chrome.cancelDiscoverRefresh(restoreRefresh: wasPrompt);
+        return;
+      }
+      await feed.refresh();
+      if (!mounted) return;
+      if (feed.error != null) {
+        chrome.cancelDiscoverRefresh(restoreRefresh: wasPrompt);
+      } else {
+        _discoverIndicatorScrollAccum = 0;
+        chrome.completeDiscoverRefresh(feed.lastRefreshNewCount);
+      }
+    } finally {
+      _discoverRefreshBusy = false;
+    }
+  }
+
+  /// 单击底栏「发现」：刷新按钮态直接刷新；滚在下方先回顶；已在顶部则刷新。
+  Future<void> _handleDiscoverTop() async {
+    final chrome = _chrome;
+    if (chrome == null || widget.showBack) return;
+    if (chrome.discoverIndicator == HomeIndicatorMode.refresh) {
+      await _refreshDiscoverContent();
+      return;
+    }
+    final scroll = _discoverTab == _DiscoverTab.hot
+        ? _hotScroll
+        : _discoverScroll;
+    if (scroll.hasClients && scroll.position.pixels > 8) {
+      if (MediaQuery.maybeDisableAnimationsOf(context) == true) {
+        scroll.jumpTo(0);
+      } else {
+        await scroll.animateTo(
+          0,
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
+        );
+      }
+      return;
+    }
+    await _refreshDiscoverContent();
+  }
+
+  /// 双击底栏「发现」：先平滑回顶，再刷新当前发现页内容。
+  Future<void> _refreshDiscoverFromTop() async {
+    final scroll = _discoverTab == _DiscoverTab.hot
+        ? _hotScroll
+        : _discoverScroll;
+    if (scroll.hasClients && scroll.position.pixels > 1) {
+      if (MediaQuery.maybeDisableAnimationsOf(context) == true) {
+        scroll.jumpTo(0);
+      } else {
+        await scroll.animateTo(
+          0,
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
+        );
+      }
+      if (!mounted) return;
+    }
+    await _refreshDiscoverContent();
   }
 
   FeedController _createSearchFeed(
@@ -525,6 +788,20 @@ class _SearchPageState extends State<SearchPage>
   Future<void> _openFilterSheet() async {
     final next = await _showSearchFilterSheet(context, _filter);
     if (next == null || !mounted) return;
+    _applySearchFilter(next);
+  }
+
+  Future<void> _openTimeRangeSheet() async {
+    final picked = await showWeiboTimeRangeSheet(
+      context,
+      initial: WeiboTimeSelection.fromFilter(_filter),
+      title: '按时间查找微博',
+    );
+    if (picked == null || !mounted) return;
+    _applySearchFilter(_filter.withTimeSelection(picked));
+  }
+
+  void _applySearchFilter(SearchFilter next) {
     _feed?.dispose();
     setState(() {
       _filter = next;
@@ -585,16 +862,20 @@ class _SearchPageState extends State<SearchPage>
     final leading = _buildBarLeading();
     return PopScope(
       // 有搜索词 / 草稿时，系统返回与点搜索框清空按钮一致：先回到搜索浏览页，
-      // 而不是把整个搜索页弹回微博首页（issue #54）。没有输入时再真正返回。
+      // 而不是把整个搜索页弹回微博首页（issue #54）。
+      // 从发现页点热搜另起的结果页（popOnBack）则直接弹回发现页，保留原滚动位置。
       // 发现页是底栏一级页面：搜索框展开时，返回先收起搜索框而不是退出 App。
-      canPop: widget.showBack ? !_hasSearchText : !_searchOpen,
+      canPop: !_shouldCollapseOnBack,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (widget.showBack ? _hasSearchText : _searchOpen) {
+        if (_shouldCollapseOnBack) {
           _collapseSearch();
         }
       },
       child: PrismScaffold(
+        // 搜索框固定在顶栏、正文均为可滚动列表；关闭随键盘逐帧压缩页面高度，
+        // 避免软键盘弹出动画期间每帧触发布局重排与整页重绘导致掉帧卡顿。
+        resizeToAvoidBottomInset: false,
         bar: HoboAppBar(
           leading: leading,
           // 顶栏内容自己留了左右对称的 44dp 槽位（返回 / 搜索），标题铺满整条
@@ -628,11 +909,21 @@ class _SearchPageState extends State<SearchPage>
                   ),
                 ),
         ),
-        // 点内容区空白：清空输入并反向收缩（列表项、按钮自己的点击优先）。
-        body: GestureDetector(
-          behavior: HitTestBehavior.translucent,
-          onTap: _searchOpen ? _collapseSearch : null,
-          child: Builder(builder: _buildBody),
+        // 点内容区空白：输入框为空时收起搜索栏；已有文字时仅收起键盘、保留内容。
+        body: RepaintBoundary(
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: !_searchOpen
+                ? null
+                : () {
+                    if (_hasSearchText || _input.text.isNotEmpty) {
+                      _unfocusSearch();
+                    } else {
+                      _collapseSearch();
+                    }
+                  },
+            child: Builder(builder: _buildBody),
+          ),
         ),
       ),
     );
@@ -774,6 +1065,9 @@ class _SearchPageState extends State<SearchPage>
       key: const ValueKey('discover-search-field'),
       controller: _input,
       focusNode: _focus,
+      // 首次从顶栏进搜索页由 initState 首帧回调显式请求焦点；不要长期开启
+      // autofocus，否则收起后再点热搜展开搜索框或从详情页返回时会把输入法重新弹起。
+      autofocus: false,
       hintText: '搜索微博、用户、话题',
       onSubmitted: () => _submit(_input.text),
       onChanged: (_) {},
@@ -819,26 +1113,37 @@ class _SearchPageState extends State<SearchPage>
                   Expanded(
                     child: SizedBox(
                       height: 36,
-                      child: ListView.separated(
+                      child: ListView(
                         scrollDirection: Axis.horizontal,
-                        itemCount: SearchSort.values.length,
-                        separatorBuilder: (_, _) => const SizedBox(width: 8),
-                        itemBuilder: (context, index) {
-                          final sort = SearchSort.values[index];
-                          final selected = sort == _sort;
-                          if (context.isM3) {
-                            return FilterChip(
-                              label: sort.label,
-                              selected: selected,
-                              onSelected: (_) => _switchSort(sort),
-                            );
-                          }
-                          return Chip(
-                            label: sort.label,
-                            selected: selected,
-                            onPressed: () => _switchSort(sort),
-                          );
-                        },
+                        children: [
+                          for (final sort in SearchSort.values) ...[
+                            if (context.isM3)
+                              FilterChip(
+                                label: sort.label,
+                                selected: sort == _sort,
+                                onSelected: (_) => _switchSort(sort),
+                              )
+                            else
+                              Chip(
+                                label: sort.label,
+                                selected: sort == _sort,
+                                onPressed: () => _switchSort(sort),
+                              ),
+                            const SizedBox(width: 8),
+                          ],
+                          WeiboTimeFilterPill(
+                            key: const ValueKey('search-time-filter-pill'),
+                            selection: WeiboTimeSelection.fromFilter(_filter),
+                            onTap: _openTimeRangeSheet,
+                            onClear: _filter.hasTimeFilter
+                                ? () => _applySearchFilter(
+                                    _filter.withTimeSelection(
+                                      WeiboTimeSelection.any,
+                                    ),
+                                  )
+                                : null,
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -849,22 +1154,49 @@ class _SearchPageState extends State<SearchPage>
             ),
           ],
           emptyTitle: '没有找到「$_query」',
-          onOpenStatus: (status) => openStatus(context, status),
-          onOpenUser: (user) => openUser(context, user),
-          onOpenImage: (pics, index) =>
-              openImages(context, pics: pics, index: index),
-          onOpenVideo: (videos, index) => openVideos(context, videos, index: index),
-          onLink: (url) => handleLink(context, url),
-          onOpenArticle: (article) => openArticle(context, article),
-          onEditHistory: (status) => openStatusEditHistory(context, status),
-          onLongPressStatus: (status) => showStatusActions(context, status),
+          onOpenStatus: (status) {
+            _unfocusSearch();
+            openStatus(context, status);
+          },
+          onOpenUser: (user) {
+            _unfocusSearch();
+            openUser(context, user);
+          },
+          onOpenImage: (pics, index) {
+            _unfocusSearch();
+            openImages(context, pics: pics, index: index);
+          },
+          onOpenVideo: (videos, index) {
+            _unfocusSearch();
+            openVideos(context, videos, index: index);
+          },
+          onLink: (url) {
+            _unfocusSearch();
+            handleLink(context, url);
+          },
+          onOpenArticle: (article) {
+            _unfocusSearch();
+            openArticle(context, article);
+          },
+          onEditHistory: (status) {
+            _unfocusSearch();
+            openStatusEditHistory(context, status);
+          },
+          onLongPressStatus: (status) {
+            _unfocusSearch();
+            return showStatusActions(context, status);
+          },
         );
       case _SearchMode.users:
         final users = _users;
         if (users == null) return const SizedBox.shrink();
         return UserListView(
           controller: users,
-          onOpen: (user) => openUser(context, user),
+          topInset: topInset,
+          onOpen: (user) {
+            _unfocusSearch();
+            openUser(context, user);
+          },
           emptyTitle: '没有找到相关用户',
         );
       case _SearchMode.topics:
@@ -888,7 +1220,10 @@ class _SearchPageState extends State<SearchPage>
           itemBuilder: (context, index) {
             final topic = _topics[index];
             return HoboCard(
-              onPressed: () => openTopic(context, topic.title),
+              onPressed: () {
+                _unfocusSearch();
+                openTopic(context, topic.title);
+              },
               padding: const EdgeInsets.all(14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -963,6 +1298,7 @@ class _SearchPageState extends State<SearchPage>
                     query: draft,
                     tag: tags.tagOf(followed[i].id),
                     onPressed: () {
+                      _keyboardWasVisible = false;
                       _focus.unfocus();
                       openUser(context, followed[i]);
                     },
@@ -1024,6 +1360,8 @@ class _SearchPageState extends State<SearchPage>
       );
     }
 
+    children.add(const _KeyboardBottomSpacer());
+
     return ListView(
       padding: EdgeInsets.fromLTRB(
         16,
@@ -1068,9 +1406,12 @@ class _SearchPageState extends State<SearchPage>
       index: _discoverTab.index,
       onIndexChanged: (index) =>
           _switchDiscoverTab(_DiscoverTab.values[index]),
+      onNeedsPage: _mountDiscover,
       children: [
         _buildHotPage(context, settings, matcher, bottomPad),
-        _buildPostsPage(context, bottomPad),
+        _mountedDiscover.contains(_DiscoverTab.posts)
+            ? _buildPostsPage(context, bottomPad)
+            : const SizedBox.shrink(),
       ],
     );
   }
@@ -1371,7 +1712,7 @@ class _SearchPageState extends State<SearchPage>
                 ),
               ),
               IconButton(
-                onPressed: discoverFeed.refresh,
+                onPressed: _refreshDiscoverFeed,
                 tooltip: '刷新推荐',
                 icon: const GlyphIcon(HoboGlyphs.refresh, size: 18),
               ),
@@ -1414,10 +1755,6 @@ Future<SearchFilter?> _showSearchFilterSheet(
           ),
         );
 
-        String fmtDate(DateTime? d) => d == null
-            ? '未选择'
-            : '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-
         return SafeArea(
           top: false,
           child: Padding(
@@ -1452,58 +1789,55 @@ Future<SearchFilter?> _showSearchFilterSheet(
                       Chip(
                         label: range.label,
                         selected: current.timeRange == range,
-                        onPressed: () => setSheetState(() {
-                          current = current.copyWith(
-                            timeRange: range,
-                            clearDates: range != SearchTimeRange.custom,
-                          );
-                        }),
+                        onPressed: () async {
+                          if (range == SearchTimeRange.custom) {
+                            final picked = await showWeiboTimeRangeSheet(
+                              ctx,
+                              initial: WeiboTimeSelection.fromFilter(current),
+                              title: '选择发布时间',
+                            );
+                            if (picked != null && ctx.mounted) {
+                              setSheetState(
+                                () => current = current.withTimeSelection(
+                                  picked,
+                                ),
+                              );
+                            }
+                            return;
+                          }
+                          setSheetState(() {
+                            current = current.copyWith(
+                              timeRange: range,
+                              clearDates: true,
+                            );
+                          });
+                        },
                       ),
                   ],
                 ),
                 if (current.timeRange == SearchTimeRange.custom) ...[
                   const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextButton(
-                          onPressed: () async {
-                            final picked = await _pickDateText(
-                              ctx,
-                              '开始日期（YYYY-MM-DD）',
-                              current.startDate,
-                            );
-                            if (picked != null) {
-                              setSheetState(
-                                () => current = current.copyWith(
-                                  startDate: picked,
-                                ),
-                              );
-                            }
-                          },
-                          child: Text('起：${fmtDate(current.startDate)}'),
-                        ),
+                  SizedBox(
+                    width: double.infinity,
+                    child: TextButton(
+                      onPressed: () async {
+                        final picked = await showWeiboTimeRangeSheet(
+                          ctx,
+                          initial: WeiboTimeSelection.fromFilter(current),
+                          title: '选择发布时间',
+                        );
+                        if (picked != null && ctx.mounted) {
+                          setSheetState(
+                            () => current = current.withTimeSelection(picked),
+                          );
+                        }
+                      },
+                      child: Text(
+                        current.hasTimeFilter
+                            ? '${WeiboTimeSelection.fromFilter(current).detailLabel()}（点击修改）'
+                            : '点击打开日历 / 年月选择器',
                       ),
-                      Expanded(
-                        child: TextButton(
-                          onPressed: () async {
-                            final picked = await _pickDateText(
-                              ctx,
-                              '结束日期（YYYY-MM-DD）',
-                              current.endDate,
-                            );
-                            if (picked != null) {
-                              setSheetState(
-                                () => current = current.copyWith(
-                                  endDate: picked,
-                                ),
-                              );
-                            }
-                          },
-                          child: Text('止：${fmtDate(current.endDate)}'),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                 ],
                 sectionTitle('内容类型'),
@@ -1551,23 +1885,6 @@ Future<SearchFilter?> _showSearchFilterSheet(
       },
     ),
   );
-}
-
-Future<DateTime?> _pickDateText(
-  BuildContext context,
-  String title,
-  DateTime? initial,
-) async {
-  final text = await showHoboInputDialog(
-    context,
-    title: title,
-    hint: '例如 2026-12-01',
-    initial: initial == null
-        ? ''
-        : '${initial.year}-${initial.month.toString().padLeft(2, '0')}-${initial.day.toString().padLeft(2, '0')}',
-  );
-  if (text == null || text.trim().isEmpty) return null;
-  return DateTime.tryParse(text.trim());
 }
 
 /// 搜索候选项中的已关注博主推荐行：展示头像、高亮昵称、关注身份标签与简介，点按直达主页。
@@ -1818,19 +2135,19 @@ class _TopicPageState extends State<TopicPage> with TickerProviderStateMixin {
           ),
         ),
       ),
-      body: HoboPager(
-        controller: _pager,
-        index: _channels.indexOf(_channel),
-        onIndexChanged: (index) => _selectChannel(_channels[index]),
-        onNeedsPage: _mount,
-        children: [
-          for (final channel in _channels)
-            _mounted.contains(channel)
-                ? Builder(
-                    builder: (bodyContext) => _listFor(bodyContext, channel),
-                  )
-                : const SizedBox.shrink(),
-        ],
+      body: Builder(
+        builder: (context) => HoboPager(
+          controller: _pager,
+          index: _channels.indexOf(_channel),
+          onIndexChanged: (index) => _selectChannel(_channels[index]),
+          onNeedsPage: _mount,
+          children: [
+            for (final channel in _channels)
+              _mounted.contains(channel)
+                  ? _listFor(context, channel)
+                  : const SizedBox.shrink(),
+          ],
+        ),
       ),
     );
   }
@@ -1852,5 +2169,60 @@ class _TopicPageState extends State<TopicPage> with TickerProviderStateMixin {
       onEditHistory: (status) => openStatusEditHistory(context, status),
       onLongPressStatus: (status) => showStatusActions(context, status),
     );
+  }
+}
+
+/// 仅在候选列表尾部订阅键盘高度，让最后几项候选能滚出键盘上方，
+/// 同时不把整棵 SearchPage 订阅到 `MediaQuery.viewInsets`。
+class _KeyboardBottomSpacer extends StatelessWidget {
+  const _KeyboardBottomSpacer();
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(height: MediaQuery.viewInsetsOf(context).bottom);
+  }
+}
+
+/// 列表因切换候选 / 搜索结果页而短暂卸载时记住滚动位置，重新挂载首帧即恢复。
+class _PersistentScrollController extends ScrollController {
+  _PersistentScrollController() : super(keepScrollOffset: false);
+
+  double _savedOffset = 0;
+
+  @override
+  ScrollPosition createScrollPosition(
+    ScrollPhysics physics,
+    ScrollContext context,
+    ScrollPosition? oldPosition,
+  ) {
+    return ScrollPositionWithSingleContext(
+      physics: physics,
+      context: context,
+      initialPixels: _savedOffset,
+      keepScrollOffset: false,
+      oldPosition: oldPosition,
+      debugLabel: debugLabel,
+    );
+  }
+
+  @override
+  void attach(ScrollPosition position) {
+    super.attach(position);
+    position.addListener(_rememberOffset);
+  }
+
+  @override
+  void detach(ScrollPosition position) {
+    if (position.hasPixels) {
+      _savedOffset = position.pixels;
+    }
+    position.removeListener(_rememberOffset);
+    super.detach(position);
+  }
+
+  void _rememberOffset() {
+    if (positions.length == 1 && position.hasPixels) {
+      _savedOffset = position.pixels;
+    }
   }
 }

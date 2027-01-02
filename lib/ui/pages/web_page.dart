@@ -11,6 +11,7 @@ import '../../data/cookie_vault.dart';
 import '../../data/links.dart';
 import '../../data/repo.dart';
 import '../../data/system_browser.dart';
+import '../routes.dart';
 import '../widgets/common.dart';
 import '../widgets/glyphs.dart';
 
@@ -97,6 +98,17 @@ class _WebPageState extends State<WebPage> {
             final action = decideWebNavigation(request.url);
             switch (action) {
               case WebNavAction.allow:
+                if (request.isMainFrame) {
+                  final statusId = weiboStatusId(request.url);
+                  if (statusId != null && mounted) {
+                    // 内置网页里点到或跳转到单条微博时，直接切到应用内原生详情页。
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (!mounted) return;
+                      openStatusById(context, statusId, statusId);
+                    });
+                    return NavigationDecision.prevent;
+                  }
+                }
                 return NavigationDecision.navigate;
               case WebNavAction.blockSilently:
                 return NavigationDecision.prevent;

@@ -127,12 +127,16 @@ void main() {
       FeedTopBarButton.settings,
     ]);
 
-    // 空列表等同恢复默认全部显示。
+    // 空列表表示全部隐藏，且重启后保持隐藏（不再回退默认）。
     settings.applyFeedTopBarButtons(const []);
-    expect(settings.feedTopBarButtons, FeedTopBarButton.values);
+    expect(settings.feedTopBarButtons, isEmpty);
+    expect(
+      Settings(await SharedPreferences.getInstance()).feedTopBarButtons,
+      isEmpty,
+    );
   });
 
-  test('顶栏按钮配置里的未知 key / 空配置回退默认', () async {
+  test('顶栏按钮配置里的未知 key 回退默认，空配置保持全部隐藏', () async {
     SharedPreferences.setMockInitialValues({
       'feed_topbar_buttons': ['settings', 'unknown', 'settings', 'search'],
     });
@@ -148,6 +152,14 @@ void main() {
     expect(
       Settings(await SharedPreferences.getInstance()).feedTopBarButtons,
       FeedTopBarButton.values,
+    );
+
+    SharedPreferences.setMockInitialValues({
+      'feed_topbar_buttons': <String>[],
+    });
+    expect(
+      Settings(await SharedPreferences.getInstance()).feedTopBarButtons,
+      isEmpty,
     );
   });
 
@@ -236,6 +248,25 @@ void main() {
       FeedTopBarButton.favorites,
       FeedTopBarButton.search,
     ]);
+
+    // 全部取消也能保存：固定图标为空。
+    rowOf('顶栏固定按钮').onPressed!();
+    await tester.pumpAndSettle();
+    for (final label in ['超话', '浏览历史', '收藏', '搜索']) {
+      await tester.tap(
+        find.descendant(
+          of: find
+              .ancestor(of: find.text(label), matching: find.byType(HoboRow))
+              .last,
+          matching: find.byType(Checkbox),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(settings.feedTopBarButtons, isEmpty);
+    expect(find.textContaining('已全部隐藏'), findsOneWidget);
 
     final monetSwitch = tester.widget<Switch>(
       find.descendant(
@@ -501,8 +532,8 @@ void main() {
     expect(find.byTooltip('浏览历史'), findsNothing);
     expect(find.byTooltip('收藏'), findsNothing);
 
-    // 改回默认后按钮恢复完整。
-    settings.applyFeedTopBarButtons(const []);
+    // 重新勾选全部按钮后按钮恢复完整。
+    settings.applyFeedTopBarButtons(FeedTopBarButton.values);
     await tester.pumpWidget(
       _host(settings, store, tags, repo, const FeedPage()),
     );
@@ -510,6 +541,86 @@ void main() {
     expect(find.byTooltip('浏览历史'), findsOneWidget);
     expect(find.byTooltip('收藏'), findsOneWidget);
     expect(find.byTooltip('设置'), findsOneWidget);
+  });
+
+  testWidgets('折叠模式隐藏全部固定按钮后，栏目胶囊组居中且仍可展开', (tester) async {
+    tester.view.physicalSize = const Size(412, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    settings
+      ..applyVisibleFeedTabs(['follow', 'recommend', 'favorites', 'nearby'])
+      ..applyFeedTab(const FeedTabSelection(FeedTabItem.recommend))
+      ..applyFeedTabKey('recommend')
+      ..applyFeedTabLayout(FeedTabLayout.folded)
+      ..applyFeedTopBarButtons(const []);
+
+    await tester.pumpWidget(_host(settings, store, tags, repo, const FeedPage()));
+    await tester.pumpAndSettle();
+
+    for (final tooltip in ['超话', '浏览历史', '收藏', '搜索', '设置']) {
+      expect(find.byTooltip(tooltip), findsNothing);
+    }
+    expect(find.byKey(const ValueKey('feed-top-toolbar')), findsOneWidget);
+
+    // 当前 + 后续栏目胶囊组成的胶囊组，其中心落在整条顶栏（屏幕）中线上。
+    final capsuleFinder = find.byWidgetPredicate((widget) {
+      final key = widget.key;
+      return key is ValueKey<String> &&
+          (key.value == 'feed-tab-current' ||
+              key.value.startsWith('feed-tab-next'));
+    });
+    final rects = [
+      for (var i = 0; i < capsuleFinder.evaluate().length; i++)
+        tester.getRect(capsuleFinder.at(i)),
+    ];
+    expect(rects, isNotEmpty);
+    final left = rects.map((r) => r.left).reduce((a, b) => a < b ? a : b);
+    final right = rects.map((r) => r.right).reduce((a, b) => a > b ? a : b);
+    expect((left + right) / 2, closeTo(412 / 2, 0.5));
+
+    // 展开箭头仍在右缘，可继续展开全部栏目。
+    final expand = tester.getRect(find.byKey(const ValueKey('feed-tab-expand')));
+    expect(expand.right, lessThanOrEqualTo(412));
+    expect(expand.right, greaterThan(412 - 40));
+    await tester.tap(find.byKey(const ValueKey('feed-tab-expand')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('feed-tab-option-nearby')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('平铺模式隐藏全部固定按钮后，一级顶栏整体消失', (tester) async {
+    tester.view.physicalSize = const Size(412, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    settings
+      ..applyVisibleFeedTabs(['follow', 'recommend', 'favorites', 'nearby'])
+      ..applyFeedTab(const FeedTabSelection(FeedTabItem.recommend))
+      ..applyFeedTabKey('recommend')
+      ..applyFeedTabLayout(FeedTabLayout.flat);
+
+    await tester.pumpWidget(_host(settings, store, tags, repo, const FeedPage()));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('feed-top-toolbar')), findsOneWidget);
+    expect(
+      tester.getRect(find.byType(HoboBlurBar)).height,
+      greaterThan(56),
+    );
+
+    settings.applyFeedTopBarButtons(const []);
+    await tester.pumpWidget(_host(settings, store, tags, repo, const FeedPage()));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('feed-top-toolbar')), findsNothing);
+    for (final tooltip in ['超话', '浏览历史', '收藏', '搜索', '设置']) {
+      expect(find.byTooltip(tooltip), findsNothing);
+    }
+    // 栏目行直接顶到状态栏下方：整块头部只剩 46dp 的栏目行。
+    expect(tester.getRect(find.byType(HoboBlurBar)).height, closeTo(46, 0.5));
+    expect(find.text('推荐'), findsWidgets);
   });
 
   testWidgets('信息流左右滑在栏目首尾之间循环切换', (tester) async {

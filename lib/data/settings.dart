@@ -4,6 +4,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -104,9 +105,10 @@ List<T> orderFeedTabs<T>(
   List<String>? order,
 ) {
   if (order == null || order.isEmpty || tabs.length <= 1) return List<T>.of(tabs);
-  final rank = <String, int>{
-    for (var i = 0; i < order.length; i++) order[i]: i,
-  };
+  final rank = <String, int>{};
+  for (var i = 0; i < order.length; i++) {
+    rank.putIfAbsent(order[i], () => i);
+  }
   final indexed = <(int, int, T)>[
     for (var i = 0; i < tabs.length; i++)
       (rank[keyOf(tabs[i])] ?? (1 << 20), i, tabs[i]),
@@ -312,7 +314,7 @@ List<int> normalizeAccentPalette(Iterable<int> colors) {
   final seen = <int>{};
   final out = <int>[];
   for (final color in colors) {
-    if (color <= 0) continue;
+    if (color <= 0 || color == accentHueCycle) continue;
     final argb = color | 0xFF000000;
     if (!seen.add(argb)) continue;
     out.add(argb);
@@ -368,6 +370,7 @@ String lineHeightScaleLabel(double scale) {
 
 /// 将字号缩放夹在合法区间内并去掉浮点尾差（如 1.1500000000000001）。
 double normalizeFontScale(double value) {
+  if (!value.isFinite) return 1.0;
   final clamped = value.clamp(fontScaleMin, fontScaleMax).toDouble();
   return (clamped * 100).round() / 100;
 }
@@ -413,7 +416,8 @@ const double maxCommentSpacing = 1.6;
 
 /// 把评论区松紧夹到合法区间并按 5% 取整（1.0 是默认那套间距）。
 double normalizeCommentSpacing(double? value) {
-  final clamped = (value ?? 1).clamp(minCommentSpacing, maxCommentSpacing);
+  if (value == null || !value.isFinite) return 1.0;
+  final clamped = value.clamp(minCommentSpacing, maxCommentSpacing).toDouble();
   return (clamped * 100).round() / 100;
 }
 
@@ -466,6 +470,7 @@ class Settings extends ChangeNotifier {
 
   List<String> _searchHistory = const [];
   Map<String, String> _userRemarks = {};
+  int _remarksRevision = 0;
   int _darkMode = 0;
   double _fontScale = 1;
   int _fontWeightDelta = 0;
@@ -488,7 +493,8 @@ class Settings extends ChangeNotifier {
   /// 顶栏栏目展示方式（`feed_tab_layout`）：平铺 / 折叠。
   FeedTabLayout _feedTabLayout = FeedTabLayout.folded;
 
-  /// 首页顶栏固定按钮的顺序与显隐（`feed_topbar_buttons`）。null 表示默认全部显示。
+  /// 首页顶栏固定按钮的顺序与显隐（`feed_topbar_buttons`）。
+  /// null 表示默认全部显示，空列表表示用户主动全部隐藏。
   List<String>? _feedTopBarButtons;
 
   /// 微博展示风格（`status_display_style`）：卡片 / 扁平。
@@ -740,14 +746,19 @@ class Settings extends ChangeNotifier {
     );
     final storedTopButtons = _readStringList('feed_topbar_buttons');
     if (storedTopButtons != null) {
-      // 只保留认识的按钮 key，去重后写入；空配置回退默认全部显示。
-      final known = {for (final b in FeedTopBarButton.values) b.key};
-      final seen = <String>{};
-      final parsed = <String>[
-        for (final key in storedTopButtons)
-          if (known.contains(key) && seen.add(key)) key,
-      ];
-      if (parsed.isNotEmpty) _feedTopBarButtons = parsed;
+      if (storedTopButtons.isEmpty) {
+        // 空列表是用户主动把固定按钮全部隐藏，不能再回退成默认全部显示。
+        _feedTopBarButtons = const [];
+      } else {
+        // 只保留认识的按钮 key，去重后写入；全是未知 key 的旧数据回退默认全部显示。
+        final known = {for (final b in FeedTopBarButton.values) b.key};
+        final seen = <String>{};
+        final parsed = <String>[
+          for (final key in storedTopButtons)
+            if (known.contains(key) && seen.add(key)) key,
+        ];
+        if (parsed.isNotEmpty) _feedTopBarButtons = parsed;
+      }
     }
     // v2.1.1（build 49）把折叠顶栏改成双胶囊指示器：本次更新后首次启动统一强制为折叠，
     // 让所有用户都能看到新版顶栏；之后仍可在「设置 → 浏览 → 栏目展示方式」切回平铺。
@@ -923,6 +934,8 @@ class Settings extends ChangeNotifier {
   }
 
   List<String> get searchHistory => List.unmodifiable(_searchHistory);
+  int get remarksRevision => _remarksRevision;
+  Map<String, String> get userRemarksView => UnmodifiableMapView(_userRemarks);
   String remarkForUser(String uid) =>
       uid.isEmpty ? '' : (_userRemarks[uid] ?? '');
 
@@ -942,6 +955,7 @@ class Settings extends ChangeNotifier {
       if (_userRemarks[uid] == clean) return;
       _userRemarks[uid] = clean;
     }
+    _remarksRevision++;
     _prefs.setString('user_remarks', jsonEncode(_userRemarks));
     notifyListeners();
   }
@@ -960,6 +974,7 @@ class Settings extends ChangeNotifier {
       }
     }
     if (!changed) return;
+    _remarksRevision++;
     _prefs.setString('user_remarks', jsonEncode(_userRemarks));
     notifyListeners();
   }
@@ -970,6 +985,7 @@ class Settings extends ChangeNotifier {
         if (entry.key.trim().isNotEmpty && entry.value.trim().isNotEmpty)
           entry.key.trim(): entry.value.trim(),
     };
+    _remarksRevision++;
     _prefs.setString('user_remarks', jsonEncode(_userRemarks));
     notifyListeners();
   }
@@ -1000,14 +1016,14 @@ class Settings extends ChangeNotifier {
   FeedTabLayout get feedTabLayout => _feedTabLayout;
   bool get foldedFeedTabs => _feedTabLayout == FeedTabLayout.folded;
 
-  /// 首页顶栏固定按钮：按用户保存的顺序返回当前启用的按钮；没配置过时全部显示。
+  /// 首页顶栏固定按钮：按用户保存的顺序返回当前启用的按钮。
+  /// null 表示没配置过（默认全部显示）；空列表表示用户主动全部隐藏。
   List<FeedTopBarButton> get feedTopBarButtons {
     final saved = _feedTopBarButtons;
     if (saved == null) return List.unmodifiable(FeedTopBarButton.values);
-    final buttons = <FeedTopBarButton>[
+    return List.unmodifiable(<FeedTopBarButton>[
       for (final key in saved) ?FeedTopBarButton.fromKey(key),
-    ];
-    return buttons.isEmpty ? List.unmodifiable(FeedTopBarButton.values) : buttons;
+    ]);
   }
 
   /// 微博展示风格：卡片 / 扁平。
@@ -1230,19 +1246,16 @@ class Settings extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 保存顶栏固定按钮的启用顺序。传空列表等同于恢复默认全部显示。
+  /// 保存顶栏固定按钮的启用顺序。传空列表表示全部隐藏，不再回退默认。
   void applyFeedTopBarButtons(Iterable<FeedTopBarButton> buttons) {
     final seen = <String>{};
     final out = <String>[
       for (final button in buttons)
         if (seen.add(button.key)) button.key,
     ];
-    _feedTopBarButtons = out.isEmpty ? null : out;
-    if (_feedTopBarButtons == null) {
-      _prefs.remove('feed_topbar_buttons');
-    } else {
-      _prefs.setStringList('feed_topbar_buttons', _feedTopBarButtons!);
-    }
+    _feedTopBarButtons = out;
+    // 空列表也要写入（区别于从未配置过的 null），否则重启后会恢复成全部显示。
+    _prefs.setStringList('feed_topbar_buttons', out);
     notifyListeners();
   }
 
@@ -2093,7 +2106,10 @@ List<String> parseSearchHistoryJson(String? raw) {
     final out = <String>[];
     for (final item in decoded) {
       final text = item.toString().trim();
-      if (text.isNotEmpty && !out.contains(text)) out.add(text);
+      if (text.isNotEmpty && !out.contains(text)) {
+        out.add(text);
+        if (out.length >= Settings.searchHistoryLimit) break;
+      }
     }
     return out;
   } on Object {

@@ -585,11 +585,15 @@ class _PosterCanvas extends StatelessWidget {
             ),
             const SizedBox(height: 16),
             // 完整正文（不截断行数）。
-            WeiboText(
-              html: status.textHtml,
-              maxLines: 1000,
-              linkColor: accent,
-              style: TextStyle(fontSize: 15.5, height: 1.58, color: text),
+            SizedBox(
+              width: double.infinity,
+              child: WeiboText(
+                html: status.textHtml,
+                maxLines: 1000,
+                linkColor: accent,
+                textAlign: TextAlign.justify,
+                style: TextStyle(fontSize: 15.5, height: 1.58, color: text),
+              ),
             ),
             // 主微博图片 / 视频封面。
             if (status.pics.isNotEmpty || status.videos.isNotEmpty) ...[

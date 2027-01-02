@@ -174,7 +174,7 @@ class HoboPagerController extends ChangeNotifier {
       // 目标可以落到 -1 或 count：先让弹簧朝虚拟位置滑过边界，停稳后再归一化。
       final landed = _wrapIndex(target);
       if (!animate) {
-        _pos.jumpTo(target.toDouble());
+        _pos.jumpTo(landed.toDouble());
         return landed;
       }
       _pos.springTo(

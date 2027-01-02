@@ -185,6 +185,21 @@ class CommentTreeResult {
   }
 }
 
+final _leadingReplyTargetPattern = RegExp(
+  r'''^\s*回复\s*(?:<a\b[^>]*>)?\s*@([^<:@：\s][^<:@：]*?)\s*(?:</a>)?\s*[:：]''',
+);
+
+/// 从楼中楼评论正文开头提取「回复@昵称:」指向的被回复人昵称。
+///
+/// 移动端 `hotFlowChild`（以及桌面端少数历史回复）不下发 `reply_comment` 对象，
+/// 只在正文里拼 `回复<a href='/n/昵称'>@昵称</a>:正文`；建树时用它做父节点兜底推断。
+String? extractReplyTargetName(String textHtml) {
+  if (textHtml.isEmpty) return null;
+  final match = _leadingReplyTargetPattern.firstMatch(textHtml);
+  final name = match?.group(1)?.trim() ?? '';
+  return name.isEmpty ? null : name;
+}
+
 class _MutableNode {
   _MutableNode({
     required this.comment,
@@ -198,6 +213,7 @@ class _MutableNode {
   String? rawParentId;
   bool isOrphan;
   bool parentPromoted = false;
+  User? inferredReplyToAuthor;
   final List<_MutableNode> rawChildren = [];
   final List<_MutableNode> visibleChildren = [];
   int totalDescendants = 0;
@@ -251,6 +267,45 @@ abstract final class CommentTreeBuilder {
       );
       nodesById[c.id] = node;
       orderedNodes.add(node);
+    }
+
+    // 1b. 兜底推断父节点：服务端（特别是移动端 `hotFlowChild`）漏发 `reply_comment`
+    // 时，根据正文开头的 `回复@昵称:` 匹配同一楼层里最近一条早于自己的该作者评论。
+    int? parsedMillis(Comment c) {
+      final ms = int.tryParse(c.createdAt.trim());
+      return (ms != null && ms > 0) ? ms : null;
+    }
+
+    final rootAuthorName = rootAuthor?.name.trim() ?? '';
+    for (final node in orderedNodes) {
+      if (node.rawParentId != null) continue;
+      final targetName = extractReplyTargetName(node.comment.textHtml);
+      if (targetName == null || targetName == rootAuthorName) continue;
+      final nodeTime = parsedMillis(node.comment);
+      _MutableNode? bestEarlier;
+      int? bestEarlierTime;
+      _MutableNode? fallbackAfterInServer;
+      for (final candidate in orderedNodes) {
+        if (identical(candidate, node)) continue;
+        final candName = candidate.comment.user?.name.trim() ?? '';
+        if (candName != targetName) continue;
+        final candTime = parsedMillis(candidate.comment);
+        if (nodeTime != null && candTime != null) {
+          if (candTime < nodeTime &&
+              (bestEarlierTime == null || candTime > bestEarlierTime)) {
+            bestEarlier = candidate;
+            bestEarlierTime = candTime;
+          }
+        } else if (candidate.serverIndex > node.serverIndex) {
+          // 服务端默认按时间倒序返回，serverIndex 更大表示发得更早；取离自己最近的一条。
+          fallbackAfterInServer ??= candidate;
+        }
+      }
+      final matched = bestEarlier ?? fallbackAfterInServer;
+      if (matched != null) {
+        node.rawParentId = matched.comment.id;
+        node.inferredReplyToAuthor = matched.comment.user;
+      }
     }
 
     // 2. 建原始父子链接；父节点不在已加载集合中的标为孤儿并挂到顶层。
@@ -423,7 +478,7 @@ abstract final class CommentTreeBuilder {
       }) {
         final c = node.comment;
         final isCollapsed = collapsedIds.contains(c.id);
-        final replyToAuthor = c.reply?.user;
+        final replyToAuthor = c.reply?.user ?? node.inferredReplyToAuthor;
         final hasReplyTo = replyToAuthor != null;
         final directParentVisibleId = node.rawParentId;
         final isDirectChildOfPrev = relDepth == 0

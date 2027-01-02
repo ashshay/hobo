@@ -194,23 +194,24 @@ bool looksLikePromoLinkStatus(Status status) {
   return rt != null && check(rt);
 }
 
+final _topicHashEdge = RegExp(r'^#+|#+$');
+
 class _CompiledRule {
-  _CompiledRule(this.rule)
-    : lowerValue = _normalizeValue(rule.type, rule.value),
-      lowerLabel = rule.label.trim().toLowerCase(),
+  _CompiledRule(this.rule, this.order)
+    : lowerValue = normalizeValue(rule.type, rule.value),
       regex = rule.type == BlockRuleType.keyword && rule.isRegex
           ? _tryCompile(rule.value)
           : null;
 
   final BlockRule rule;
+  final int order;
   final String lowerValue;
-  final String lowerLabel;
   final RegExp? regex;
 
-  static String _normalizeValue(BlockRuleType type, String raw) {
+  static String normalizeValue(BlockRuleType type, String raw) {
     final trimmed = raw.trim();
     if (type == BlockRuleType.topic) {
-      return trimmed.replaceAll(RegExp(r'^#+|#+$'), '').trim().toLowerCase();
+      return trimmed.replaceAll(_topicHashEdge, '').trim().toLowerCase();
     }
     return trimmed.toLowerCase();
   }
@@ -225,46 +226,345 @@ class _CompiledRule {
     }
   }
 
-  bool matchesUser(User? user) {
-    if (user == null ||
-        (rule.type != BlockRuleType.user &&
-            rule.type != BlockRuleType.noRetweetUser)) {
-      return false;
+  bool isBetterThan(_CompiledRule? other, {required bool byAction}) {
+    if (other == null) return true;
+    if (byAction) {
+      final cmp = rule.action.index.compareTo(other.rule.action.index);
+      if (cmp != 0) return cmp < 0;
     }
-    final uid = user.id.trim().toLowerCase();
-    final name = user.name.trim().toLowerCase();
-    if (lowerValue.isEmpty) return false;
-    if (uid.isNotEmpty && uid == lowerValue) return true;
-    // 老规则或用户手动填昵称时兼容按昵称精确匹配。
-    if (name.isNotEmpty && name == lowerValue) return true;
-    return false;
+    return order < other.order;
   }
+}
 
-  bool matchesSource(String source) {
-    if (rule.type != BlockRuleType.source ||
-        source.isEmpty ||
-        lowerValue.isEmpty) {
-      return false;
-    }
-    return source.toLowerCase().contains(lowerValue);
-  }
+/// Aho-Corasick 多模式自动机：单趟 O(L) 扫描同时匹配任意数量的关键词 / 话题规则，
+/// 并在每个状态预计算最高优先级命中规则（强动作优先，其次先定义优先）。
+class _AhoCorasick {
+  _AhoCorasick._(
+    this._transitions,
+    this._rootAscii,
+    this._fail,
+    this._best,
+    this._byAction,
+  );
 
-  bool matchesText(String text) {
-    if (text.isEmpty || lowerValue.isEmpty) return false;
-    switch (rule.type) {
-      case BlockRuleType.keyword:
-        if (rule.isRegex) {
-          return regex?.hasMatch(text) ?? false;
+  final List<Map<int, int>> _transitions;
+  final List<int> _rootAscii;
+  final List<int> _fail;
+  final List<_CompiledRule?> _best;
+  final bool _byAction;
+
+  static _AhoCorasick? build(
+    List<_CompiledRule> rules, {
+    required bool byAction,
+  }) {
+    if (rules.isEmpty) return null;
+    final transitions = <Map<int, int>>[<int, int>{}];
+    final best = <_CompiledRule?>[null];
+
+    for (final rule in rules) {
+      final pat = rule.lowerValue;
+      if (pat.isEmpty) continue;
+      var state = 0;
+      for (var i = 0; i < pat.length; i++) {
+        final ch = pat.codeUnitAt(i);
+        var next = transitions[state][ch];
+        if (next == null) {
+          next = transitions.length;
+          transitions[state][ch] = next;
+          transitions.add(<int, int>{});
+          best.add(null);
         }
-        return text.toLowerCase().contains(lowerValue);
-      case BlockRuleType.topic:
-        final lower = text.toLowerCase();
-        return lower.contains('#$lowerValue#') || lower.contains(lowerValue);
-      case BlockRuleType.user:
-      case BlockRuleType.noRetweetUser:
-      case BlockRuleType.source:
-        return false;
+        state = next;
+      }
+      if (rule.isBetterThan(best[state], byAction: byAction)) {
+        best[state] = rule;
+      }
     }
+    if (transitions.length == 1) return null;
+
+    final fail = List<int>.filled(transitions.length, 0);
+    final queue = <int>[];
+    for (final next in transitions[0].values) {
+      queue.add(next);
+    }
+    var head = 0;
+    while (head < queue.length) {
+      final u = queue[head++];
+      final uTrans = transitions[u];
+      if (uTrans.isEmpty) continue;
+      for (final entry in uTrans.entries) {
+        final ch = entry.key;
+        final v = entry.value;
+        var f = fail[u];
+        while (f != 0 && !transitions[f].containsKey(ch)) {
+          f = fail[f];
+        }
+        final nextFail = transitions[f][ch] ?? 0;
+        fail[v] = nextFail;
+        final failBest = best[nextFail];
+        if (failBest != null &&
+            failBest.isBetterThan(best[v], byAction: byAction)) {
+          best[v] = failBest;
+        }
+        queue.add(v);
+      }
+    }
+    final rootAscii = List<int>.filled(128, 0);
+    for (final entry in transitions[0].entries) {
+      if (entry.key < 128) rootAscii[entry.key] = entry.value;
+    }
+    return _AhoCorasick._(transitions, rootAscii, fail, best, byAction);
+  }
+
+  _CompiledRule? match(String lowerText, {bool stopOnAny = false}) {
+    if (lowerText.isEmpty) return null;
+    var state = 0;
+    _CompiledRule? found;
+    final rootTrans = _transitions[0];
+    final rootAscii = _rootAscii;
+    final len = lowerText.length;
+    for (var i = 0; i < len; i++) {
+      final ch = lowerText.codeUnitAt(i);
+      if (state == 0) {
+        state = ch < 128 ? rootAscii[ch] : (rootTrans[ch] ?? 0);
+      } else {
+        var next = _transitions[state][ch];
+        while (next == null && state != 0) {
+          state = _fail[state];
+          next = state == 0
+              ? (ch < 128 ? rootAscii[ch] : (rootTrans[ch] ?? 0))
+              : _transitions[state][ch];
+        }
+        state = next ?? 0;
+      }
+      if (state != 0) {
+        final hit = _best[state];
+        if (hit != null) {
+          if (stopOnAny) return hit;
+          if (hit.isBetterThan(found, byAction: _byAction)) {
+            found = hit;
+          }
+        }
+      }
+    }
+    return found;
+  }
+}
+
+/// 按规则类型分桶的 O(1) / O(L) 匹配索引。
+class _RuleIndex {
+  _RuleIndex(List<_CompiledRule> rules, {required this.byAction}) {
+    final literals = <_CompiledRule>[];
+    final hideLiterals = <_CompiledRule>[];
+    for (final c in rules) {
+      if (c.lowerValue.isEmpty) continue;
+      switch (c.rule.type) {
+        case BlockRuleType.user:
+          if (c.isBetterThan(_users[c.lowerValue], byAction: byAction)) {
+            _users[c.lowerValue] = c;
+          }
+        case BlockRuleType.noRetweetUser:
+          if (c.isBetterThan(_noRetweet[c.lowerValue], byAction: byAction)) {
+            _noRetweet[c.lowerValue] = c;
+          }
+        case BlockRuleType.source:
+          _sources.add(c);
+        case BlockRuleType.keyword:
+          if (c.rule.isRegex) {
+            if (c.regex != null) {
+              _regexes.add(c);
+              if (c.rule.action == BlockAction.hide) _hideRegexes.add(c);
+            }
+          } else {
+            literals.add(c);
+            if (c.rule.action == BlockAction.hide) hideLiterals.add(c);
+          }
+        case BlockRuleType.topic:
+          literals.add(c);
+          if (c.rule.action == BlockAction.hide) hideLiterals.add(c);
+      }
+    }
+    _literalAc = _AhoCorasick.build(literals, byAction: byAction);
+    _hideLiteralAc = byAction
+        ? _AhoCorasick.build(hideLiterals, byAction: true)
+        : _literalAc;
+    isEmpty =
+        _users.isEmpty &&
+        _noRetweet.isEmpty &&
+        _sources.isEmpty &&
+        _regexes.isEmpty &&
+        _literalAc == null;
+  }
+
+  final bool byAction;
+  late final bool isEmpty;
+  final Map<String, _CompiledRule> _users = <String, _CompiledRule>{};
+  final Map<String, _CompiledRule> _noRetweet = <String, _CompiledRule>{};
+  final List<_CompiledRule> _sources = <_CompiledRule>[];
+  final List<_CompiledRule> _regexes = <_CompiledRule>[];
+  final List<_CompiledRule> _hideRegexes = <_CompiledRule>[];
+  _AhoCorasick? _literalAc;
+  _AhoCorasick? _hideLiteralAc;
+
+  _CompiledRule? _pick(_CompiledRule? best, _CompiledRule? candidate) {
+    if (candidate == null) return best;
+    return candidate.isBetterThan(best, byAction: byAction) ? candidate : best;
+  }
+
+  _CompiledRule? _matchUserMap(Map<String, _CompiledRule> map, User? user) {
+    if (user == null || map.isEmpty) return null;
+    _CompiledRule? best;
+    final uid = user.id.trim().toLowerCase();
+    if (uid.isNotEmpty) best = _pick(best, map[uid]);
+    final name = user.name.trim().toLowerCase();
+    if (name.isNotEmpty) best = _pick(best, map[name]);
+    return best;
+  }
+
+  _CompiledRule? _matchSourceText(String source, {bool stopOnAny = false}) {
+    if (_sources.isEmpty || source.isEmpty) return null;
+    final lower = source.toLowerCase();
+    _CompiledRule? best;
+    for (final c in _sources) {
+      if (lower.contains(c.lowerValue)) {
+        if (stopOnAny) return c;
+        best = _pick(best, c);
+      }
+    }
+    return best;
+  }
+
+  _CompiledRule? _matchText(
+    String rawText,
+    String lowerText, {
+    bool stopOnAny = false,
+    bool hideOnly = false,
+  }) {
+    if (rawText.isEmpty) return null;
+    _CompiledRule? best;
+    final ac = hideOnly ? _hideLiteralAc : _literalAc;
+    if (ac != null) {
+      final hit = ac.match(lowerText, stopOnAny: stopOnAny);
+      if (hit != null) {
+        if (stopOnAny) return hit;
+        best = _pick(best, hit);
+      }
+    }
+    final regexList = hideOnly ? _hideRegexes : _regexes;
+    for (final c in regexList) {
+      if (c.regex!.hasMatch(rawText)) {
+        if (stopOnAny) return c;
+        best = _pick(best, c);
+      }
+    }
+    return best;
+  }
+
+  _CompiledRule? findForStatus(Status status, {bool stopOnAny = false}) {
+    if (isEmpty) return null;
+    _CompiledRule? best;
+    final rt = status.retweeted;
+
+    // 1. O(1) 用户 / 不看转发 查表。
+    if (_users.isNotEmpty) {
+      best = _pick(best, _matchUserMap(_users, status.user));
+      if (stopOnAny && best != null) return best;
+      if (rt != null) {
+        best = _pick(best, _matchUserMap(_users, rt.user));
+        if (stopOnAny && best != null) return best;
+      }
+    }
+    if (rt != null && _noRetweet.isNotEmpty) {
+      best = _pick(best, _matchUserMap(_noRetweet, status.user));
+      if (stopOnAny && best != null) return best;
+    }
+
+    // 2. 来源小尾巴匹配。
+    if (_sources.isNotEmpty) {
+      best = _pick(best, _matchSourceText(status.source, stopOnAny: stopOnAny));
+      if (stopOnAny && best != null) return best;
+      if (rt != null) {
+        best = _pick(best, _matchSourceText(rt.source, stopOnAny: stopOnAny));
+        if (stopOnAny && best != null) return best;
+      }
+    }
+
+    // 3. O(L) Aho-Corasick 关键词 / 话题 + 正则匹配（正文仅转小写一次）。
+    if (_literalAc != null || _regexes.isNotEmpty) {
+      final text = status.plainText;
+      if (text.isNotEmpty) {
+        final lower = _literalAc != null ? text.toLowerCase() : '';
+        best = _pick(best, _matchText(text, lower, stopOnAny: stopOnAny));
+        if (stopOnAny && best != null) return best;
+      }
+      if (rt != null) {
+        final rtText = rt.plainText;
+        if (rtText.isNotEmpty) {
+          final lowerRt = _literalAc != null ? rtText.toLowerCase() : '';
+          best = _pick(best, _matchText(rtText, lowerRt, stopOnAny: stopOnAny));
+          if (stopOnAny && best != null) return best;
+        }
+      }
+    }
+    return best;
+  }
+
+  _CompiledRule? findForComment(Comment comment, {bool stopOnAny = false}) {
+    if (isEmpty) return null;
+    _CompiledRule? best;
+    final reply = comment.reply;
+
+    if (_users.isNotEmpty) {
+      best = _pick(best, _matchUserMap(_users, comment.user));
+      if (stopOnAny && best != null) return best;
+      if (reply != null) {
+        best = _pick(best, _matchUserMap(_users, reply.user));
+        if (stopOnAny && best != null) return best;
+      }
+    }
+    if (_sources.isNotEmpty) {
+      best = _pick(
+        best,
+        _matchSourceText(comment.source, stopOnAny: stopOnAny),
+      );
+      if (stopOnAny && best != null) return best;
+      if (reply != null) {
+        best = _pick(
+          best,
+          _matchSourceText(reply.source, stopOnAny: stopOnAny),
+        );
+        if (stopOnAny && best != null) return best;
+      }
+    }
+    if (_literalAc != null || _regexes.isNotEmpty) {
+      final text = comment.plainText;
+      if (text.isNotEmpty) {
+        final lower = _literalAc != null ? text.toLowerCase() : '';
+        best = _pick(best, _matchText(text, lower, stopOnAny: stopOnAny));
+        if (stopOnAny && best != null) return best;
+      }
+      if (reply != null) {
+        final replyText = reply.plainText;
+        if (replyText.isNotEmpty) {
+          final lowerReply = _literalAc != null ? replyText.toLowerCase() : '';
+          best = _pick(
+            best,
+            _matchText(replyText, lowerReply, stopOnAny: stopOnAny),
+          );
+          if (stopOnAny && best != null) return best;
+        }
+      }
+    }
+    return best;
+  }
+
+  bool matchesHotTitle(String title, {required bool hideOnly}) {
+    final ac = hideOnly ? _hideLiteralAc : _literalAc;
+    final regexList = hideOnly ? _hideRegexes : _regexes;
+    if (ac == null && regexList.isEmpty) return false;
+    final lower = ac != null ? title.toLowerCase() : '';
+    return _matchText(title, lower, stopOnAny: true, hideOnly: hideOnly) !=
+        null;
   }
 }
 
@@ -287,7 +587,7 @@ class BlockEvalResult {
   bool get shouldHighlight => action == BlockAction.highlight;
 }
 
-/// 预编译的屏蔽匹配器：列表滚动过滤时避免重复编译正则。
+/// 预编译的屏蔽匹配器：使用 Aho-Corasick + 哈希索引，列表滚动过滤达 O(L) / O(1)。
 class BlockMatcher {
   BlockMatcher({
     required this.enabled,
@@ -297,14 +597,28 @@ class BlockMatcher {
     this.blockEmptyRetweet = false,
     this.blockFastRepost = false,
     required List<BlockRule> rules,
-  }) : _white = [
-         for (final r in rules)
-           if (r.isWhitelist && r.value.trim().isNotEmpty) _CompiledRule(r),
-       ],
-       _black = [
-         for (final r in rules)
-           if (!r.isWhitelist && r.value.trim().isNotEmpty) _CompiledRule(r),
-       ];
+  }) : _whiteIndex = _RuleIndex(
+         _compileFiltered(rules, whitelist: true),
+         byAction: false,
+       ),
+       _blackIndex = _RuleIndex(
+         _compileFiltered(rules, whitelist: false),
+         byAction: true,
+       );
+
+  static List<_CompiledRule> _compileFiltered(
+    List<BlockRule> rules, {
+    required bool whitelist,
+  }) {
+    final out = <_CompiledRule>[];
+    var order = 0;
+    for (final r in rules) {
+      if (r.isWhitelist != whitelist) continue;
+      if (_CompiledRule.normalizeValue(r.type, r.value).isEmpty) continue;
+      out.add(_CompiledRule(r, order++));
+    }
+    return out;
+  }
 
   static final BlockMatcher empty = BlockMatcher(
     enabled: false,
@@ -322,8 +636,8 @@ class BlockMatcher {
   final bool blockPromoLinks;
   final bool blockEmptyRetweet;
   final bool blockFastRepost;
-  final List<_CompiledRule> _white;
-  final List<_CompiledRule> _black;
+  final _RuleIndex _whiteIndex;
+  final _RuleIndex _blackIndex;
 
   bool get isActive =>
       enabled &&
@@ -332,12 +646,14 @@ class BlockMatcher {
           blockPromoLinks ||
           blockEmptyRetweet ||
           blockFastRepost ||
-          _black.isNotEmpty);
+          !_blackIndex.isEmpty);
 
-  /// 完整评估单条微博命中动作（白名单优先放行）。
+  /// 完整评估单条微博命中动作（白名单优先放行；多条黑名单命中时强动作优先）。
   BlockEvalResult evaluateStatus(Status status) {
     if (!enabled) return BlockEvalResult.allow;
-    if (_findRuleForStatus(_white, status) != null) return BlockEvalResult.allow;
+    if (_whiteIndex.findForStatus(status, stopOnAny: true) != null) {
+      return BlockEvalResult.allow;
+    }
     if (blockFastRepost && status.isFastRepost) {
       return const BlockEvalResult(action: BlockAction.hide, reason: '快转微博');
     }
@@ -348,14 +664,13 @@ class BlockMatcher {
       return const BlockEvalResult(action: BlockAction.hide, reason: '转发微博');
     }
     if (blockVideoStatus &&
-        (status.videos.isNotEmpty ||
-            status.retweeted?.videos.isNotEmpty == true)) {
+        (status.hasVideo || status.retweeted?.hasVideo == true)) {
       return const BlockEvalResult(action: BlockAction.hide, reason: '视频微博');
     }
     if (blockPromoLinks && looksLikePromoLinkStatus(status)) {
       return const BlockEvalResult(action: BlockAction.hide, reason: '推广外链');
     }
-    final hit = _findRuleForStatus(_black, status);
+    final hit = _blackIndex.findForStatus(status);
     if (hit == null) return BlockEvalResult.allow;
     final reason = switch (hit.rule.type) {
       BlockRuleType.source => '来源：${hit.rule.displayTitle}',
@@ -375,115 +690,45 @@ class BlockMatcher {
   bool shouldBlockStatus(Status status) => evaluateStatus(status).shouldHide;
 
   /// 返回命中的黑名单规则 id（若由白名单放行或内置开关命中则返回 null）。
-  int? matchedBlackRuleIdForStatus(Status status) {
-    if (!enabled) return null;
-    if (_findRuleForStatus(_white, status) != null) return null;
-    return _findRuleForStatus(_black, status)?.rule.id;
-  }
+  int? matchedBlackRuleIdForStatus(Status status) =>
+      evaluateStatus(status).ruleId;
 
   /// 判断被转发的原微博本身是否命中屏蔽（仅看原博内容与作者）。
   bool shouldBlockQuoted(Status quoted) {
     if (!enabled) return false;
-    if (_findRuleForStatus(_white, quoted) != null) return false;
+    if (_whiteIndex.findForStatus(quoted, stopOnAny: true) != null) {
+      return false;
+    }
     if (blockPromoLinks && looksLikePromoLinkStatus(quoted)) return true;
-    final hit = _findRuleForStatus(_black, quoted);
+    final hit = _blackIndex.findForStatus(quoted);
     return hit != null && hit.rule.action == BlockAction.hide;
   }
 
   /// 判断单条评论（或楼中楼回复）是否应隐藏。
   bool shouldBlockComment(Comment comment) {
     if (!enabled) return false;
-    if (_findMatchComment(_white, comment) != null) return false;
-    return _findMatchComment(_black, comment) != null;
+    if (_whiteIndex.findForComment(comment, stopOnAny: true) != null) {
+      return false;
+    }
+    final hit = _blackIndex.findForComment(comment);
+    return hit != null && hit.rule.action == BlockAction.hide;
   }
 
   int? matchedBlackRuleIdForComment(Comment comment) {
     if (!enabled) return null;
-    if (_findMatchComment(_white, comment) != null) return null;
-    return _findMatchComment(_black, comment);
+    if (_whiteIndex.findForComment(comment, stopOnAny: true) != null) {
+      return null;
+    }
+    return _blackIndex.findForComment(comment)?.rule.id;
   }
 
   /// 判断热搜条目是否应隐藏（仅关键词/正则/话题规则生效）。
   bool shouldBlockHotItem(HotItem item) {
-    if (!enabled || _black.isEmpty) return false;
+    if (!enabled || _blackIndex.isEmpty) return false;
     final title = item.title;
     if (title.isEmpty) return false;
-    for (final c in _white) {
-      if ((c.rule.type == BlockRuleType.keyword ||
-              c.rule.type == BlockRuleType.topic) &&
-          c.matchesText(title)) {
-        return false;
-      }
-    }
-    for (final c in _black) {
-      if ((c.rule.type == BlockRuleType.keyword ||
-              c.rule.type == BlockRuleType.topic) &&
-          c.rule.action == BlockAction.hide &&
-          c.matchesText(title)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  _CompiledRule? _findRuleForStatus(List<_CompiledRule> rules, Status status) {
-    if (rules.isEmpty) return null;
-    final text = status.plainText;
-    final rt = status.retweeted;
-    final rtText = rt?.plainText ?? '';
-    for (final c in rules) {
-      switch (c.rule.type) {
-        case BlockRuleType.user:
-          if (c.matchesUser(status.user) || c.matchesUser(rt?.user)) {
-            return c;
-          }
-        case BlockRuleType.noRetweetUser:
-          if (rt != null && c.matchesUser(status.user)) {
-            return c;
-          }
-        case BlockRuleType.source:
-          if (c.matchesSource(status.source) ||
-              (rt != null && c.matchesSource(rt.source))) {
-            return c;
-          }
-        case BlockRuleType.keyword:
-        case BlockRuleType.topic:
-          if (c.matchesText(text) ||
-              (rtText.isNotEmpty && c.matchesText(rtText))) {
-            return c;
-          }
-      }
-    }
-    return null;
-  }
-
-  int? _findMatchComment(List<_CompiledRule> rules, Comment comment) {
-    if (rules.isEmpty) return null;
-    final text = comment.plainText;
-    final reply = comment.reply;
-    final replyText = reply?.plainText ?? '';
-    for (final c in rules) {
-      switch (c.rule.type) {
-        case BlockRuleType.user:
-          if (c.matchesUser(comment.user) || c.matchesUser(reply?.user)) {
-            return c.rule.id;
-          }
-        case BlockRuleType.source:
-          if (c.matchesSource(comment.source) ||
-              (reply != null && c.matchesSource(reply.source))) {
-            return c.rule.id;
-          }
-        case BlockRuleType.noRetweetUser:
-          break;
-        case BlockRuleType.keyword:
-        case BlockRuleType.topic:
-          if (c.matchesText(text) ||
-              (replyText.isNotEmpty && c.matchesText(replyText))) {
-            return c.rule.id;
-          }
-      }
-    }
-    return null;
+    if (_whiteIndex.matchesHotTitle(title, hideOnly: false)) return false;
+    return _blackIndex.matchesHotTitle(title, hideOnly: true);
   }
 }
 
@@ -502,6 +747,9 @@ class BlockList extends ChangeNotifier {
   late List<BlockRule> _rules;
   int _nextId = 1;
   BlockMatcher _matcher = BlockMatcher.empty;
+  final Map<int, int> _indexById = <int, int>{};
+  final Set<String> _blockedUids = <String>{};
+  final Set<String> _noRetweetUids = <String>{};
   final Set<String> _countedHitKeys = <String>{};
   Timer? _hitSaveTimer;
   bool _disposed = false;
@@ -522,6 +770,20 @@ class BlockList extends ChangeNotifier {
   }
 
   void _rebuildMatcher() {
+    _indexById.clear();
+    _blockedUids.clear();
+    _noRetweetUids.clear();
+    for (var i = 0; i < _rules.length; i++) {
+      final r = _rules[i];
+      _indexById[r.id] = i;
+      if (!r.isWhitelist) {
+        final v = r.value.trim();
+        if (v.isNotEmpty) {
+          if (r.type == BlockRuleType.user) _blockedUids.add(v);
+          if (r.type == BlockRuleType.noRetweetUser) _noRetweetUids.add(v);
+        }
+      }
+    }
     _matcher = BlockMatcher(
       enabled: _settings.enableBlock,
       blockVideoStatus: _settings.blockVideoStatus,
@@ -542,10 +804,15 @@ class BlockList extends ChangeNotifier {
   /// 记录一次规则命中（按 `ruleId:itemKey` 去重且防抖落盘，不触发构建期 notifyListeners）。
   void recordHit(int ruleId, String itemKey) {
     if (ruleId <= 0 || itemKey.isEmpty || _disposed) return;
-    if (_countedHitKeys.length > 4000) _countedHitKeys.clear();
-    if (!_countedHitKeys.add('$ruleId:$itemKey')) return;
-    final idx = _rules.indexWhere((r) => r.id == ruleId);
-    if (idx < 0) return;
+    final key = '$ruleId:$itemKey';
+    if (!_countedHitKeys.add(key)) return;
+    if (_countedHitKeys.length > 4000) {
+      // 仅淘汰最早的 1000 条，保留近期可见项防重复计数。
+      final drop = _countedHitKeys.take(1000).toList(growable: false);
+      _countedHitKeys.removeAll(drop);
+    }
+    final idx = _indexById[ruleId];
+    if (idx == null || idx >= _rules.length || _rules[idx].id != ruleId) return;
     final old = _rules[idx];
     _rules[idx] = old.copyWith(hitCount: old.hitCount + 1);
     _hitSaveTimer?.cancel();
@@ -576,8 +843,19 @@ class BlockList extends ChangeNotifier {
     'block_video_status': _settings.blockVideoStatus,
     'block_retweet_status': _settings.blockRetweetStatus,
     'block_promo_links': _settings.blockPromoLinks,
+    'block_empty_retweet': _settings.blockEmptyRetweet,
+    'block_fast_repost': _settings.blockFastRepost,
     'rules': [for (final r in _rules) r.toJson()],
   });
+
+  static String _dedupKey(
+    BlockRuleType type,
+    bool isWhitelist,
+    bool isRegex,
+    String value,
+  ) =>
+      '${type.index}|${isWhitelist ? 1 : 0}|${isRegex ? 1 : 0}|'
+      '${_CompiledRule.normalizeValue(type, value)}';
 
   /// 导入规则 JSON（兼容纯数组或 `hobo-block-rules` 包装对象），返回实际新增/更新条数。
   int importRulesJson(String raw, {bool replace = false}) {
@@ -595,38 +873,50 @@ class BlockList extends ChangeNotifier {
       _nextId = 1;
       _countedHitKeys.clear();
     }
+    final existingIndex = <String, int>{
+      for (var i = 0; i < _rules.length; i++)
+        _dedupKey(
+          _rules[i].type,
+          _rules[i].isWhitelist,
+          _rules[i].isRegex,
+          _rules[i].value,
+        ): i,
+    };
+    final now = DateTime.now().millisecondsSinceEpoch;
     var count = 0;
     for (final item in list) {
       if (item is! Map) continue;
-      final rule = BlockRule.fromJson({
-        for (final e in item.entries) e.key.toString(): e.value,
-      });
-      if (rule.value.trim().isEmpty) continue;
+      final rule = BlockRule.fromJson(
+        item is Map<String, dynamic>
+            ? item
+            : {for (final e in item.entries) e.key.toString(): e.value},
+      );
+      if (_CompiledRule.normalizeValue(rule.type, rule.value).isEmpty) continue;
       if (rule.type == BlockRuleType.keyword &&
           rule.isRegex &&
           validateBlockRegex(rule.value) != null) {
         continue;
       }
-      final existingIdx = _rules.indexWhere(
-        (r) =>
-            r.type == rule.type &&
-            r.isWhitelist == rule.isWhitelist &&
-            r.isRegex == rule.isRegex &&
-            r.value.toLowerCase() == rule.value.toLowerCase(),
+      final key = _dedupKey(
+        rule.type,
+        rule.isWhitelist,
+        rule.isRegex,
+        rule.value,
       );
-      if (existingIdx >= 0) {
+      final existingIdx = existingIndex[key];
+      if (existingIdx != null) {
         _rules[existingIdx] = _rules[existingIdx].copyWith(
           label: rule.label.isNotEmpty
               ? rule.label
               : _rules[existingIdx].label,
+          action: rule.action,
         );
       } else {
+        existingIndex[key] = _rules.length;
         _rules.add(
           rule.copyWith(
             id: _nextId++,
-            createdAt: rule.createdAt > 0
-                ? rule.createdAt
-                : DateTime.now().millisecondsSinceEpoch,
+            createdAt: rule.createdAt > 0 ? rule.createdAt : now,
           ),
         );
       }
@@ -655,13 +945,7 @@ class BlockList extends ChangeNotifier {
 
   bool isUserBlocked(String uid) {
     final clean = uid.trim();
-    if (clean.isEmpty) return false;
-    return _rules.any(
-      (r) =>
-          !r.isWhitelist &&
-          r.type == BlockRuleType.user &&
-          r.value.trim() == clean,
-    );
+    return clean.isNotEmpty && _blockedUids.contains(clean);
   }
 
   BlockRule addRule({
@@ -674,12 +958,9 @@ class BlockList extends ChangeNotifier {
   }) {
     final cleanValue = value.trim();
     final cleanLabel = label.trim();
+    final normKey = _dedupKey(type, isWhitelist, isRegex, cleanValue);
     final existingIdx = _rules.indexWhere(
-      (r) =>
-          r.type == type &&
-          r.isWhitelist == isWhitelist &&
-          r.isRegex == isRegex &&
-          r.value.toLowerCase() == cleanValue.toLowerCase(),
+      (r) => _dedupKey(r.type, r.isWhitelist, r.isRegex, r.value) == normKey,
     );
     if (existingIdx >= 0) {
       final updated = _rules[existingIdx].copyWith(
@@ -707,21 +988,14 @@ class BlockList extends ChangeNotifier {
 
   bool isUserNoRetweet(String uid) {
     final clean = uid.trim();
-    if (clean.isEmpty) return false;
-    return _rules.any(
-      (r) =>
-          !r.isWhitelist &&
-          r.type == BlockRuleType.noRetweetUser &&
-          r.value.trim() == clean,
-    );
+    return clean.isNotEmpty && _noRetweetUids.contains(clean);
   }
 
   /// 一键「不看 TA 的转发」（保留其原创微博）。
   bool toggleNoRetweetUser(User user) {
     final uid = user.id.trim();
     if (uid.isEmpty) return false;
-    final exists = isUserNoRetweet(uid);
-    if (exists) {
+    if (isUserNoRetweet(uid)) {
       _rules.removeWhere(
         (r) =>
             !r.isWhitelist &&
@@ -736,8 +1010,10 @@ class BlockList extends ChangeNotifier {
   }
 
   void updateRule(BlockRule rule) {
-    final idx = _rules.indexWhere((r) => r.id == rule.id);
-    if (idx < 0) return;
+    final idx = _indexById[rule.id];
+    if (idx == null || idx >= _rules.length || _rules[idx].id != rule.id) {
+      return;
+    }
     _rules[idx] = rule;
     _persistAndNotify();
   }
@@ -753,15 +1029,7 @@ class BlockList extends ChangeNotifier {
   bool toggleBlockUser(User user) {
     final uid = user.id.trim();
     if (uid.isEmpty) return false;
-    final existing = _rules
-        .where(
-          (r) =>
-              !r.isWhitelist &&
-              r.type == BlockRuleType.user &&
-              r.value.trim() == uid,
-        )
-        .toList();
-    if (existing.isNotEmpty) {
+    if (isUserBlocked(uid)) {
       _rules.removeWhere(
         (r) =>
             !r.isWhitelist &&

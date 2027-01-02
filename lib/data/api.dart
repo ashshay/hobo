@@ -14,6 +14,7 @@ import 'package:dio/io.dart';
 
 import 'cache_store.dart';
 import 'cookie_vault.dart';
+import 'links.dart';
 import 'native_http.dart';
 import '../platform_support.dart';
 
@@ -310,11 +311,43 @@ class Api {
     );
   }
 
+  /// 桌面端表单 POST（`application/x-www-form-urlencoded`）。
+  ///
+  /// 超话关注 / 取关这类 `/ajax_proxy/chaohua/page/*` 接口只认表单字段，
+  /// 发 JSON 会回「参数错误」。
+  static Future<Map<String, dynamic>> postDesktopForm(
+    String target,
+    Map<String, String> form, {
+    String? cookie,
+    String? xsrfToken,
+    String referer = 'https://weibo.com/',
+  }) {
+    return _request(
+      target,
+      method: 'POST',
+      cookie: cookie,
+      form: form,
+      headers: {
+        'User-Agent': desktopUa,
+        'Accept': 'application/json, text/plain, */*',
+        'Referer': referer,
+        'Origin': 'https://weibo.com',
+        'X-Requested-With': 'XMLHttpRequest',
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        if (cookie != null && cookie.isNotEmpty) 'Cookie': cookie,
+        if (xsrfToken != null && xsrfToken.isNotEmpty)
+          'X-XSRF-TOKEN': xsrfToken,
+      },
+    );
+  }
+
   static Future<Map<String, dynamic>> post(
     String target,
     Map<String, String> form, {
     String? cookie,
     String? st,
+    String? referer,
+    String origin = 'https://m.weibo.cn',
   }) {
     return _request(
       target,
@@ -323,8 +356,10 @@ class Api {
       form: form,
       // Dio 对 Map 会做 urlEncode，但不会自动补 Content-Type；不写这一行时
       // `comment/like` 这类接口会直接回 `{"ok":0}`（正文当成空表单）。
+      // 同时补齐 Origin / Referer，与真实浏览器在 m.weibo.cn 上发出的 POST 一致。
       headers: {
-        ..._weiboHeaders(cookie, st),
+        ..._weiboHeaders(cookie, st, referer),
+        if (origin.isNotEmpty) 'Origin': origin,
         'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
       },
     );
@@ -357,6 +392,34 @@ class Api {
       headers: {
         'User-Agent': webUa,
         'Referer': 'https://m.weibo.cn/',
+        if (cookie != null && cookie.isNotEmpty) 'Cookie': cookie,
+      },
+    );
+    final body = response.data?.toString() ?? '';
+    if (response.statusCode == null ||
+        response.statusCode! < 200 ||
+        response.statusCode! >= 300) {
+      throw ApiHttpException(response.statusCode ?? 0, body);
+    }
+    return body;
+  }
+
+  /// 桌面端 HTML GET：使用桌面 UA 与 `https://weibo.com/` Referer。
+  ///
+  /// 用移动端 UA 访问 `https://weibo.com/` 会被服务端直接 302 弹回 `m.weibo.cn`，
+  /// 拿不到桌面端 `XSRF-TOKEN` 与 `WBPSESS`；预热桌面端会话必须走这里。
+  static Future<String> getDesktopHtml(
+    String target,
+    String? cookie, {
+    String referer = 'https://weibo.com/',
+  }) async {
+    final response = await _send(
+      target,
+      headers: {
+        'User-Agent': desktopUa,
+        'Accept':
+            'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Referer': referer,
         if (cookie != null && cookie.isNotEmpty) 'Cookie': cookie,
       },
     );
@@ -596,7 +659,7 @@ class Api {
   };
 
   static Future<String> resolveRedirect(String target, String? cookie) async {
-    var current = unwrapSinaUrlStatic(target) ?? target;
+    var current = unwrapSinaUrl(target) ?? target;
     for (var hop = 0; hop < 6; hop++) {
       if (!current.toLowerCase().startsWith('http://') &&
           !current.toLowerCase().startsWith('https://')) {
@@ -615,7 +678,14 @@ class Api {
           },
           noRedirect: true,
         );
-        final location = response.headers.value('location')?.trim() ?? '';
+        var location = response.headers.value('location')?.trim() ?? '';
+        if (location.isEmpty) {
+          final status = response.statusCode ?? 0;
+          if (status >= 200 && status < 300) {
+            final html = response.data?.toString() ?? '';
+            location = _extractHtmlRedirect(html) ?? '';
+          }
+        }
         if (location.isEmpty) return current;
         final resolved =
             location.toLowerCase().startsWith('http://') ||
@@ -623,7 +693,7 @@ class Api {
                 location.contains('://')
             ? location
             : uri.resolve(location).toString();
-        final next = unwrapSinaUrlStatic(resolved) ?? resolved;
+        final next = unwrapSinaUrl(resolved) ?? resolved;
         if (next == current) return current;
         current = next;
       } on Object {
@@ -631,6 +701,21 @@ class Api {
       }
     }
     return current;
+  }
+
+  static String? _extractHtmlRedirect(String body) {
+    if (body.isEmpty || body.length > 128 * 1024) return null;
+    final meta = RegExp(
+      r'''http-equiv=["']?refresh["']?[^>]*content=["'][^"']*url=([^"'>\s]+)''',
+      caseSensitive: false,
+    ).firstMatch(body);
+    if (meta != null) return meta.group(1)?.trim();
+    final js = RegExp(
+      r'''(?:window\.)?location(?:\.href)?\s*=\s*["'](https?://[^"']+)["']|(?:window\.)?location\.(?:replace|assign)\(\s*["'](https?://[^"']+)["']\s*\)''',
+      caseSensitive: false,
+    ).firstMatch(body);
+    if (js != null) return (js.group(1) ?? js.group(2))?.trim();
+    return null;
   }
 
   /// 上传图片。发微博图字段是 `pic`，私信图是 `file`。
@@ -723,11 +808,17 @@ class Api {
     return subp.isEmpty ? 'SUB=$sub' : 'SUB=$sub; SUBP=$subp';
   }
 
-  static Map<String, String> _weiboHeaders(String? cookie, [String? st]) {
+  static Map<String, String> _weiboHeaders(
+    String? cookie, [
+    String? st,
+    String? referer,
+  ]) {
     return {
       'User-Agent': webUa,
-      'Accept': 'application/json',
-      'Referer': 'https://m.weibo.cn/',
+      'Accept': 'application/json, text/plain, */*',
+      'Referer': (referer != null && referer.isNotEmpty)
+          ? referer
+          : 'https://m.weibo.cn/',
       'X-Requested-With': 'XMLHttpRequest',
       'MWeibo-Pwa': '1',
       if (cookie != null && cookie.isNotEmpty) 'Cookie': cookie,
@@ -810,36 +901,5 @@ class Api {
         responseType: responseType,
       ),
     );
-  }
-
-  /// 拆 `sinaurl?u=` 包装：评论配图、@ 链接都靠它拿到真实地址。
-  static String? unwrapSinaUrlStatic(String raw) {
-    var url = raw.trim();
-    var changed = false;
-    for (var i = 0; i < 3; i++) {
-      final at = url.toLowerCase().indexOf('sinaurl?');
-      if (at < 0) break;
-      final query = url.substring(at + 'sinaurl?'.length);
-      String? target;
-      for (final part in query.split('&')) {
-        final index = part.indexOf('=');
-        final key = index < 0 ? part : part.substring(0, index);
-        if (key == 'u') {
-          target = index < 0 ? '' : part.substring(index + 1);
-          break;
-        }
-      }
-      if (target == null || target.isEmpty) break;
-      String decoded;
-      try {
-        decoded = Uri.decodeComponent(target);
-      } on Object {
-        decoded = target;
-      }
-      if (decoded.trim().isEmpty || decoded == url) break;
-      url = decoded;
-      changed = true;
-    }
-    return changed ? url : null;
   }
 }

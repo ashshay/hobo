@@ -187,8 +187,13 @@ class _RailColumn extends StatelessWidget {
         onTap: onTap,
         child: SizedBox(
           width: threadRailWidth,
+          height: double.infinity,
           child: Center(
-            child: Container(width: threadRailThickness, color: lineColor),
+            child: Container(
+              width: threadRailThickness,
+              height: double.infinity,
+              color: lineColor,
+            ),
           ),
         ),
       ),
@@ -272,109 +277,110 @@ class ThreadedCommentTile extends StatelessWidget {
       user?.name.isNotEmpty == true ? user!.name : '评论',
     );
 
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ThreadRailGutter(
-            ancestorIds: item.ancestorIds,
-            onCollapseAncestor: onCollapseAncestor,
-            leftPadding: gutterLeft,
-          ),
-          Expanded(
-            child: Semantics(
-              button: true,
-              label: '展开回复',
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  onToggleCollapse();
+    final bodyLeft = gutterLeft + item.ancestorIds.length * threadRailWidth;
+    final body = Padding(
+      padding: EdgeInsets.only(left: bodyLeft),
+      child: Semantics(
+        button: true,
+        label: '展开回复',
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            HapticFeedback.selectionClick();
+            onToggleCollapse();
+          },
+          onLongPress: onMoreTap == null
+              ? null
+              : () {
+                  HapticFeedback.mediumImpact();
+                  onMoreTap!();
                 },
-                onLongPress: onMoreTap == null
-                    ? null
-                    : () {
-                        HapticFeedback.mediumImpact();
-                        onMoreTap!();
-                      },
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    item.ancestorIds.isEmpty ? (merged ? 2 : 4) : 4,
-                    isFirst ? 10 : 8,
-                    merged ? 4 : 12,
-                    isLast ? 10 : 8,
-                  ),
-                  child: Row(
-                    children: [
-                      Avatar(url: user?.avatar ?? '', size: 20),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        flex: 0,
-                        child: Text(
-                          displayName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: context.tuneText(
-                            AppTextStyle.caption1,
-                            FontCategory.author,
-                            emphasized: true,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                      if (item.isFloorOwner) ...[
-                        const SizedBox(width: 4),
-                        const _ThreadBadge(label: '楼主'),
-                      ],
-                      if (summary.isNotEmpty) ...[
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            summary,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppTextStyle.caption1
-                                .of(context)
-                                .copyWith(
-                                  color: scheme.onSurfaceVariant.withValues(
-                                    alpha: 0.78,
-                                  ),
-                                ),
-                          ),
-                        ),
-                      ] else
-                        const Spacer(),
-                      const SizedBox(width: 6),
-                      DecoratedBox(
-                        decoration: ShapeDecoration(
-                          color: scheme.primary.withValues(alpha: 0.12),
-                          shape: styleShape(
-                            context,
-                            AppCorner.full,
-                            isFull: true,
-                          ),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 2,
-                          ),
-                          child: Text(
-                            hiddenTotal > 0 ? '+$hiddenTotal' : '已折叠',
-                            style: AppTextStyle.caption2
-                                .of(context, emphasized: true)
-                                .copyWith(color: scheme.primary),
-                          ),
-                        ),
-                      ),
-                    ],
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              item.ancestorIds.isEmpty ? (merged ? 2 : 4) : 4,
+              isFirst ? 10 : 8,
+              merged ? 4 : 12,
+              isLast ? 10 : 8,
+            ),
+            child: Row(
+              children: [
+                Avatar(url: user?.avatar ?? '', size: 20),
+                const SizedBox(width: 6),
+                Flexible(
+                  flex: 0,
+                  child: Text(
+                    displayName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.tuneText(
+                      AppTextStyle.caption1,
+                      FontCategory.author,
+                      emphasized: true,
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
-              ),
+                if (item.isFloorOwner) ...[
+                  const SizedBox(width: 4),
+                  const _ThreadBadge(label: '楼主'),
+                ],
+                if (summary.isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      summary,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTextStyle.caption1
+                          .of(context)
+                          .copyWith(
+                            color: scheme.onSurfaceVariant.withValues(
+                              alpha: 0.78,
+                            ),
+                          ),
+                    ),
+                  ),
+                ] else
+                  const Spacer(),
+                const SizedBox(width: 6),
+                DecoratedBox(
+                  decoration: ShapeDecoration(
+                    color: scheme.primary.withValues(alpha: 0.12),
+                    shape: styleShape(context, AppCorner.full, isFull: true),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    child: Text(
+                      hiddenTotal > 0 ? '+$hiddenTotal' : '已折叠',
+                      style: AppTextStyle.caption2
+                          .of(context, emphasized: true)
+                          .copyWith(color: scheme.primary),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
-        ],
+        ),
       ),
+    );
+    if (item.ancestorIds.isEmpty) return body;
+    return Stack(
+      children: [
+        body,
+        Positioned(
+          left: gutterLeft,
+          top: 0,
+          bottom: 0,
+          child: ThreadRailGutter(
+            ancestorIds: item.ancestorIds,
+            onCollapseAncestor: onCollapseAncestor,
+          ),
+        ),
+      ],
     );
   }
 
@@ -404,198 +410,196 @@ class ThreadedCommentTile extends StatelessWidget {
     final contentLeft = item.ancestorIds.isEmpty ? (merged ? 2.0 : 4.0) : 6.0;
     final replyTo = comment.reply?.user;
 
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ThreadRailGutter(
-            ancestorIds: item.ancestorIds,
-            onCollapseAncestor: onCollapseAncestor,
-            leftPadding: gutterLeft,
-          ),
-          Expanded(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () {
-                HapticFeedback.selectionClick();
-                onToggleCollapse();
+    // 使用 Stack + Positioned 绘制左侧多轨竖线，避免 IntrinsicHeight 包裹
+    // PicGrid（内含 LayoutBuilder）在有图回复时触发固有高度布局异常导致无法渲染。
+    final bodyLeft = gutterLeft + item.ancestorIds.length * threadRailWidth;
+    final body = Padding(
+      padding: EdgeInsets.only(left: bodyLeft),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onToggleCollapse();
+        },
+        onLongPress: onMoreTap == null
+            ? null
+            : () {
+                HapticFeedback.mediumImpact();
+                onMoreTap!();
               },
-              onLongPress: onMoreTap == null
-                  ? null
-                  : () {
-                      HapticFeedback.mediumImpact();
-                      onMoreTap!();
-                    },
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(
-                  contentLeft,
-                  isFirst ? 11 : 9,
-                  merged ? 4 : 12,
-                  isLast ? 8 : 6,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            contentLeft,
+            isFirst ? 11 : 9,
+            merged ? 4 : 12,
+            isLast ? 8 : 6,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  GestureDetector(
+                    onTap: user == null ? null : () => onUser(user),
+                    child: Avatar(url: user?.avatar ?? '', size: avatarSize),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Row(
                       children: [
-                        GestureDetector(
-                          onTap: user == null ? null : () => onUser(user),
-                          child: Avatar(
-                            url: user?.avatar ?? '',
-                            size: avatarSize,
+                        Flexible(
+                          child: GestureDetector(
+                            onTap: user == null ? null : () => onUser(user),
+                            child: Text(
+                              displayName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.tuneText(
+                                AppTextStyle.footnote,
+                                FontCategory.author,
+                                emphasized: true,
+                                color: scheme.onSurface,
+                              ),
+                            ),
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Row(
-                            children: [
-                              Flexible(
-                                child: GestureDetector(
-                                  onTap: user == null
-                                      ? null
-                                      : () => onUser(user),
-                                  child: Text(
-                                    displayName,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: context.tuneText(
-                                      AppTextStyle.footnote,
-                                      FontCategory.author,
-                                      emphasized: true,
-                                      color: scheme.onSurface,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              if (_isAuthor) ...[
-                                const SizedBox(width: 5),
-                                const _ThreadBadge(label: '博主'),
-                              ],
-                              if (item.isFloorOwner) ...[
-                                const SizedBox(width: 5),
-                                const _ThreadBadge(label: '楼主'),
-                              ],
-                              if (comment.isTop) ...[
-                                const SizedBox(width: 5),
-                                _ThreadBadge(label: '置顶', color: scheme.error),
-                              ],
-                              if (item.showReplyTo && replyTo != null) ...[
-                                const SizedBox(width: 5),
-                                Flexible(
-                                  child: Text(
-                                    item.replyToIsFloorOwner
-                                        ? '▸ ${remarkNameOf(context, replyTo.id, replyTo.name)} [楼主]'
-                                        : '▸ ${remarkNameOf(context, replyTo.id, replyTo.name)}',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: AppTextStyle.caption1
-                                        .of(context)
-                                        .copyWith(
-                                          color: scheme.onSurfaceVariant,
-                                        ),
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                        if (onMoreTap != null) ...[
-                          const SizedBox(width: 2),
-                          SizedBox(
-                            width: 28,
-                            height: 22,
-                            child: IconButton(
-                              onPressed: onMoreTap,
-                              tooltip: '更多操作',
-                              iconSize: 15,
-                              padding: EdgeInsets.zero,
-                              icon: GlyphIcon(
-                                HoboGlyphs.more,
-                                size: 15,
-                                color: scheme.onSurfaceVariant,
-                              ),
+                        if (_isAuthor) ...[
+                          const SizedBox(width: 5),
+                          const _ThreadBadge(label: '博主'),
+                        ],
+                        if (item.isFloorOwner) ...[
+                          const SizedBox(width: 5),
+                          const _ThreadBadge(label: '楼主'),
+                        ],
+                        if (comment.isTop) ...[
+                          const SizedBox(width: 5),
+                          _ThreadBadge(label: '置顶', color: scheme.error),
+                        ],
+                        if (item.showReplyTo && replyTo != null) ...[
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              item.replyToIsFloorOwner
+                                  ? '▸ ${remarkNameOf(context, replyTo.id, replyTo.name)} [楼主]'
+                                  : '▸ ${remarkNameOf(context, replyTo.id, replyTo.name)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTextStyle.caption1
+                                  .of(context)
+                                  .copyWith(color: scheme.onSurfaceVariant),
                             ),
                           ),
                         ],
                       ],
                     ),
-                    if (comment.textHtml.trim().isNotEmpty) ...[
-                      const SizedBox(height: 5),
-                      WeiboText(
-                        html: comment.textHtml,
-                        style: context.tuneText(
-                          AppTextStyle.subheadline,
-                          FontCategory.subcomment,
-                          height: 1.46,
-                          color: scheme.onSurface,
-                        ),
-                        onLink: onLink,
-                        maxLines: 80,
-                      ),
-                    ] else if (comment.pics.isEmpty) ...[
-                      const SizedBox(height: 5),
-                      Text(
-                        '[图片/表情]',
-                        style: context.tuneText(
-                          AppTextStyle.subheadline,
-                          FontCategory.subcomment,
-                          height: 1.46,
-                          color: scheme.onSurface,
-                        ),
-                      ),
-                    ],
-                    if (comment.pics.isNotEmpty) ...[
-                      const SizedBox(height: 7),
-                      PicGrid(
-                        pics: comment.pics,
-                        heroScope: comment.id.isNotEmpty
-                            ? 'c:${comment.id}'
-                            : null,
-                        onOpen: onImageTap,
-                        onLongPress: onLongPressImage,
-                        hero: comment.id.isNotEmpty,
-                        maxWidthFactor: 0.78,
-                      ),
-                    ],
-                    const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            timeMeta,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppTextStyle.caption1
-                                .of(context)
-                                .copyWith(color: scheme.onSurfaceVariant),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        _ThreadAction(
-                          label: '回复',
-                          glyph: HoboGlyphs.comment,
+                  ),
+                  if (onMoreTap != null) ...[
+                    const SizedBox(width: 2),
+                    SizedBox(
+                      width: 28,
+                      height: 22,
+                      child: IconButton(
+                        onPressed: onMoreTap,
+                        tooltip: '更多操作',
+                        iconSize: 15,
+                        padding: EdgeInsets.zero,
+                        icon: GlyphIcon(
+                          HoboGlyphs.more,
+                          size: 15,
                           color: scheme.onSurfaceVariant,
-                          onTap: onReply,
                         ),
-                        const SizedBox(width: 2),
-                        _ThreadAction(
-                          label: comment.likes > 0
-                              ? formatCount(comment.likes)
-                              : '赞',
-                          glyph: HoboGlyphs.like,
-                          color: likeColor,
-                          active: comment.liked,
-                          onTap: onLike,
-                        ),
-                      ],
+                      ),
                     ),
                   ],
-                ),
+                ],
               ),
-            ),
+              if (comment.textHtml.trim().isNotEmpty) ...[
+                const SizedBox(height: 5),
+                WeiboText(
+                  html: comment.textHtml,
+                  style: context.tuneText(
+                    AppTextStyle.subheadline,
+                    FontCategory.subcomment,
+                    height: 1.46,
+                    color: scheme.onSurface,
+                  ),
+                  onLink: onLink,
+                  maxLines: 80,
+                ),
+              ] else if (comment.pics.isEmpty) ...[
+                const SizedBox(height: 5),
+                Text(
+                  '[图片/表情]',
+                  style: context.tuneText(
+                    AppTextStyle.subheadline,
+                    FontCategory.subcomment,
+                    height: 1.46,
+                    color: scheme.onSurface,
+                  ),
+                ),
+              ],
+              if (comment.pics.isNotEmpty) ...[
+                const SizedBox(height: 7),
+                PicGrid(
+                  pics: comment.pics,
+                  heroScope: comment.id.isNotEmpty ? 'c:${comment.id}' : null,
+                  onOpen: onImageTap,
+                  onLongPress: onLongPressImage,
+                  hero: comment.id.isNotEmpty,
+                  maxWidthFactor: 0.78,
+                ),
+              ],
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      timeMeta,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTextStyle.caption1
+                          .of(context)
+                          .copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  _ThreadAction(
+                    label: '回复',
+                    glyph: HoboGlyphs.comment,
+                    color: scheme.onSurfaceVariant,
+                    onTap: onReply,
+                  ),
+                  const SizedBox(width: 2),
+                  _ThreadAction(
+                    label: comment.likes > 0
+                        ? formatCount(comment.likes)
+                        : '赞',
+                    glyph: HoboGlyphs.like,
+                    color: likeColor,
+                    active: comment.liked,
+                    onTap: onLike,
+                  ),
+                ],
+              ),
+            ],
           ),
-        ],
+        ),
       ),
+    );
+    if (item.ancestorIds.isEmpty) return body;
+    return Stack(
+      children: [
+        body,
+        Positioned(
+          left: gutterLeft,
+          top: 0,
+          bottom: 0,
+          child: ThreadRailGutter(
+            ancestorIds: item.ancestorIds,
+            onCollapseAncestor: onCollapseAncestor,
+          ),
+        ),
+      ],
     );
   }
 }
@@ -694,40 +698,46 @@ class ContinueThreadTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
     final gutterLeft = merged ? 4.0 : 8.0;
-    final row = IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ThreadRailGutter(
-            ancestorIds: entry.ancestorIds,
-            onCollapseAncestor: onCollapseAncestor,
-            leftPadding: gutterLeft,
-          ),
-          Expanded(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: onContinue,
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(6, 8, merged ? 4 : 12, 10),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      entry.hiddenCount > 0
-                          ? '继续查看此对话 (${entry.hiddenCount} 条) ›'
-                          : '继续查看此对话 ›',
-                      style: AppTextStyle.footnote
-                          .of(context, emphasized: true)
-                          .copyWith(color: scheme.primary),
-                    ),
-                  ],
-                ),
+    final bodyLeft = gutterLeft + entry.ancestorIds.length * threadRailWidth;
+    final body = Padding(
+      padding: EdgeInsets.only(left: bodyLeft),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onContinue,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(6, 8, merged ? 4 : 12, 10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                entry.hiddenCount > 0
+                    ? '继续查看此对话 (${entry.hiddenCount} 条) ›'
+                    : '继续查看此对话 ›',
+                style: AppTextStyle.footnote
+                    .of(context, emphasized: true)
+                    .copyWith(color: scheme.primary),
               ),
-            ),
+            ],
           ),
-        ],
+        ),
       ),
     );
+    final Widget row = entry.ancestorIds.isEmpty
+        ? body
+        : Stack(
+            children: [
+              body,
+              Positioned(
+                left: gutterLeft,
+                top: 0,
+                bottom: 0,
+                child: ThreadRailGutter(
+                  ancestorIds: entry.ancestorIds,
+                  onCollapseAncestor: onCollapseAncestor,
+                ),
+              ),
+            ],
+          );
 
     return _wrapThreadRowSurface(
       context: context,

@@ -1083,33 +1083,37 @@ class ThreadedPreviewList extends StatelessWidget {
               isLast: i == rows.length - 1 && total <= rows.length,
             ),
           if (total > rows.length || rows.isEmpty)
-            IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SizedBox(
+            Stack(
+              children: [
+                Padding(
+                  padding: EdgeInsets.only(
+                    left: 16,
+                    top: rows.isNotEmpty ? 4 : 2,
+                    bottom: 2,
+                  ),
+                  child: Text(
+                    total > 0 ? '查看全部 $total 条回复 ›' : '查看全部回复 ›',
+                    style: AppTextStyle.footnote
+                        .of(context, emphasized: true)
+                        .copyWith(color: scheme.primary),
+                  ),
+                ),
+                Positioned(
+                  left: 0,
+                  top: 0,
+                  bottom: 0,
+                  child: SizedBox(
                     width: 10,
                     child: Center(
-                      child: Container(width: 1.5, color: railColor),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Padding(
-                      padding: EdgeInsets.only(
-                        top: rows.isNotEmpty ? 4 : 2,
-                        bottom: 2,
-                      ),
-                      child: Text(
-                        total > 0 ? '查看全部 $total 条回复 ›' : '查看全部回复 ›',
-                        style: AppTextStyle.footnote
-                            .of(context, emphasized: true)
-                            .copyWith(color: scheme.primary),
+                      child: Container(
+                        width: 1.5,
+                        height: double.infinity,
+                        color: railColor,
                       ),
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
         ],
       ),
@@ -1153,59 +1157,73 @@ class _PreviewThreadLine extends StatelessWidget {
     // 至少保留 1 根根竖线，表达「属于当前主评的子回复」；每深一级增加 1 根细竖线。
     final railCount = row.depth + 1;
 
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var i = 0; i < railCount; i++)
-            SizedBox(
-              width: 10,
-              child: Center(child: Container(width: 1.5, color: railColor)),
-            ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Padding(
-              padding: EdgeInsets.only(top: 2, bottom: isLast ? 2 : 5),
-              child: Text.rich(
-                TextSpan(
-                  style: baseStyle,
-                  children: [
-                    TextSpan(
-                      text: displayName,
-                      style: context.tuneText(
-                        AppTextStyle.footnote,
-                        FontCategory.author,
-                        emphasized: true,
-                        height: 1.4,
-                        color: scheme.primary,
-                      ),
-                    ),
-                    if (row.isFloorOwner)
-                      TextSpan(
-                        text: ' [楼主]',
-                        style: AppTextStyle.caption1
-                            .of(context, emphasized: true)
-                            .copyWith(color: scheme.primary),
-                      ),
-                    if (row.showReplyTo && replyTo != null)
-                      TextSpan(
-                        text:
-                            ' ▸ ${remarkNameOf(context, replyTo.id, replyTo.name)}'
-                            '${row.replyToIsFloorOwner ? ' [楼主]' : ''}',
-                        style: baseStyle.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    TextSpan(text: '：$displayText'),
-                  ],
-                ),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
+    return Stack(
+      children: [
+        Padding(
+          padding: EdgeInsets.only(
+            left: railCount * 10.0 + 6,
+            top: 2,
+            bottom: isLast ? 2 : 5,
           ),
-        ],
-      ),
+          child: Text.rich(
+            TextSpan(
+              style: baseStyle,
+              children: [
+                TextSpan(
+                  text: displayName,
+                  style: context.tuneText(
+                    AppTextStyle.footnote,
+                    FontCategory.author,
+                    emphasized: true,
+                    height: 1.4,
+                    color: scheme.primary,
+                  ),
+                ),
+                if (row.isFloorOwner)
+                  TextSpan(
+                    text: ' [楼主]',
+                    style: AppTextStyle.caption1
+                        .of(context, emphasized: true)
+                        .copyWith(color: scheme.primary),
+                  ),
+                if (row.showReplyTo && replyTo != null)
+                  TextSpan(
+                    text:
+                        ' ▸ ${remarkNameOf(context, replyTo.id, replyTo.name)}'
+                        '${row.replyToIsFloorOwner ? ' [楼主]' : ''}',
+                    style: baseStyle.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                TextSpan(text: '：$displayText'),
+              ],
+            ),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        Positioned(
+          left: 0,
+          top: 0,
+          bottom: 0,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var i = 0; i < railCount; i++)
+                SizedBox(
+                  width: 10,
+                  height: double.infinity,
+                  child: Center(
+                    child: Container(
+                      width: 1.5,
+                      height: double.infinity,
+                      color: railColor,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

@@ -70,6 +70,11 @@ class _RepliesPageState extends State<RepliesPage> {
   int _loadGeneration = 0;
   int _lastMaxDepth = CommentTreeBuilder.phoneMaxDepth;
   bool _anchorFocusApplied = false;
+  bool _didInitialTargetLookup = false;
+
+  /// 楼中楼排序方式：默认按时间（与微博 `buildComments?fetch_level=1` 一致），
+  /// 切到「按热度」时不再使用线程式评论区，避免打散热度排行。
+  CommentSort _sort = CommentSort.time;
 
   /// 连续几页没有新回复：游标翻页的页与页之间会重叠，一页全重复不算到底。
   int _dryMore = 0;
@@ -146,11 +151,14 @@ class _RepliesPageState extends State<RepliesPage> {
     return (loadedCount / total).clamp(0.0, 1.0);
   }
 
+  bool _isThreadedActive(Settings settings) =>
+      _sort == CommentSort.time && settings.commentThreaded;
+
   /// 线程模式下后台节流拉齐最多 100 条，避免深层回复因为只加载了第一页
   /// 而被当成孤儿挂到顶层。失败时静默保留已加载内容，仍可手动翻页。
   Future<void> _autoFillThreadPages(int generation) async {
     if (!mounted || generation != _loadGeneration) return;
-    if (!context.read<Settings>().commentThreaded) return;
+    if (!_isThreadedActive(context.read<Settings>())) return;
     setState(() {
       _autoFetching = true;
       _autoFetchProgress = _computeAutoProgress(_replies.length);
@@ -158,19 +166,29 @@ class _RepliesPageState extends State<RepliesPage> {
     try {
       while (mounted &&
           generation == _loadGeneration &&
+          _sort == CommentSort.time &&
           !_atEnd &&
           _maxId.isNotEmpty &&
           _replies.length < _autoFetchCap) {
         await Future<void>.delayed(_autoFetchDelay);
-        if (!mounted || generation != _loadGeneration) break;
+        if (!mounted ||
+            generation != _loadGeneration ||
+            _sort != CommentSort.time) {
+          break;
+        }
         final prevMax = _maxId;
         final page = await context.read<Repo>().commentReplies(
           widget.comment.id,
           uid: widget.authorId,
+          sort: _sort,
           maxId: prevMax,
           maxIdType: _maxIdType,
         );
-        if (!mounted || generation != _loadGeneration) break;
+        if (!mounted ||
+            generation != _loadGeneration ||
+            _sort != CommentSort.time) {
+          break;
+        }
         final seen = {for (final c in _replies) c.id};
         var added = 0;
         setState(() {
@@ -241,6 +259,7 @@ class _RepliesPageState extends State<RepliesPage> {
     if (more && (_loadingMore || _atEnd || _autoFetching)) return;
     if (!more) _loadGeneration++;
     final generation = _loadGeneration;
+    final sort = _sort;
     setState(() {
       if (more) {
         _loadingMore = true;
@@ -254,16 +273,17 @@ class _RepliesPageState extends State<RepliesPage> {
       }
     });
     if (!more) await _resolveRoot();
-    if (!mounted) return;
+    if (!mounted || generation != _loadGeneration || sort != _sort) return;
     try {
       final prevMax = _maxId;
       final page = await context.read<Repo>().commentReplies(
         widget.comment.id,
         uid: widget.authorId,
+        sort: sort,
         maxId: more ? prevMax : null,
         maxIdType: _maxIdType,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration || sort != _sort) return;
       var added = page.items.length;
       setState(() {
         if (more) {
@@ -287,11 +307,14 @@ class _RepliesPageState extends State<RepliesPage> {
         _loadingMore = false;
       });
       if (!more) {
-        // 目标回复可能在后几页；找到后等它布局出来再定位。
-        await _loadUntilTargetReply();
-        _scheduleFocusReply();
-        if (mounted && generation == _loadGeneration) {
-          final threaded = context.read<Settings>().commentThreaded;
+        if (!_didInitialTargetLookup) {
+          _didInitialTargetLookup = true;
+          // 目标回复可能在后几页；找到后等它布局出来再定位。
+          await _loadUntilTargetReply();
+          _scheduleFocusReply();
+        }
+        if (mounted && generation == _loadGeneration && sort == _sort) {
+          final threaded = _isThreadedActive(context.read<Settings>());
           final target = widget.focusReplyId ?? '';
           if (threaded && target.isNotEmpty) {
             _applyAnchorExpandAndFocus(target);
@@ -305,13 +328,34 @@ class _RepliesPageState extends State<RepliesPage> {
         }
       }
     } on Object catch (e) {
-      if (!mounted || generation != _loadGeneration) return;
+      if (!mounted || generation != _loadGeneration || sort != _sort) return;
       setState(() {
         _error = e.toString();
         _loading = false;
         _loadingMore = false;
       });
     }
+  }
+
+  void _switchSort(CommentSort sort) {
+    if (sort == _sort) return;
+    setState(() {
+      _sort = sort;
+      _replies.clear();
+      _maxId = '0';
+      _maxIdType = 0;
+      _dryMore = 0;
+      _atEnd = false;
+      _error = null;
+      _loading = true;
+      _loadingMore = false;
+      _autoFetching = false;
+      _autoFetchProgress = 0;
+      _focusStack.clear();
+      _collapsedIds.clear();
+      _anchorFocusApplied = false;
+    });
+    unawaited(_load());
   }
 
   Future<void> _loadUntilTargetReply() async {
@@ -400,19 +444,21 @@ class _RepliesPageState extends State<RepliesPage> {
       setState(() {
         _replies.insert(0, created);
         if (_total < _replies.length) _total = _replies.length;
-        _collapsedIds.remove(target.id);
-        final matcher = _blockMatcher();
-        final tree = CommentTreeBuilder.build(
-          rawComments: _replies,
-          rootCommentId: _root.id,
-          rootAuthor: _root.user,
-          orderBy: 'score',
-          maxVisualDepth: _lastMaxDepth,
-          isBlocked: matcher.isActive ? matcher.shouldBlockComment : null,
-        );
-        final ancestors = tree.ancestorsById[created.id];
-        if (ancestors != null) {
-          _collapsedIds.removeAll(ancestors);
+        if (_isThreadedActive(context.read<Settings>())) {
+          _collapsedIds.remove(target.id);
+          final matcher = _blockMatcher();
+          final tree = CommentTreeBuilder.build(
+            rawComments: _replies,
+            rootCommentId: _root.id,
+            rootAuthor: _root.user,
+            orderBy: 'score',
+            maxVisualDepth: _lastMaxDepth,
+            isBlocked: matcher.isActive ? matcher.shouldBlockComment : null,
+          );
+          final ancestors = tree.ancestorsById[created.id];
+          if (ancestors != null) {
+            _collapsedIds.removeAll(ancestors);
+          }
         }
       });
     } else {
@@ -422,6 +468,7 @@ class _RepliesPageState extends State<RepliesPage> {
   }
 
   void _toggleThreadedMode(bool currentThreaded) {
+    if (_sort != CommentSort.time) return;
     final next = !currentThreaded;
     context.read<Settings>().applyCommentThreaded(next);
     if (!next) {
@@ -534,7 +581,7 @@ class _RepliesPageState extends State<RepliesPage> {
   Widget build(BuildContext context) {
     final ownUid = context.read<Repo>().session?.uid ?? '';
     final settings = context.watch<Settings>();
-    final threaded = settings.commentThreaded;
+    final threaded = _isThreadedActive(settings);
     final commentStyle = settings.commentStyle;
     final commentSpacing = settings.commentSpacing;
     BlockMatcher matcher = BlockMatcher.empty;
@@ -766,42 +813,88 @@ class _RepliesPageState extends State<RepliesPage> {
                           padding: const EdgeInsets.symmetric(vertical: 10),
                           child: Row(
                             children: [
-                              Text(
-                                focusComment != null ? '当前分支回复' : '全部回复',
-                                style: AppTextStyle.headline
-                                    .of(context)
-                                    .copyWith(
-                                      fontSize: 15,
-                                      color: context.colorScheme.onSurface,
-                                    ),
+                              Expanded(
+                                child: Text(
+                                  focusComment != null ? '当前分支回复' : '全部回复',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTextStyle.headline
+                                      .of(context)
+                                      .copyWith(
+                                        fontSize: 15,
+                                        color: context.colorScheme.onSurface,
+                                      ),
+                                ),
                               ),
-                              const Spacer(),
                               if (_loadingMore || _autoFetching) ...[
                                 const ActivityIndicator(size: 14),
-                                const SizedBox(width: 10),
+                                const SizedBox(width: 6),
+                              ],
+                              if (_sort == CommentSort.time) ...[
+                                PressSurface(
+                                  key: const ValueKey(
+                                    'toggle-threaded-comments',
+                                  ),
+                                  fill: const Color(0x00000000),
+                                  shape: AppShape.all(
+                                    context.corner(AppCorner.sm),
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 5,
+                                    vertical: 4,
+                                  ),
+                                  onPressed: () =>
+                                      _toggleThreadedMode(threaded),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      GlyphIcon(
+                                        HoboGlyphs.comment,
+                                        size: 14,
+                                        color: context.colorScheme.primary,
+                                      ),
+                                      const SizedBox(width: 3),
+                                      Text(
+                                        threaded ? '线程' : '平铺',
+                                        style: AppTextStyle.footnote
+                                            .of(context)
+                                            .copyWith(
+                                              fontSize: 13,
+                                              color:
+                                                  context.colorScheme.primary,
+                                            ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 2),
                               ],
                               PressSurface(
-                                key: const ValueKey('toggle-threaded-comments'),
+                                key: const ValueKey('toggle-replies-sort'),
                                 fill: const Color(0x00000000),
                                 shape: AppShape.all(
                                   context.corner(AppCorner.sm),
                                 ),
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
+                                  horizontal: 5,
                                   vertical: 4,
                                 ),
-                                onPressed: () => _toggleThreadedMode(threaded),
+                                onPressed: () => _switchSort(
+                                  _sort == CommentSort.hot
+                                      ? CommentSort.time
+                                      : CommentSort.hot,
+                                ),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     GlyphIcon(
-                                      HoboGlyphs.comment,
+                                      Glyphs.sort,
                                       size: 14,
                                       color: context.colorScheme.primary,
                                     ),
-                                    const SizedBox(width: 4),
+                                    const SizedBox(width: 3),
                                     Text(
-                                      threaded ? '线程' : '平铺',
+                                      _sort == CommentSort.hot ? '按热度' : '按时间',
                                       style: AppTextStyle.footnote
                                           .of(context)
                                           .copyWith(
@@ -812,14 +905,14 @@ class _RepliesPageState extends State<RepliesPage> {
                                   ],
                                 ),
                               ),
-                              const SizedBox(width: 4),
+                              const SizedBox(width: 2),
                               PressSurface(
                                 fill: const Color(0x00000000),
                                 shape: AppShape.all(
                                   context.corner(AppCorner.sm),
                                 ),
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
+                                  horizontal: 5,
                                   vertical: 4,
                                 ),
                                 onPressed: () => openStatusById(

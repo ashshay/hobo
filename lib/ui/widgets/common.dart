@@ -202,6 +202,15 @@ class HoboBlurBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 浮在滚动正文上方的顶栏 / 选项卡 / 底栏必须拦截自身区域的指针命中，
+    // 否则 LiquidGlass / M3GlassSurface / DecoratedBox 的空白区域会穿透点击到被遮挡的列表内容。
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      child: _buildSurface(context),
+    );
+  }
+
+  Widget _buildSurface(BuildContext context) {
     final scheme = context.colorScheme;
     if (context.isM3) {
       final hasBackdrop = context.hasBackdrop;
@@ -465,10 +474,13 @@ class HoboAppBar extends StatelessWidget implements PreferredSizeWidget {
       hidden: hiddenByScroll,
       duration: disabled ? Duration.zero : const Duration(milliseconds: 220),
       // 毛玻璃：列表滚到顶栏（含选项卡）下面时只透出模糊的一层，和底栏是同一套观感。
+      // 始终保留 Column 包裹，避免 bottom 在 null / 非 null 间切换时卸载重建 bar，
+      // 导致搜索页编辑已提交的搜索词时 SearchField 失焦并关闭输入法。
       child: HoboBlurBar(
-        child: bottom == null
-            ? bar
-            : Column(mainAxisSize: MainAxisSize.min, children: [bar, bottom]),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [bar, ?bottom],
+        ),
       ),
     );
   }
@@ -1660,18 +1672,6 @@ Future<void> runGuarded(
       level: BannerLevel.error,
     );
   }
-}
-
-/// 延时弹出的轻提示，避免在 build 里直接开 banner。
-void scheduleToast(
-  BuildContext context,
-  String message, {
-  BannerLevel level = BannerLevel.info,
-}) {
-  WidgetsBinding.instance.addPostFrameCallback((_) {
-    if (!context.mounted) return;
-    showHoboToast(context, message, level: level);
-  });
 }
 
 /// 0.5dp 的分隔线：prism 的 Divider 没有 color 参数，这里自己画一条。

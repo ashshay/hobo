@@ -339,10 +339,14 @@ class _VersionCard extends StatelessWidget {
               // 相对上一版本：删除内容红色加删除线，新增内容高亮。
               _DiffText(runs: diffRuns, style: bodyStyle)
             else
-              WeiboText(
-                html: version.textHtml,
-                onLink: (url) => handleLink(context, url),
-                style: bodyStyle,
+              SizedBox(
+                width: double.infinity,
+                child: WeiboText(
+                  html: version.textHtml,
+                  onLink: (url) => handleLink(context, url),
+                  style: bodyStyle,
+                  textAlign: TextAlign.justify,
+                ),
               ),
           ],
           if (displayPics.isNotEmpty) ...[

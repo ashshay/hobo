@@ -182,6 +182,17 @@ void main() {
     expect(find.text('阅读 5667'), findsOneWidget);
     expect(find.text('已编辑'), findsWidgets);
     expect(tester.takeException(), isNull);
+
+    // 验证阅读量与已编辑标签在卡片右上角竖排叠放（节省横向空间）。
+    final headerTags = find.byKey(const ValueKey('status-header-trailing-tags'));
+    expect(headerTags, findsOneWidget);
+    final readsRect = tester.getRect(
+      find.descendant(of: headerTags, matching: find.text('阅读 5667')),
+    );
+    final editedRect = tester.getRect(
+      find.descendant(of: headerTags, matching: find.text('已编辑')),
+    );
+    expect(editedRect.top, greaterThanOrEqualTo(readsRect.bottom));
   });
 
   testWidgets('详情页优先保留列表带入的阅读量；均为 0 时不显示标签', (tester) async {

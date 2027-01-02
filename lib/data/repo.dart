@@ -26,8 +26,19 @@ import 'settings.dart';
 import 'store.dart';
 import 'super_topic.dart';
 import 'super_topic_id.dart';
+import 'time_search.dart';
+
+export 'time_search.dart';
 
 const _stTtlMs = 10 * 60 * 1000;
+
+/// `m.weibo.cn/api/config` 下发的 `mweibo_short_token` 有效期仅 15 秒；
+/// 关注等高敏感写操作前若距上次拉 config 超过 10 秒，先主动刷新一次，
+/// 确保 `XSRF-TOKEN` 与 `mweibo_short_token` 均在有效窗内。
+const _shortTokenTtlMs = 10 * 1000;
+const _defaultSpr = 'screen:390x844';
+const _desktopFollowCreateUrl = 'https://weibo.com/ajax/friendships/create';
+const _desktopFollowDestroyUrl = 'https://weibo.com/ajax/friendships/destory';
 const _webHeartbeatMs = 6 * 60 * 60 * 1000;
 const _heartbeatRetryMs = 5 * 60 * 1000;
 const _sessionRenewIntervalMs = 24 * 60 * 60 * 1000;
@@ -62,10 +73,14 @@ const _favoriteDestroyUrl = 'https://weibo.com/ajax/statuses/destoryFavorites';
 /// 这两个接口按来源页校验，`weibo.com/` 不够，必须是收藏页。
 const _favoriteReferer = 'https://weibo.com/fav';
 
+/// 触发人机验证的接口渠道：决定验证完成后重发回移动端还是桌面端接口。
+enum VerificationChannel { mobile, desktop }
+
 /// 写操作被微博风控拦下、要求先过人机验证（`ok:0` + `error_type:captcha`，
 /// 或消息里明确要求验证）。现代 m.weibo.cn 通过 `extra` 下发网易易盾 / 极验的
 /// `captcha_id`，验证通过后把返回的 `validate` / `captcha_id` / `validate_type`
-/// 随原请求重发；老形态仍兼容 `_code`。
+/// 随原请求重发；桌面端 weibo.com 也会通过 `error_code: 20062 / 20067` 下发验证；
+/// 老形态仍兼容 `_code`。
 class VerificationRequired extends ApiException {
   VerificationRequired(
     super.message, [
@@ -73,6 +88,8 @@ class VerificationRequired extends ApiException {
     this.captchaId = '',
     this.validateType = '',
     this.verifyUrl = '',
+    this.channel = VerificationChannel.mobile,
+    this.extraFields = const {},
   ]);
 
   /// 网易易盾 / 极验验证码 id（响应中的 `extra` 或 `captcha_id` 字段）。
@@ -84,7 +101,121 @@ class VerificationRequired extends ApiException {
   /// 服务端附带的网页验证跳转地址（如 `btn.url` / `url`），供网页兜底使用。
   final String verifyUrl;
 
+  /// 触发本次验证的写接口渠道（移动端 `m.weibo.cn` 或桌面端 `weibo.com`）。
+  final VerificationChannel channel;
+
+  /// 服务端要求在重放请求时一并回传的附加字段（如桌面端 `20067` 的 `exception_key`）。
+  final Map<String, String> extraFields;
+
   bool get hasCaptchaId => captchaId.trim().isNotEmpty;
+}
+
+/// 关注/取关在移动端与桌面端直连 API 均被微博以「账号使用环境异常」等风控拒绝：
+/// 属于 [ApiException] 子类，供界面提供一键进入内置微博网页完成操作并自动回源同步状态。
+class FollowEnvironmentException extends ApiException {
+  FollowEnvironmentException(super.message, [super.errno]);
+}
+
+/// 识别「账号使用环境异常，关注失败」这类环境风控报错（含常见 errno `20567`/`20573`/`20521`/`432`）。
+bool isFollowEnvironmentError(String message, [String? errno]) {
+  final code = (errno ?? '').trim();
+  if (code == '20567' ||
+      code == '20573' ||
+      code == '20521' ||
+      code == '432') {
+    return true;
+  }
+  final text = message.trim();
+  if (text.isEmpty) return false;
+  return text.contains('环境异常') ||
+      text.contains('使用环境') ||
+      text.contains('账号异常') ||
+      text.contains('帐号异常') ||
+      text.contains('操作异常') ||
+      text.contains('行为异常') ||
+      text.contains('安全限制') ||
+      text.contains('风控');
+}
+
+/// 从 `m.weibo.cn/api/container/getIndex` 返回的 `userInfo.toolbar_menus` 中提取
+/// 官方关注按钮携带的 `followcardid`，供关注请求原样附带。
+String extractFollowCardId(Map<String, dynamic> root) {
+  final menus = root.obj('data')?.obj('userInfo')?.arr('toolbar_menus');
+  if (menus == null) return '';
+  for (final item in menus) {
+    final menu = jObj(item);
+    if (menu == null) continue;
+    final params = menu.obj('params');
+    final ext = params?.obj('extparams');
+    final cardId = firstNonEmpty([
+      ext?.str('followcardid').trim() ?? '',
+      params?.str('followcardid').trim() ?? '',
+    ]);
+    if (cardId.isNotEmpty) return cardId;
+  }
+  return '';
+}
+
+/// 解析桌面端 `weibo.com/ajax/*` 写接口返回体的人机验证要求（对应官方前端
+/// `error_code === 20062` 易盾 / `error_code === 20067` 阿里验证，及通用 `captcha`）。
+VerificationRequired? parseDesktopVerificationRequired(
+  Map<String, dynamic> root,
+) {
+  if (root.intOf('ok', 0) > 0) return null;
+  final errorCode = root.intOf('error_code', 0);
+  final dataObj = root.obj('data');
+  final validateObj = root.obj('validate') ?? dataObj?.obj('validate');
+  final message = firstNonEmpty([
+    root.str('msg'),
+    root.str('message'),
+    root.str('title'),
+  ]);
+  final verifyUrl = firstNonEmpty([
+    root.obj('btn')?.str('url').trim() ?? '',
+    root.str('url').trim(),
+    dataObj?.str('url').trim() ?? '',
+  ]);
+  if (errorCode == 20062) {
+    final captchaId = firstNonEmpty([
+      root.str('captcha_id').trim(),
+      dataObj?.str('captcha_id').trim() ?? '',
+      root.str('extra').trim(),
+    ]);
+    return VerificationRequired(
+      message.isEmpty ? '请完成安全验证' : message,
+      '20062',
+      captchaId,
+      captchaId.isNotEmpty ? 'yidun' : '',
+      verifyUrl,
+      VerificationChannel.desktop,
+    );
+  }
+  if (errorCode == 20067) {
+    final challenge = firstNonEmpty([
+      validateObj?.str('challenge').trim() ?? '',
+      root.str('captcha_id').trim(),
+    ]);
+    final exceptionKey = validateObj?.str('exception_key').trim() ?? '';
+    return VerificationRequired(
+      message.isEmpty ? '请完成安全验证' : message,
+      '20067',
+      challenge,
+      challenge.isNotEmpty ? 'yidun' : '',
+      verifyUrl,
+      VerificationChannel.desktop,
+      exceptionKey.isNotEmpty ? {'exception_key': exceptionKey} : const {},
+    );
+  }
+  final common = parseVerificationRequired(root);
+  if (common == null) return null;
+  return VerificationRequired(
+    common.message,
+    common.errno,
+    common.captchaId,
+    common.validateType,
+    common.verifyUrl,
+    VerificationChannel.desktop,
+  );
 }
 
 /// 解析一次写接口返回体：要求人机验证时返回异常对象，否则返回 null。
@@ -229,6 +360,17 @@ class SearchFilter {
       (userScope != SearchUserScope.all ? 1 : 0);
 
   bool get isEmpty => activeCount == 0;
+
+  bool get hasTimeFilter => WeiboTimeSelection.fromFilter(this).isActive;
+
+  String timeLabel({DateTime? now, String emptyLabel = '按时间'}) =>
+      WeiboTimeSelection.fromFilter(this).shortLabel(
+        now: now,
+        emptyLabel: emptyLabel,
+      );
+
+  SearchFilter withTimeSelection(WeiboTimeSelection selection) =>
+      selection.applyTo(this);
 
   SearchFilter copyWith({
     SearchTimeRange? timeRange,
@@ -572,6 +714,32 @@ List<Status> orderGroupTimelineItems(List<Status> items) {
   return [for (final entry in kept) entry.$2];
 }
 
+typedef MobileFollowPoster =
+    Future<Map<String, dynamic>> Function(
+      String url,
+      Map<String, String> form, {
+      String? cookie,
+      String? st,
+      String? referer,
+    });
+
+typedef DesktopFollowPoster =
+    Future<Map<String, dynamic>> Function(
+      String url,
+      Map<String, String> form, {
+      String? cookie,
+      String? xsrfToken,
+      required String referer,
+    });
+
+typedef DesktopSearchFetcher =
+    Future<Map<String, dynamic>> Function(
+      String url,
+      String? cookie, {
+      String? xsrfToken,
+      required String referer,
+    });
+
 class Repo extends ChangeNotifier {
   Repo({
     required this.store,
@@ -580,8 +748,27 @@ class Repo extends ChangeNotifier {
     Future<String> Function(String url, String? cookie)? webHeartbeatFetcher,
     Future<Map<String, dynamic>> Function(String url, String? cookie)?
     followGroupsFetcher,
+    Future<Map<String, dynamic>> Function(String url, String? cookie)?
+    configFetcher,
+    Future<String> Function(String url, String? cookie)? desktopWarmFetcher,
+    MobileFollowPoster? mobileFollowPoster,
+    DesktopFollowPoster? desktopFollowPoster,
+    DesktopSearchFetcher? desktopSearchFetcher,
+    Future<String> Function(String url, String? cookie)? sWeiboHtmlFetcher,
+    Future<Status?> Function(String id)? statusDetailFetcher,
+    Future<Map<String, String>> Function()? webViewCookieReader,
   }) : _webHeartbeatFetcher = webHeartbeatFetcher ?? Api.getHtml,
-       _followGroupsFetcher = followGroupsFetcher {
+       _followGroupsFetcher = followGroupsFetcher,
+       _configFetcher = configFetcher ?? _defaultConfigFetcher,
+       _desktopWarmFetcher = desktopWarmFetcher ?? Api.getDesktopHtml,
+       _mobileFollowPoster = mobileFollowPoster ?? _defaultMobileFollowPoster,
+       _desktopFollowPoster =
+           desktopFollowPoster ?? _defaultDesktopFollowPoster,
+       _desktopSearchFetcher =
+           desktopSearchFetcher ?? _defaultDesktopSearchFetcher,
+       _sWeiboHtmlFetcher = sWeiboHtmlFetcher ?? _defaultSWeiboHtmlFetcher,
+       _customDetailFetcher = statusDetailFetcher,
+       _webViewCookieReader = webViewCookieReader ?? CookieVault.readDomains {
     session = store.session();
     visitorCookie = store.visitorCookie();
     for (final status in store.favorites()) {
@@ -590,6 +777,50 @@ class Repo extends ChangeNotifier {
     Api.cookieSink = _absorbCookies;
   }
 
+  static Future<Map<String, dynamic>> _defaultConfigFetcher(
+    String url,
+    String? cookie,
+  ) => Api.get(url, cookie, force: true);
+
+  static Future<Map<String, dynamic>> _defaultMobileFollowPoster(
+    String url,
+    Map<String, String> form, {
+    String? cookie,
+    String? st,
+    String? referer,
+  }) => Api.post(url, form, cookie: cookie, st: st, referer: referer);
+
+  static Future<Map<String, dynamic>> _defaultDesktopFollowPoster(
+    String url,
+    Map<String, String> form, {
+    String? cookie,
+    String? xsrfToken,
+    required String referer,
+  }) => Api.postDesktopForm(
+    url,
+    form,
+    cookie: cookie,
+    xsrfToken: xsrfToken,
+    referer: referer,
+  );
+
+  static Future<Map<String, dynamic>> _defaultDesktopSearchFetcher(
+    String url,
+    String? cookie, {
+    String? xsrfToken,
+    required String referer,
+  }) => Api.getDesktop(
+    url,
+    cookie,
+    referer: referer,
+    xsrfToken: xsrfToken,
+  );
+
+  static Future<String> _defaultSWeiboHtmlFetcher(
+    String url,
+    String? cookie,
+  ) => Api.getDesktopHtml(url, cookie, referer: 'https://s.weibo.com/');
+
   final Store store;
   final Settings settings;
   final FollowTags followTags;
@@ -597,6 +828,18 @@ class Repo extends ChangeNotifier {
   _webHeartbeatFetcher;
   final Future<Map<String, dynamic>> Function(String url, String? cookie)?
   _followGroupsFetcher;
+  final Future<Map<String, dynamic>> Function(String url, String? cookie)
+  _configFetcher;
+  final Future<String> Function(String url, String? cookie) _desktopWarmFetcher;
+  final MobileFollowPoster _mobileFollowPoster;
+  final DesktopFollowPoster _desktopFollowPoster;
+  final DesktopSearchFetcher _desktopSearchFetcher;
+  final Future<String> Function(String url, String? cookie) _sWeiboHtmlFetcher;
+  final Future<Status?> Function(String id)? _customDetailFetcher;
+  final Future<Map<String, String>> Function() _webViewCookieReader;
+
+  /// 最近查看过的博主主页下发的 `followcardid`（uid → followcardid）。
+  final Map<String, String> _followCardIds = <String, String>{};
 
   /// 同一次网页心跳的并发调用（冷启动 + 回到前台 + 定时器可能撞在一起）合并成一个请求。
   Future<bool>? _heartbeatPending;
@@ -673,6 +916,11 @@ class Repo extends ChangeNotifier {
   final Map<String, String> _statusVoteIdCache = {};
   final Map<String, String> _uidByNameCache = {};
   final Map<String, int> _likeBusy = {};
+
+  /// 近期已确认成功的点赞 / 取消赞覆盖表（TTL 内兜底微博信息流边缘缓存或未下发
+  /// `attitudes_status` 的接口，避免刚赞完立刻刷新红心短暂回弹）。
+  static const _likeOverrideTtlMs = 2 * 60 * 1000;
+  final Map<String, ({bool liked, int at})> _likeOverrides = {};
 
   /// 点赞被服务端限流后的退避闸门，见 [LikeGate]。
   final _likeGate = LikeGate();
@@ -852,21 +1100,51 @@ class Repo extends ChangeNotifier {
     if (!force && fresh && cached != null && _configCookie == cookie) {
       return cached;
     }
-    final root = await Api.get(
-      'https://m.weibo.cn/api/config',
-      cookie,
-      force: true,
-    );
+    final root = await _configFetcher('https://m.weibo.cn/api/config', cookie);
     final data = root.obj('data');
+    // 只认服务端明确的 login=true。游客也会带 uid / SUB，不能拿“有 uid”当登录。
     final config = Config(
       data?.str('uid') ?? '',
       data?.str('st') ?? '',
-      data?.boolean('login') == true || (data?.str('uid') ?? '').isNotEmpty,
+      data?.boolean('login') == true,
     );
     _cachedConfig = config;
-    _configCookie = cookie;
+    // `/api/config` 的 Set-Cookie 可能在请求期间通过 `_absorbCookies` 更新了
+    // `session.cookie`（如新的 XSRF-TOKEN / mweibo_short_token），这里与最新值对齐。
+    _configCookie = (!_absorbSuspended && session != null)
+        ? session!.cookie
+        : cookie;
     _cachedConfigAt = DateTime.now().millisecondsSinceEpoch;
     return config;
+  }
+
+  /// 把内置 WebView 里最新拿到的多域 Cookie 安全合并回本地会话（如在网页里完成安全验证
+  /// 或关注后服务端下发的风控/会话 Cookie）。只增不减，避免丢失 `ALC` 等长期凭证。
+  Future<void> syncCookiesFromWebView() async {
+    final active = session;
+    if (active == null || !active.loggedIn) return;
+    Map<String, String> incoming;
+    try {
+      incoming = await _webViewCookieReader();
+    } on Object {
+      return;
+    }
+    if (incoming.isEmpty) return;
+    final incomingAuth = CookieVault.authHeader(incoming, 'm.weibo.cn');
+    if (!incomingAuth.contains('SUB=')) return;
+    final base = active.cookies.isEmpty
+        ? CookieVault.seed(active.cookie)
+        : active.cookies;
+    final merged = CookieVault.merge(base, incoming);
+    if (mapEquals(merged, base)) return;
+    final header = CookieVault.authHeader(merged, 'm.weibo.cn');
+    if (!header.contains('SUB=')) return;
+    store.updateCookies(merged);
+    session = active.copyWith(
+      cookies: merged,
+      cookie: header.isEmpty ? active.cookie : header,
+    );
+    _clearAccountScopedCaches();
   }
 
   Future<Config> config({bool force = false}) async {
@@ -998,17 +1276,20 @@ class Repo extends ChangeNotifier {
             ),
       );
       if (renewed == null) return false;
-      final header = CookieVault.authHeader(renewed, 'm.weibo.cn');
-      if (!header.contains('SUB=')) return false;
-      final at = DateTime.now().millisecondsSinceEpoch;
-      store.updateCookies(renewed);
-      final record = store.sessionForRenewal();
-      if (record == null ||
-          (active.uid.isNotEmpty && record.uid != active.uid)) {
+      if ((CookieVault.cookieValue(renewed, 'm.weibo.cn', 'SUB') ?? '')
+          .isEmpty) {
         return false;
       }
+      final current = store.sessionForRenewal();
+      if (current == null ||
+          (active.uid.isNotEmpty && current.uid != active.uid)) {
+        return false;
+      }
+      final header = CookieVault.authHeader(renewed, 'm.weibo.cn');
+      final at = DateTime.now().millisecondsSinceEpoch;
+      store.updateCookies(renewed);
       store.markSessionRenewed(active.uid, at);
-      session = record.copyWith(
+      session = current.copyWith(
         cookie: header,
         cookies: renewed,
         renewedAt: at,
@@ -1120,8 +1401,56 @@ class Repo extends ChangeNotifier {
     _followedSyncPending = null;
     _voteCache.clear();
     _statusVoteIdCache.clear();
+    _followCardIds.clear();
+    _likeOverrides.clear();
     _superTopicCheckInKey = '';
     _checkedInSuperTopics = <String>{};
+  }
+
+  /// 对解析出的微博套用本会话近期已确认成功的点赞/取消赞状态（TTL 2 分钟）。
+  ///
+  /// 服务端正常返回 `attitudes_status` 时与之保持一致；若服务端流接口存在短时缓存
+  /// 延迟或未下发该字段，则在 TTL 内保留刚确认成功的点赞状态。
+  @visibleForTesting
+  Status applyLikeState(Status status, {int? nowMs}) {
+    if (_likeOverrides.isEmpty) return status;
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    var result = status;
+    final retweeted = status.retweeted;
+    if (retweeted != null) {
+      final updatedRetweeted = applyLikeState(retweeted, nowMs: now);
+      if (!identical(updatedRetweeted, retweeted)) {
+        result = result.copyWith(retweeted: updatedRetweeted);
+      }
+    }
+    final override = _likeOverrides[result.id];
+    if (override == null) return result;
+    if (now - override.at > _likeOverrideTtlMs) {
+      _likeOverrides.remove(result.id);
+      return result;
+    }
+    if (result.liked == override.liked) return result;
+    return result.copyWith(
+      liked: override.liked,
+      attitudes: override.liked
+          ? math.max(1, result.attitudes)
+          : result.attitudes,
+    );
+  }
+
+  List<Status> _applyLikeStates(List<Status> items) {
+    if (_likeOverrides.isEmpty || items.isEmpty) return items;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return [for (final s in items) applyLikeState(s, nowMs: now)];
+  }
+
+  FeedPage _applyLikeStatesPage(FeedPage page) {
+    if (_likeOverrides.isEmpty || page.items.isEmpty) return page;
+    return FeedPage(
+      _applyLikeStates(page.items),
+      page.sinceId,
+      hasMore: page.hasMore,
+    );
   }
 
   Future<void> updateSession(
@@ -1165,6 +1494,36 @@ class Repo extends ChangeNotifier {
     store.clearSession();
     session = null;
     await CookieVault.clearWebViewCookies();
+    _notify();
+  }
+
+  /// 用 `/api/config` 复核当前会话是否真的登录着。
+  ///
+  /// 微博现在也会给未登录访客下发 SUB，单看本地 cookie 有没有 SUB 不可靠。
+  /// 只有服务端明确回答“未登录”时才丢掉本地会话（不清 WebView Cookie，
+  /// 登录页还能用 passport 会话自动恢复）；网络错误一律当仍然登录。
+  Future<bool> verifyLogin() async {
+    final active = session;
+    if (active == null) return false;
+    try {
+      final cfg = await _configFor(active.cookie, force: true);
+      if (cfg.loggedIn && cfg.uid.isNotEmpty) return true;
+      await dropInvalidSession();
+      return false;
+    } on Object {
+      return true;
+    }
+  }
+
+  /// 丢掉服务端已确认失效的本地会话，保留账号表与 WebView Cookie，
+  /// 让用户回到登录入口并可用原来的 passport 会话重新登录。
+  Future<void> dropInvalidSession() async {
+    if (session == null) return;
+    _lastHeartbeatAttemptAt = 0;
+    _injectedCookieSignature = '';
+    await resetAccountCaches();
+    store.clearSession();
+    session = null;
     _notify();
   }
 
@@ -1221,7 +1580,11 @@ class Repo extends ChangeNotifier {
   /// 不可用时回退移动端 `/feed/friends`。
   ///
   /// 游标带 `desktop:` 前缀，保证一次翻页会话只用一个来源，不把两套流混在一起。
-  Future<FeedPage> friends({String? maxId, bool force = false}) async {
+  Future<FeedPage> friends({
+    String? maxId,
+    bool force = false,
+    int count = 25,
+  }) async {
     final trimmed = (maxId ?? '').trim();
     final desktopCursor = trimmed.startsWith(_desktopFollowPrefix)
         ? trimmed.substring(_desktopFollowPrefix.length)
@@ -1229,7 +1592,7 @@ class Repo extends ChangeNotifier {
     FeedPage? page;
     if (hasSession() && (trimmed.isEmpty || desktopCursor != null)) {
       try {
-        page = await _friendsDesktop(desktopCursor);
+        page = await _friendsDesktop(desktopCursor, count: count);
       } on Object {
         // 已经用桌面端游标翻到一半时不能悄悄切回移动端，否则两套流会错位。
         if (desktopCursor != null) rethrow;
@@ -1248,15 +1611,15 @@ class Repo extends ChangeNotifier {
             status.user!,
       ]);
     }
-    return page;
+    return _applyLikeStatesPage(page);
   }
 
-  Future<FeedPage> _friendsDesktop(String? maxId) async {
+  Future<FeedPage> _friendsDesktop(String? maxId, {int count = 25}) async {
     final params = <String, String?>{
       'list_id': '',
       'refresh': '4',
       'since_id': '0',
-      'count': '25',
+      'count': '${count.clamp(10, 100)}',
       if (maxId != null && maxId.isNotEmpty) 'max_id': maxId,
     };
     final xsrf = _desktopXsrf();
@@ -1266,10 +1629,12 @@ class Repo extends ChangeNotifier {
       referer: 'https://weibo.com/',
       xsrfToken: xsrf.isEmpty ? null : xsrf,
     );
-    final items = orderGroupTimelineItems(
-      statusesOf(
-        root.arr('statuses') ?? root.obj('data')?.arr('statuses'),
-        preserveFollowedPromoted: true,
+    final items = _applyLikeStates(
+      orderGroupTimelineItems(
+        statusesOf(
+          root.arr('statuses') ?? root.obj('data')?.arr('statuses'),
+          preserveFollowedPromoted: true,
+        ),
       ),
     );
     if (items.isEmpty && root.intOf('ok', 1) != 1) {
@@ -1424,7 +1789,7 @@ class Repo extends ChangeNotifier {
       throw ApiException(message);
     }
     final arr = data.arr('statuses');
-    final items = statusesOf(arr);
+    final items = _applyLikeStates(statusesOf(arr));
     final next = _firstNonEmpty([data.str('max_id'), data.str('since_id')]);
     return FeedPage(items, next.isEmpty ? null : next);
   }
@@ -1472,13 +1837,14 @@ class Repo extends ChangeNotifier {
   }
 
   /// 某个关注分组的时间线（网页版 `ajax/feed/groupstimeline`）。
-  Future<FeedPage> groupFeed(String gid, {String? maxId}) async {
+  Future<FeedPage> groupFeed(String gid, {String? maxId, int? count}) async {
     if (gid.isEmpty) return const FeedPage([], null);
+    final effectiveCount = (count ?? _groupFeedPageSize).clamp(10, 100);
     final params = <String, String?>{
       'list_id': gid,
       'refresh': '4',
       'fast_refresh': '1',
-      'count': '$_groupFeedPageSize',
+      'count': '$effectiveCount',
       if (maxId != null && maxId.isNotEmpty) 'max_id': maxId,
     };
     final Map<String, dynamic> root;
@@ -1493,10 +1859,12 @@ class Repo extends ChangeNotifier {
       }
       rethrow;
     }
-    final items = orderGroupTimelineItems(
-      statusesOf(
-        root.arr('statuses') ?? root.obj('data')?.arr('statuses'),
-        preserveFollowedPromoted: true,
+    final items = _applyLikeStates(
+      orderGroupTimelineItems(
+        statusesOf(
+          root.arr('statuses') ?? root.obj('data')?.arr('statuses'),
+          preserveFollowedPromoted: true,
+        ),
       ),
     );
     if (items.isEmpty && root.intOf('ok', 1) != 1) {
@@ -1998,25 +2366,161 @@ class Repo extends ChangeNotifier {
     return page;
   }
 
+  static const int _maxSuperTopicScanPages = 4;
+
   /// 超话内帖子搜索。
   ///
-  /// 微博移动端没有独立的超话搜索容器，这里用超话标记
-  /// `#超话名超话# 关键词` 走官方搜索接口，并复用搜索的排序与分页能力。
+  /// 1. 优先用 `超话名超话 关键词` 走搜索接口（避免 `#xxx超话# 关键词` 误进 `231522`
+  ///    空话题容器），剔除明确属于其他超话的串台结果，并把本超话精准命中排在前面；
+  /// 2. 若第 1 页搜索没有命中目标超话的帖子（小众超话 / 刚发新帖 / 搜索全串台），
+  ///    自动扫描本超话自身帖子流（最多 4 页）做本地关键词与时间过滤兜底；
+  /// 3. 若仍为空，回退到中性结果或去掉「超话」后缀的宽泛检索（同样剔除其他超话帖）。
   Future<FeedPage> searchSuperTopicPosts(
     String containerId,
     String title,
     String query, {
     int page = 1,
     SearchSort sort = SearchSort.comprehensive,
+    SearchFilter filter = SearchFilter.empty,
     bool force = true,
   }) async {
     final id = superTopicId(containerId);
     if (id == null) throw ApiException('无效的超话地址');
-    final scoped = superTopicPostSearchQuery(title, query);
+    final cleanKeyword = query.trim();
+    final scoped = superTopicPostSearchQuery(title, cleanKeyword);
     if (scoped.isEmpty) {
       return const FeedPage([], null, hasMore: false);
     }
-    return search(scoped, page: page, force: force, sort: sort);
+
+    final primary = await search(
+      scoped,
+      page: page,
+      force: force,
+      sort: sort,
+      filter: filter,
+    );
+    final partitioned = partitionSuperTopicPosts(primary.items, id);
+    final combined = <Status>[];
+    final seen = <String>{};
+    void addAll(Iterable<Status> list) {
+      for (final item in list) {
+        if (item.id.isEmpty || seen.add(item.id)) combined.add(item);
+      }
+    }
+
+    addAll(partitioned.exact);
+
+    var usedLocalFeed = false;
+    if (page == 1 && combined.isEmpty && hasSession()) {
+      final scanned = await _scanSuperTopicFeed(
+        id,
+        keyword: cleanKeyword,
+        sort: sort,
+        filter: filter,
+      );
+      if (scanned.isNotEmpty) {
+        addAll(scanned);
+        usedLocalFeed = true;
+      }
+    }
+
+    if (combined.isEmpty) {
+      addAll(partitioned.neutral);
+    } else if (!usedLocalFeed && partitioned.exact.length < 3) {
+      addAll(partitioned.neutral);
+    }
+
+    if (page == 1 && combined.isEmpty) {
+      final baseTitle = cleanSuperTopicTitle(title);
+      final broadQuery = baseTitle.isEmpty
+          ? cleanKeyword
+          : '$baseTitle $cleanKeyword';
+      if (broadQuery != scoped) {
+        try {
+          final fallback = await search(
+            broadQuery,
+            page: 1,
+            force: force,
+            sort: sort,
+            filter: filter,
+          );
+          final fbPart = partitionSuperTopicPosts(fallback.items, id);
+          addAll(fbPart.exact);
+          if (combined.isEmpty) addAll(fbPart.neutral);
+          return FeedPage(
+            combined,
+            combined.isNotEmpty ? fallback.sinceId : null,
+            hasMore: combined.isNotEmpty && (fallback.hasMore ?? false),
+          );
+        } on Object {
+          // 宽泛检索失败时静默保持空结果。
+        }
+      }
+    }
+
+    final hasMore = primary.items.isNotEmpty
+        ? (primary.hasMore ?? true)
+        : false;
+    return FeedPage(
+      combined,
+      hasMore ? primary.sinceId : null,
+      hasMore: hasMore,
+    );
+  }
+
+  Future<List<Status>> _scanSuperTopicFeed(
+    String containerId, {
+    required String keyword,
+    required SearchSort sort,
+    required SearchFilter filter,
+  }) async {
+    var tabId = switch (sort) {
+      SearchSort.latest => '${containerId}_-_sort_time',
+      SearchSort.hot => '${containerId}_-_recommend',
+      SearchSort.comprehensive => '${containerId}_-_feed',
+    };
+    final matched = <Status>[];
+    final seen = <String>{};
+    String? cursor;
+    for (var i = 0; i < _maxSuperTopicScanPages; i++) {
+      SuperTopicPage page;
+      try {
+        page = await superTopicTab(containerId, tabId, cursor: cursor);
+      } on Object {
+        if (i == 0 && tabId != '${containerId}_-_feed') {
+          tabId = '${containerId}_-_feed';
+          try {
+            page = await superTopicTab(containerId, tabId);
+          } on Object {
+            break;
+          }
+        } else {
+          break;
+        }
+      }
+      if (page.items.isEmpty) break;
+      var allBeforeStart = filter.hasTimeFilter;
+      for (final status in page.items) {
+        if (status.id.isNotEmpty && !seen.add(status.id)) continue;
+        if (filter.hasTimeFilter && !status.isTop) {
+          if (!isStatusBeforeTimeStart(status, filter)) {
+            allBeforeStart = false;
+          }
+        }
+        if (!statusMatchesSuperTopicKeyword(status, keyword)) continue;
+        if (!filter.matches(status)) continue;
+        matched.add(status);
+      }
+      final next = page.nextCursor;
+      if (next == null || next.isEmpty || next == cursor) break;
+      if (sort == SearchSort.latest &&
+          filter.hasTimeFilter &&
+          allBeforeStart) {
+        break;
+      }
+      cursor = next;
+    }
+    return matched;
   }
 
   /// 当前账号今日（北京时间）是否已在本地确认签到过该超话。
@@ -2153,6 +2657,60 @@ class Repo extends ChangeNotifier {
     }
   }
 
+  /// 关注 / 取消关注超话。
+  ///
+  /// 走桌面端 `/ajax_proxy/chaohua/page/follow|unfollow` 表单（`page_id`）。
+  /// 关注成功 `code == 100000`，取关成功 `code == 10000`；返回最终是否关注。
+  Future<bool> setSuperTopicFollow(
+    String containerId, {
+    required bool follow,
+  }) async {
+    final id = superTopicId(containerId);
+    if (id == null) throw ApiException('无效的超话地址');
+    if (!hasSession()) throw ApiException(_loginRequired);
+    var xsrf = _desktopXsrf();
+    if (xsrf.isEmpty) {
+      await _warmDesktopXsrf(_desktopCookie());
+      xsrf = _desktopXsrf();
+    }
+    final Map<String, dynamic> root;
+    try {
+      root = await Api.postDesktopForm(
+        'https://weibo.com${follow ? '/ajax_proxy/chaohua/page/follow' : '/ajax_proxy/chaohua/page/unfollow'}',
+        {'page_id': id},
+        cookie: _desktopCookie(),
+        xsrfToken: xsrf.isEmpty ? null : xsrf,
+        referer: 'https://weibo.com/p/$id/super_index',
+      );
+    } on ApiHttpException catch (e) {
+      if (e.code == 432) {
+        throw ApiException(
+          '微博触发风控拦截或登录凭证受限（HTTP 432），请重试或重新登录',
+          '432',
+        );
+      }
+      if (e.code == 401 || e.code == 403) {
+        throw ApiException('登录态已失效，请重新登录（HTTP ${e.code}）', '${e.code}');
+      }
+      throw ApiException(
+        '${follow ? '关注' : '取消关注'}超话失败（HTTP ${e.code}）',
+        '${e.code}',
+      );
+    }
+    final actual = parseSuperTopicFollowMutation(root, follow: follow);
+    if (actual != follow) {
+      throw ApiException(follow ? '关注超话失败' : '取消关注超话失败');
+    }
+    Api.cache?.invalidate(
+      Api.url('https://m.weibo.cn/api/container/getIndex', {
+        'containerid': '100803_-_followsuper',
+      }),
+      cookie(),
+    );
+    _notify();
+    return actual;
+  }
+
   /// 超话「视频」流的卡片缺头图与可播放地址，按 mid 并发补全完整微博。
   Future<SuperTopicPage> _hydrateSuperTopicVideos(SuperTopicPage page) async {
     final hydrated = <Status>[];
@@ -2210,7 +2768,11 @@ class Repo extends ChangeNotifier {
         force: force,
       );
       final parsed = _syncFollowedSuperTopicCheckIns(
-        parseSuperTopicList(root, currentPage: pageNumber ?? 1),
+        parseSuperTopicList(
+          root,
+          currentPage: pageNumber ?? 1,
+          followedOnly: true,
+        ),
       );
       if (parsed.items.isNotEmpty || trimmed.isNotEmpty) return parsed;
     } on ApiException catch (e) {
@@ -2324,6 +2886,57 @@ class Repo extends ChangeNotifier {
     bool force = false,
   }) => container(channel.containerId, sinceId: sinceId, force: force);
 
+  Future<Status?> _hydrateSearchMid(String mid) {
+    final fetcher = _customDetailFetcher;
+    if (fetcher != null) return fetcher(mid);
+    return detail(mid);
+  }
+
+  /// 全站按时间窗检索：走 `https://s.weibo.com/weibo`（真正生效的 `timescope` 服务端过滤），
+  /// 提取结果 `mid` 后并发拉取完整微博详情；若未登录或被跳转登录页返回 null 供上层回退。
+  Future<FeedPage?> _searchSWeiboByTime(
+    String query, {
+    required int page,
+    required SearchSort sort,
+    required SearchFilter filter,
+  }) async {
+    final params = buildSWeiboSearchParams(
+      query,
+      page: page,
+      sort: sort,
+      filter: filter,
+    );
+    final target = Api.url('https://s.weibo.com/weibo', params);
+    final String html;
+    try {
+      html = await _sWeiboHtmlFetcher(target, _desktopCookie());
+    } on Object {
+      return null;
+    }
+    final parsed = parseSWeiboSearchHtml(html);
+    if (parsed.requiresLogin) return null;
+    if (parsed.mids.isEmpty) {
+      return const FeedPage([], null, hasMore: false);
+    }
+    final hydrated = <Status>[];
+    for (var i = 0; i < parsed.mids.length; i += 5) {
+      final batch = parsed.mids.skip(i).take(5);
+      final results = await Future.wait<Status?>([
+        for (final mid in batch)
+          _hydrateSearchMid(mid).catchError((_) => null),
+      ]);
+      for (final item in results) {
+        if (item == null) continue;
+        if (filter.matches(item)) hydrated.add(item);
+      }
+    }
+    return FeedPage(
+      hydrated,
+      parsed.hasMore ? '${page + 1}' : null,
+      hasMore: parsed.hasMore,
+    );
+  }
+
   Future<FeedPage> search(
     String query, {
     int page = 1,
@@ -2331,6 +2944,15 @@ class Repo extends ChangeNotifier {
     SearchSort sort = SearchSort.comprehensive,
     SearchFilter filter = SearchFilter.empty,
   }) async {
+    if (filter.hasTimeFilter && hasSession()) {
+      final byTime = await _searchSWeiboByTime(
+        query,
+        page: page,
+        sort: sort,
+        filter: filter,
+      );
+      if (byTime != null) return byTime;
+    }
     final filterParams = filter.toQueryParams();
     final cidParts = <String>[
       '100103type=${sort.type}',
@@ -2428,9 +3050,10 @@ class Repo extends ChangeNotifier {
     final parsed = Status.from(root.obj('data'));
     if (parsed == null) return null;
     final favorited = isFavorited(id);
-    return parsed.favorited == favorited
+    final withFavorite = parsed.favorited == favorited
         ? parsed
         : parsed.copyWith(favorited: favorited);
+    return applyLikeState(withFavorite);
   }
 
   /// 桌面端微博详情（`weibo.com/ajax/statuses/show`）：与分组流 `groupstimeline` 同源，
@@ -2467,9 +3090,10 @@ class Repo extends ChangeNotifier {
         final parsed = Status.from(payload);
         if (parsed == null) return null;
         final favorited = isFavorited(cleanId);
-        return parsed.favorited == favorited
+        final withFavorite = parsed.favorited == favorited
             ? parsed
             : parsed.copyWith(favorited: favorited);
+        return applyLikeState(withFavorite);
       } on ApiHttpException catch (e) {
         if (loggedIn && !warmed && (e.code == 400 || e.code == 403)) {
           warmed = true;
@@ -2806,6 +3430,31 @@ class Repo extends ChangeNotifier {
     );
   }
 
+  /// 构造桌面端 `buildComments` 请求参数（一级评论与楼中楼共用）。
+  /// `flow=0` 按热度、`flow=1` 按时间。
+  static Map<String, String?> buildDesktopCommentsParams({
+    required String id,
+    String uid = '',
+    int flow = 1,
+    String? maxId,
+    int maxIdType = 0,
+    required int fetchLevel,
+  }) => <String, String?>{
+    'flow': '$flow',
+    'is_reload': '1',
+    'id': id,
+    'is_show_bulletin': '2',
+    'is_mix': fetchLevel > 0 ? '1' : '0',
+    'count': '20',
+    'fetch_level': '$fetchLevel',
+    if (uid.isNotEmpty) 'uid': uid,
+    if (maxId != null && maxId.isNotEmpty) ...{
+      'max_id': maxId,
+      'max_id_type': '$maxIdType',
+    } else if (fetchLevel > 0)
+      'max_id': '0',
+  };
+
   Future<CommentPage> _desktopBuildComments({
     required String id,
     String uid = '',
@@ -2815,21 +3464,14 @@ class Repo extends ChangeNotifier {
     required int fetchLevel,
     String cursorPrefix = '',
   }) async {
-    final params = <String, String?>{
-      if (fetchLevel == 0) 'flow': '$flow',
-      'is_reload': '1',
-      'id': id,
-      'is_show_bulletin': '2',
-      'is_mix': fetchLevel > 0 ? '1' : '0',
-      'count': '20',
-      'fetch_level': '$fetchLevel',
-      if (uid.isNotEmpty) 'uid': uid,
-      if (maxId != null && maxId.isNotEmpty) ...{
-        'max_id': maxId,
-        'max_id_type': '$maxIdType',
-      } else if (fetchLevel > 0)
-        'max_id': '0',
-    };
+    final params = buildDesktopCommentsParams(
+      id: id,
+      uid: uid,
+      flow: flow,
+      maxId: maxId,
+      maxIdType: maxIdType,
+      fetchLevel: fetchLevel,
+    );
     final target = Api.url(_buildCommentsUrl, params);
     final loggedIn = hasSession();
     var warmed = !loggedIn;
@@ -2886,64 +3528,95 @@ class Repo extends ChangeNotifier {
     throw ApiException('评论加载失败');
   }
 
-  /// 楼中楼：优先走 `comments/hotFlowChild`，若首屏为空或失败则回退桌面端
-  /// `buildComments?fetch_level=1`（新发表的按时间排序评论经常还未进热流索引）。
+  /// 楼中楼：优先走桌面端 `buildComments?fetch_level=1`（支持 `flow=0` 按热度 /
+  /// `flow=1` 按时间，且完整返回 `reply_comment` 父评论链供线程式评论区还原多级对话树，
+  /// 支持登录与访客态）；首屏为空或失败时平滑回退移动端 `comments/hotFlowChild`。
   Future<CommentPage> commentReplies(
     String cid, {
     String uid = '',
+    CommentSort sort = CommentSort.time,
     String? maxId,
     int maxIdType = 0,
     bool force = false,
   }) async {
     final trimmed = (maxId ?? '').trim();
-    if (trimmed.startsWith('desktop:')) {
-      return _desktopBuildComments(
-        id: cid,
-        uid: uid,
-        maxId: trimmed.substring('desktop:'.length),
+    if (trimmed.startsWith('mobile:')) {
+      final page = await _mobileHotFlowChild(
+        cid,
+        maxId: trimmed.substring('mobile:'.length),
         maxIdType: maxIdType,
-        fetchLevel: 1,
-        cursorPrefix: 'desktop:',
-      );
-    }
-    final isFirstPage = trimmed.isEmpty || trimmed == '0';
-    try {
-      final root = await _get(
-        Api.url('https://m.weibo.cn/comments/hotFlowChild', {
-          'cid': cid,
-          'max_id': isFirstPage ? '0' : trimmed,
-          'max_id_type': '$maxIdType',
-        }),
-        cookie(),
         force: force,
       );
-      final items = <Comment>[];
-      for (final item in root.arr('data') ?? const []) {
-        final comment = Comment.from(jObj(item), depth: 1);
-        if (comment != null) items.add(comment);
-      }
-      final total = root.intOf('total_number');
-      if (items.isNotEmpty || !isFirstPage) {
-        return CommentPage(
-          items,
-          _nextCursor(root.str('max_id')),
-          root.intOf('max_id_type'),
-          total > 0 ? total : 0,
+      return _sortMobileFallbackReplies(page, sort);
+    }
+    final isFirstPage = trimmed.isEmpty || trimmed == '0';
+    final isDesktopCursor = trimmed.startsWith('desktop:');
+    if (isFirstPage || isDesktopCursor) {
+      try {
+        final page = await _desktopBuildComments(
+          id: cid,
+          uid: uid,
+          flow: sort == CommentSort.hot ? 0 : 1,
+          maxId: isDesktopCursor ? trimmed.substring('desktop:'.length) : null,
+          maxIdType: maxIdType,
+          fetchLevel: 1,
+          cursorPrefix: 'desktop:',
         );
+        if (page.items.isNotEmpty || isDesktopCursor) return page;
+      } on Object {
+        if (isDesktopCursor) rethrow;
       }
-    } on Object {
-      if (!isFirstPage) rethrow;
     }
     try {
-      return await _desktopBuildComments(
-        id: cid,
-        uid: uid,
-        fetchLevel: 1,
-        cursorPrefix: 'desktop:',
+      final page = await _mobileHotFlowChild(
+        cid,
+        maxId: isFirstPage ? '0' : trimmed,
+        maxIdType: maxIdType,
+        force: force,
       );
+      return _sortMobileFallbackReplies(page, sort);
     } on Object {
+      if (!isFirstPage) rethrow;
       return const CommentPage([], '', 0);
     }
+  }
+
+  CommentPage _sortMobileFallbackReplies(CommentPage page, CommentSort sort) {
+    if (sort != CommentSort.hot || page.items.length <= 1) return page;
+    final sorted = List<Comment>.of(page.items)
+      ..sort((a, b) => b.likes.compareTo(a.likes));
+    return CommentPage(sorted, page.maxId, page.maxIdType, page.nextPage);
+  }
+
+  Future<CommentPage> _mobileHotFlowChild(
+    String cid, {
+    required String maxId,
+    required int maxIdType,
+    required bool force,
+  }) async {
+    final root = await _get(
+      Api.url('https://m.weibo.cn/comments/hotFlowChild', {
+        'cid': cid,
+        'max_id': maxId.isEmpty ? '0' : maxId,
+        'max_id_type': '$maxIdType',
+      }),
+      cookie(),
+      force: force,
+    );
+    final items = <Comment>[];
+    for (final item in root.arr('data') ?? const []) {
+      final comment = Comment.from(jObj(item), depth: 1);
+      if (comment != null) items.add(comment);
+    }
+    final total = root.intOf('total_number');
+    final rawNext = _nextCursor(root.str('max_id'));
+    final nextCursor = rawNext.isEmpty ? '' : 'mobile:$rawNext';
+    return CommentPage(
+      items,
+      nextCursor,
+      root.intOf('max_id_type'),
+      total > 0 ? total : 0,
+    );
   }
 
   /// `max_id` 回来是 `0` 就是没有下一页了：热门榜拿它当结束标记，不是游标。
@@ -3058,22 +3731,48 @@ class Repo extends ChangeNotifier {
 
   Future<Map<String, dynamic>> _postJson(
     String url,
-    Map<String, String> form,
-  ) async {
-    final cookie = _loginCookie();
+    Map<String, String> form, {
+    String? referer,
+  }) async {
+    _loginCookie();
     var st = await this.st();
+    Map<String, String> payload(String token) => {
+      ...form,
+      'st': token,
+      if (!form.containsKey('_spr')) '_spr': _defaultSpr,
+    };
     Map<String, dynamic> root;
     try {
-      root = await Api.post(url, {...form, 'st': st}, cookie: cookie, st: st);
+      // 每次 POST 现取 `_loginCookie()`：避免 `this.st()` 拉 `/api/config` 刷新
+      // `XSRF-TOKEN` / `mweibo_short_token` 后仍拿着请求前的旧 Cookie 发包。
+      root = await Api.post(
+        url,
+        payload(st),
+        cookie: _loginCookie(),
+        st: st,
+        referer: referer,
+      );
     } on ApiHttpException catch (e) {
       if (!_isCsrfHttp(e)) rethrow;
       st = (await config(force: true)).st;
-      root = await Api.post(url, {...form, 'st': st}, cookie: cookie, st: st);
+      root = await Api.post(
+        url,
+        payload(st),
+        cookie: _loginCookie(),
+        st: st,
+        referer: referer,
+      );
     }
     if (root.intOf('ok', 0) != 1 &&
         (root.str('msg').toLowerCase().contains('st') || _isCsrfBody(root))) {
       st = (await config(force: true)).st;
-      root = await Api.post(url, {...form, 'st': st}, cookie: cookie, st: st);
+      root = await Api.post(
+        url,
+        payload(st),
+        cookie: _loginCookie(),
+        st: st,
+        referer: referer,
+      );
     }
     return root;
   }
@@ -3118,7 +3817,67 @@ class Repo extends ChangeNotifier {
     );
   }
 
-  Future<bool> like(String id, {required bool liked}) async {
+  static const _desktopLikeUrl = 'https://weibo.com/ajax/statuses/setLike';
+  static const _desktopCancelLikeUrl =
+      'https://weibo.com/ajax/statuses/cancelLike';
+
+  static bool _isLikeRateLimit(String? errno, String message) {
+    if (errno == '20016') return true;
+    final lower = message.toLowerCase();
+    return message.contains('频繁') || lower.contains('too fast');
+  }
+
+  /// 桌面端点赞 / 取消点赞（`weibo.com/ajax/statuses/setLike|cancelLike`）。
+  /// 移动端 `m.weibo.cn/api/attitudes/create` 短时间连赞 3~4 条就会触发严格风控
+  /// （「操作频繁，请您稍后再试」），改走桌面端 AJAX 可显著降低误限流。
+  Future<bool> _likeDesktop(
+    String id, {
+    required bool liked,
+    String? setLikeUrl,
+    String? cancelLikeUrl,
+  }) async {
+    final target = liked
+        ? (cancelLikeUrl ?? _desktopCancelLikeUrl)
+        : (setLikeUrl ?? _desktopLikeUrl);
+    var refreshedXsrf = false;
+    if (_desktopXsrf().isEmpty) {
+      await _warmDesktopXsrf(_desktopCookie());
+      refreshedXsrf = true;
+    }
+    while (true) {
+      try {
+        final root = await Api.postDesktopForm(
+          target,
+          {'id': id},
+          cookie: _desktopCookie(),
+          xsrfToken: _desktopXsrf().isEmpty ? null : _desktopXsrf(),
+          referer: 'https://weibo.com/',
+        );
+        if (root.intOf('ok', 0) == 1 || root.str('code') == '100000') {
+          return true;
+        }
+        final msg = _favoriteError(root, '操作失败');
+        final errno = firstNonEmpty([root.str('errno'), root.str('error_code')]);
+        throw ApiException(msg, errno.isEmpty ? null : errno);
+      } on ApiHttpException catch (e) {
+        if (!refreshedXsrf && (e.code == 400 || e.code == 403)) {
+          refreshedXsrf = true;
+          await _warmDesktopXsrf(_desktopCookie());
+          continue;
+        }
+        rethrow;
+      }
+    }
+  }
+
+  Future<bool> like(
+    String id, {
+    required bool liked,
+    @visibleForTesting String? desktopSetLikeUrl,
+    @visibleForTesting String? desktopCancelLikeUrl,
+    @visibleForTesting String? mobileCreateUrl,
+    @visibleForTesting String? mobileDestroyUrl,
+  }) async {
     // 微博被限流后会把窗口一直往后推，所以撞上以后先自己停手，
     // 而不是让用户每点一次就再去撞一次。
     if (_likeGate.blocked) {
@@ -3131,22 +3890,52 @@ class Repo extends ChangeNotifier {
     }
     _likeBusy[id] = now;
     try {
-      final ok = await _postOk(
-        liked
-            ? 'https://m.weibo.cn/api/attitudes/destroy'
-            : 'https://m.weibo.cn/api/attitudes/create',
-        liked ? {'id': id} : {'id': id, 'attitude': 'heart'},
-      );
+      bool ok;
+      try {
+        ok = await _likeDesktop(
+          id,
+          liked: liked,
+          setLikeUrl: desktopSetLikeUrl,
+          cancelLikeUrl: desktopCancelLikeUrl,
+        );
+      } on ApiException catch (e) {
+        // 明确命中频率限制时不重复撞移动端接口，直接记录退避。
+        if (_isLikeRateLimit(e.errno, e.message)) rethrow;
+        // 部分会话仅带 m.weibo.cn cookie 或桌面端返回未登录/未知错误时，回退移动端接口。
+        ok = await _postOk(
+          liked
+              ? (mobileDestroyUrl ?? 'https://m.weibo.cn/api/attitudes/destroy')
+              : (mobileCreateUrl ?? 'https://m.weibo.cn/api/attitudes/create'),
+          liked ? {'id': id} : {'id': id, 'attitude': 'heart'},
+        );
+      } on ApiHttpException {
+        ok = await _postOk(
+          liked
+              ? (mobileDestroyUrl ?? 'https://m.weibo.cn/api/attitudes/destroy')
+              : (mobileCreateUrl ?? 'https://m.weibo.cn/api/attitudes/create'),
+          liked ? {'id': id} : {'id': id, 'attitude': 'heart'},
+        );
+      }
+      if (ok) {
+        _likeOverrides[id] = (
+          liked: !liked,
+          at: DateTime.now().millisecondsSinceEpoch,
+        );
+      }
       Api.cache?.invalidate(
         Api.url('https://m.weibo.cn/statuses/show', {'id': id}),
         cookie(),
+      );
+      Api.cache?.invalidate(
+        Api.url('https://weibo.com/ajax/statuses/show', {'id': id}),
+        _desktopCookieOrFallback(),
       );
       _likeGate.onAccepted();
       return ok;
     } on ApiException catch (e) {
       _likeBusy.remove(id);
-      // 20016 = 「update weibo too fast」：服务端限流，退避。
-      if (e.errno == '20016') {
+      // 20016 = 「update weibo too fast」/ 「操作频繁」：服务端限流，退避。
+      if (_isLikeRateLimit(e.errno, e.message)) {
         _likeGate.onRejected();
       }
       rethrow;
@@ -3206,14 +3995,33 @@ class Repo extends ChangeNotifier {
     }
   }
 
-  /// weibo.com 的 `XSRF-TOKEN` 不见得种着（网页登录过的会话也常常只有 SUB/SUBP）。
-  /// 缺了就先去打一次网页首页，让服务端用 `Set-Cookie` 把它发下来，[Repo._absorbCookies]
-  /// 会顺手并进会话。
-  Future<void> _warmDesktopXsrf(String cookie) async {
+  bool _desktopSessionReady() {
+    final active = session;
+    if (active == null) return false;
+    final xsrf = _desktopXsrf();
+    if (xsrf.isEmpty) return false;
+    final wbpsess =
+        CookieVault.cookieValue(active.cookies, 'weibo.com', 'WBPSESS') ?? '';
+    return wbpsess.isNotEmpty;
+  }
+
+  /// weibo.com 的 `XSRF-TOKEN` 与 `WBPSESS` 不见得种着（网页登录过的会话往往只有 SUB/SUBP）。
+  /// 必须使用桌面 UA 访问 `weibo.com`，否则服务端会 302 弹回 `m.weibo.cn` 而不下发
+  /// 桌面端令牌；响应里的 `Set-Cookie` 由 [Repo._absorbCookies] 自动合进会话。
+  Future<void> _warmDesktopXsrf(String cookie, {String? uid}) async {
+    final target = (uid != null && uid.isNotEmpty)
+        ? 'https://weibo.com/u/$uid'
+        : 'https://weibo.com/';
     try {
-      await Api.getHtml('https://weibo.com/', cookie);
+      await _desktopWarmFetcher(target, cookie);
     } on Object {
-      // 种不下来就让写接口自己回 403，界面会把原因带出来。
+      if (target != 'https://weibo.com/') {
+        try {
+          await _desktopWarmFetcher('https://weibo.com/', cookie);
+        } on Object {
+          // 种不下来就让写接口自己回 403，界面会把原因带出来。
+        }
+      }
     }
   }
 
@@ -3355,7 +4163,7 @@ class Repo extends ChangeNotifier {
       page: page,
       known: {...known, ..._prevFavoriteIds},
     );
-    final items = result.items;
+    final items = _applyLikeStates(result.items);
     _prevFavoriteIds = {for (final status in items) status.id};
     if (items.isNotEmpty) {
       store.addFavorites(items);
@@ -3364,7 +4172,15 @@ class Repo extends ChangeNotifier {
         localFavoriteIds[status.id] = true;
       }
     }
-    return result;
+    if (identical(items, result.items)) return result;
+    return FavoritePage(
+      items: items,
+      rawCount: result.rawCount,
+      skipped: result.skipped,
+      nextCursor: result.nextCursor,
+      reachedEnd: result.reachedEnd,
+      repeated: result.repeated,
+    );
   }
 
   /// 信息流「收藏」栏目：登录态直接读微博收藏夹，和顶栏收藏页读的是同一份。
@@ -3374,53 +4190,62 @@ class Repo extends ChangeNotifier {
   /// 的那些。用户看起来就是「旧收藏同步不过来」。纯本地模式照旧只有本机。
   Future<FeedPage> favoriteFeed({String? cursor, bool force = false}) async {
     if (session?.loggedIn != true) {
-      return FeedPage(store.favorites(), null, hasMore: false);
+      return FeedPage(_applyLikeStates(store.favorites()), null, hasMore: false);
     }
     final page = await onlineFavorites(cursor: cursor, force: force);
     return FeedPage(page.items, page.nextCursor, hasMore: page.hasMore);
   }
 
-  Future<bool> follow(
-    String uid, {
-    required bool follow,
-    User? user,
-    String captchaCode = '',
-    Map<String, String> verification = const {},
-  }) async {
-    final cookie = _loginCookie();
-    final url = follow
-        ? 'https://m.weibo.cn/api/friendships/create'
-        : 'https://m.weibo.cn/api/friendships/destory';
-    Map<String, String> form(String st) {
-      final out = <String, String>{'uid': uid, 'st': st};
-      for (final entry in verification.entries) {
-        final key = entry.key.trim();
-        final value = entry.value.trim();
-        if (key.isNotEmpty && value.isNotEmpty) out[key] = value;
-      }
-      if (captchaCode.trim().isNotEmpty && !out.containsKey('_code')) {
-        out['_code'] = captchaCode.trim();
-      }
-      if (verification.isNotEmpty && !out.containsKey('_spr')) {
-        out['_spr'] = 'screen:390x844';
-      }
-      return out;
+  void _rememberFollowCardId(String uid, String cardId) {
+    final cleanUid = uid.trim();
+    final cleanCard = cardId.trim();
+    if (cleanUid.isEmpty || cleanCard.isEmpty) return;
+    if (_followCardIds.length >= 100 && !_followCardIds.containsKey(cleanUid)) {
+      _followCardIds.remove(_followCardIds.keys.first);
     }
+    _followCardIds[cleanUid] = cleanCard;
+  }
 
-    var st = await this.st();
-    var root = await Api.post(url, form(st), cookie: cookie, st: st);
-    if (!root.has('data') &&
-        root.intOf('ok', 0) != 1 &&
-        root.str('msg').toLowerCase().contains('st')) {
-      st = (await config(force: true)).st;
-      root = await Api.post(url, form(st), cookie: cookie, st: st);
-    }
-    final verify = parseVerificationRequired(root);
-    if (verify != null) throw verify;
-    final ok = root.has('data') || root.intOf('ok', 0) == 1;
-    if (!ok) {
-      throw ApiException(root.str('msg', '操作失败'), root.str('errno'));
-    }
+  /// 明确的业务拒绝（黑名单/上限/不存在/未登录）不需要再试桌面端回退。
+  bool _isPermanentFollowRejection(String message, String? errno) {
+    if ((errno ?? '').trim() == '-100') return true;
+    final text = message.trim();
+    if (text.isEmpty) return false;
+    return text.contains('黑名单') ||
+        text.contains('拉黑') ||
+        text.contains('上限') ||
+        text.contains('不存在') ||
+        text.contains('不能关注自己') ||
+        text.contains('不能对自己') ||
+        text.contains('对方设置') ||
+        text.contains('禁止关注') ||
+        text.contains('请先登录') ||
+        text.contains('未登录');
+  }
+
+  Future<Map<String, dynamic>> _postMobileFollow(
+    String url,
+    Map<String, String> form, {
+    required String cookie,
+    required String st,
+    required String referer,
+  }) => _mobileFollowPoster(url, form, cookie: cookie, st: st, referer: referer);
+
+  Future<Map<String, dynamic>> _postDesktopFollow(
+    String url,
+    Map<String, String> form, {
+    required String cookie,
+    required String? xsrfToken,
+    required String referer,
+  }) => _desktopFollowPoster(
+    url,
+    form,
+    cookie: cookie,
+    xsrfToken: xsrfToken,
+    referer: referer,
+  );
+
+  void _onFollowSucceeded(String uid, {required bool follow, User? user}) {
     if (follow) {
       _ensureTaggedLoaded();
       final known = user ?? _taggedUsers[uid];
@@ -3432,15 +4257,237 @@ class Repo extends ChangeNotifier {
     } else {
       _evictFollowedUser(uid);
     }
-    Api.cache?.invalidate(
-      Api.url('https://m.weibo.cn/api/container/getIndex', {
-        'type': 'uid',
-        'value': uid,
-      }),
-      cookie,
-    );
+    final profileUrl = Api.url('https://m.weibo.cn/api/container/getIndex', {
+      'type': 'uid',
+      'value': uid,
+    });
+    Api.cache?.invalidate(profileUrl, cookie());
     _notify();
-    return true;
+  }
+
+  /// 桌面端关注 / 取关（`weibo.com/ajax/friendships/create|destory`）。
+  ///
+  /// 实测该接口只认 `application/x-www-form-urlencoded`（发 JSON 会回 HTTP 400），
+  /// 关注参数为 `friend_uid` + `page=profile`（可选 `followcardid`），取关参数为 `uid`。
+  Future<bool> _followDesktop(
+    String uid, {
+    required bool follow,
+    User? user,
+    Map<String, String> verification = const {},
+  }) async {
+    final url = follow ? _desktopFollowCreateUrl : _desktopFollowDestroyUrl;
+    final referer = 'https://weibo.com/u/$uid';
+    final cardId = _followCardIds[uid] ?? '';
+    final form = <String, String>{
+      if (follow) ...{
+        'friend_uid': uid,
+        'page': 'profile',
+        if (cardId.isNotEmpty) 'followcardid': cardId,
+      } else
+        'uid': uid,
+    };
+    for (final entry in verification.entries) {
+      final key = entry.key.trim();
+      final value = entry.value.trim();
+      if (key.isNotEmpty && value.isNotEmpty) form[key] = value;
+    }
+
+    var warmed = false;
+    if (!_desktopSessionReady()) {
+      await _warmDesktopXsrf(_desktopCookie(), uid: uid);
+      warmed = true;
+    }
+
+    Map<String, dynamic> root;
+    while (true) {
+      try {
+        final xsrf = _desktopXsrf();
+        root = await _postDesktopFollow(
+          url,
+          form,
+          cookie: _desktopCookie(),
+          xsrfToken: xsrf.isEmpty ? null : xsrf,
+          referer: referer,
+        );
+        break;
+      } on ApiHttpException catch (e) {
+        final bodyJson = _decodeBody(e.body);
+        if (bodyJson != null) {
+          final verify = parseDesktopVerificationRequired(bodyJson);
+          if (verify != null) throw verify;
+        }
+        if (!warmed && (e.code == 400 || e.code == 403)) {
+          warmed = true;
+          await _warmDesktopXsrf(_desktopCookie(), uid: uid);
+          continue;
+        }
+        final msg = _favoriteError(bodyJson, 'HTTP ${e.code}');
+        final errno = firstNonEmpty([
+          bodyJson?.str('errno') ?? '',
+          bodyJson?.str('error_code') ?? '',
+          '${e.code}',
+        ]);
+        throw ApiException(msg, errno);
+      }
+    }
+
+    final verify = parseDesktopVerificationRequired(root);
+    if (verify != null) throw verify;
+    if (root.intOf('ok', 0) > 0) {
+      _onFollowSucceeded(uid, follow: follow, user: user);
+      return true;
+    }
+    final msg = _favoriteError(root, follow ? '关注失败' : '取消关注失败');
+    final errno = firstNonEmpty([
+      root.str('errno'),
+      root.str('error_code'),
+      root.intOf('ok', 0) == -100 ? '-100' : '',
+    ]);
+    throw ApiException(msg, errno);
+  }
+
+  Future<bool> follow(
+    String uid, {
+    required bool follow,
+    User? user,
+    String captchaCode = '',
+    Map<String, String> verification = const {},
+    VerificationChannel verificationChannel = VerificationChannel.mobile,
+  }) async {
+    _loginCookie();
+    if (verification.isNotEmpty &&
+        verificationChannel == VerificationChannel.desktop) {
+      try {
+        return await _followDesktop(
+          uid,
+          follow: follow,
+          user: user,
+          verification: verification,
+        );
+      } on VerificationRequired {
+        rethrow;
+      } on ApiException catch (e) {
+        if (isFollowEnvironmentError(e.message, e.errno)) {
+          throw FollowEnvironmentException(e.message, e.errno);
+        }
+        rethrow;
+      }
+    }
+
+    final url = follow
+        ? 'https://m.weibo.cn/api/friendships/create'
+        : 'https://m.weibo.cn/api/friendships/destory';
+    final referer = 'https://m.weibo.cn/u/$uid';
+    final cardId = follow ? (_followCardIds[uid] ?? '') : '';
+    Map<String, String> form(String st) {
+      final out = <String, String>{
+        'uid': uid,
+        'st': st,
+        '_spr': _defaultSpr,
+        if (cardId.isNotEmpty) 'extparams[followcardid]': cardId,
+      };
+      for (final entry in verification.entries) {
+        final key = entry.key.trim();
+        final value = entry.value.trim();
+        if (key.isNotEmpty && value.isNotEmpty) out[key] = value;
+      }
+      if (captchaCode.trim().isNotEmpty && !out.containsKey('_code')) {
+        out['_code'] = captchaCode.trim();
+      }
+      return out;
+    }
+
+    // `mweibo_short_token` 仅 15 秒有效；首次关注前若缓存超过 10 秒先刷新 `/api/config`，
+    // 并在刷新之后再读 `_loginCookie()`，确保 Cookie 里的 `XSRF-TOKEN` / `mweibo_short_token`
+    // 与请求头/表单中的 `st` 完全一致。
+    final configAge = DateTime.now().millisecondsSinceEpoch - _cachedConfigAt;
+    final needFreshToken =
+        verification.isEmpty &&
+        (_cachedConfig == null || configAge >= _shortTokenTtlMs);
+    var st = needFreshToken ? (await config(force: true)).st : await this.st();
+
+    Future<Map<String, dynamic>> sendMobile(String token) => _postMobileFollow(
+      url,
+      form(token),
+      cookie: _loginCookie(),
+      st: token,
+      referer: referer,
+    );
+
+    ApiException? mobileError;
+    try {
+      Map<String, dynamic> root;
+      try {
+        root = await sendMobile(st);
+      } on ApiHttpException catch (e) {
+        if (!_isCsrfHttp(e)) rethrow;
+        st = (await config(force: true)).st;
+        root = await sendMobile(st);
+      }
+      if (!root.has('data') &&
+          root.intOf('ok', 0) != 1 &&
+          (root.str('msg').toLowerCase().contains('st') || _isCsrfBody(root))) {
+        st = (await config(force: true)).st;
+        root = await sendMobile(st);
+      }
+      final verify = parseVerificationRequired(root);
+      if (verify != null) throw verify;
+      final ok = root.has('data') || root.intOf('ok', 0) == 1;
+      if (ok) {
+        _onFollowSucceeded(uid, follow: follow, user: user);
+        return true;
+      }
+      mobileError = ApiException(
+        root.str('msg', follow ? '关注失败' : '操作失败'),
+        root.str('errno'),
+      );
+    } on VerificationRequired {
+      rethrow;
+    } on ApiHttpException catch (e) {
+      final bodyJson = _decodeBody(e.body);
+      if (bodyJson != null) {
+        final verify = parseVerificationRequired(bodyJson);
+        if (verify != null) throw verify;
+      }
+      mobileError = ApiException(
+        _favoriteError(bodyJson, 'HTTP ${e.code}'),
+        firstNonEmpty([bodyJson?.str('errno') ?? '', '${e.code}']),
+      );
+    }
+
+    if (_isPermanentFollowRejection(mobileError.message, mobileError.errno)) {
+      throw mobileError;
+    }
+
+    // 移动端被「账号使用环境异常，关注失败」或网关风控拦截时，自动切到桌面端
+    // `weibo.com/ajax/friendships/create|destory` 重试一次（独立风控与会话通道）。
+    try {
+      return await _followDesktop(uid, follow: follow, user: user);
+    } on VerificationRequired {
+      rethrow;
+    } on ApiException catch (desktopError) {
+      if (isFollowEnvironmentError(mobileError.message, mobileError.errno)) {
+        throw FollowEnvironmentException(
+          mobileError.message,
+          mobileError.errno,
+        );
+      }
+      if (isFollowEnvironmentError(desktopError.message, desktopError.errno)) {
+        throw FollowEnvironmentException(
+          desktopError.message,
+          desktopError.errno,
+        );
+      }
+      throw mobileError;
+    } on Object {
+      if (isFollowEnvironmentError(mobileError.message, mobileError.errno)) {
+        throw FollowEnvironmentException(
+          mobileError.message,
+          mobileError.errno,
+        );
+      }
+      throw mobileError;
+    }
   }
 
   /// 微博的图片验证码：拿当前登录态去取，界面上显示后让用户输入。
@@ -3586,6 +4633,195 @@ class Repo extends ChangeNotifier {
     );
   }
 
+  /// 个人主页「搜 TA 的微博」与「按时间查找」统一入口：
+  ///
+  /// - 支持**只选时间不输入关键词**（纯按时间查某年/某月/某段时间的全部微博），也支持
+  ///   关键词 + 时间区间 + 内容类型组合检索；
+  /// - 登录态优先走桌面端 `weibo.com/ajax/statuses/searchProfile`（原生支持 `starttime` /
+  ///   `endtime` 与 `since_id` 翻页）；
+  /// - 未登录或桌面接口不可用时自动降级：有关键词回退移动端 `231002`，纯按时间则沿
+  ///   博主时间线向历史翻页并按时间下界提前截断。
+  Future<FeedPage> searchUserStatusesByFilter(
+    String uid, {
+    String query = '',
+    String? cursor,
+    SearchFilter filter = SearchFilter.empty,
+    bool force = false,
+  }) async {
+    final cleanUid = uid.trim();
+    final cleanQuery = query.trim();
+    if (cleanUid.isEmpty || (cleanQuery.isEmpty && filter.isEmpty)) {
+      return const FeedPage([], null, hasMore: false);
+    }
+
+    final parsedCursor = ProfileSearchCursor.parse(cursor);
+    if (filter.isEmpty && cleanQuery.isNotEmpty && parsedCursor == null) {
+      final page = math.max(1, int.tryParse(cursor ?? '1') ?? 1);
+      return searchUserStatuses(cleanUid, cleanQuery, page: page, force: force);
+    }
+
+    final preferDesktop =
+        hasSession() &&
+        (parsedCursor == null || parsedCursor.mode == 'desktop');
+    if (preferDesktop) {
+      final desktopPage = await _searchUserStatusesDesktop(
+        cleanUid,
+        query: cleanQuery,
+        page: parsedCursor?.page ?? 1,
+        sinceId: parsedCursor?.sinceId ?? '',
+        filter: filter,
+      );
+      if (desktopPage != null) return desktopPage;
+      // 已经进入 desktop 分页后中途失败，不再混切到其它游标体系。
+      if (parsedCursor != null) {
+        return const FeedPage([], null, hasMore: false);
+      }
+    }
+
+    if (cleanQuery.isNotEmpty) {
+      var page = parsedCursor?.mode == 'mobile'
+          ? math.max(1, parsedCursor!.page)
+          : math.max(1, int.tryParse(cursor ?? '1') ?? 1);
+      final matched = <Status>[];
+      var hasMore = false;
+      for (var step = 0; step < 3; step++) {
+        final res = await container(
+          '231002${cleanUid}_-_MIX',
+          extra: {'q': cleanQuery, if (page > 1) 'page': '$page'},
+          force: force && step == 0,
+        );
+        for (final s in res.items) {
+          if (filter.matches(s)) matched.add(s);
+        }
+        hasMore = res.items.isNotEmpty && res.hasMore != false;
+        page++;
+        if (matched.isNotEmpty || !hasMore) break;
+      }
+      return FeedPage(
+        matched,
+        hasMore ? ProfileSearchCursor(mode: 'mobile', page: page).encode() : null,
+        hasMore: hasMore,
+      );
+    }
+
+    // 纯按时间查找的兜底：沿博主时间线逐页扫描，超过时间下界即提前停止。
+    var scanCursor = parsedCursor?.mode == 'scan'
+        ? (parsedCursor!.sinceId.isEmpty ? null : parsedCursor.sinceId)
+        : null;
+    final matched = <Status>[];
+    var hasMore = true;
+    for (var step = 0; step < 5; step++) {
+      final res = await userStatuses(
+        cleanUid,
+        sinceId: scanCursor,
+        force: force && step == 0,
+      );
+      if (res.items.isEmpty) {
+        hasMore = false;
+        scanCursor = null;
+        break;
+      }
+      var sawOlderNonPinned = false;
+      for (final s in res.items) {
+        if (filter.matches(s)) {
+          matched.add(s);
+        } else if (!s.isTop && isStatusBeforeTimeStart(s, filter)) {
+          sawOlderNonPinned = true;
+        }
+      }
+      scanCursor = res.sinceId;
+      final canContinue =
+          scanCursor != null && scanCursor.isNotEmpty && res.hasMore != false;
+      if (sawOlderNonPinned || !canContinue) {
+        hasMore = false;
+        scanCursor = null;
+        break;
+      }
+      if (matched.isNotEmpty) break;
+    }
+    return FeedPage(
+      matched,
+      hasMore && scanCursor != null
+          ? ProfileSearchCursor(mode: 'scan', sinceId: scanCursor).encode()
+          : null,
+      hasMore: hasMore && scanCursor != null,
+    );
+  }
+
+  Future<FeedPage?> _searchUserStatusesDesktop(
+    String uid, {
+    required String query,
+    required int page,
+    required String sinceId,
+    required SearchFilter filter,
+  }) async {
+    var warmed = false;
+    if (!_desktopSessionReady()) {
+      await _warmDesktopXsrf(_desktopCookie(), uid: uid);
+      warmed = true;
+    }
+    final params = buildProfileSearchParams(
+      uid,
+      query: query,
+      page: page,
+      sinceId: sinceId,
+      filter: filter,
+    );
+    final target = Api.url(
+      'https://weibo.com/ajax/statuses/searchProfile',
+      params,
+    );
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final xsrf = _desktopXsrf();
+        final root = await _desktopSearchFetcher(
+          target,
+          _desktopCookie(),
+          referer: 'https://weibo.com/u/$uid',
+          xsrfToken: xsrf.isEmpty ? null : xsrf,
+        );
+        if (root.intOf('ok', 0) <= 0) return null;
+        final data = root.obj('data');
+        if (data == null) return null;
+        final list = data.arr('list') ?? const [];
+        final items = <Status>[];
+        for (final raw in list) {
+          final s = Status.from(jObj(raw));
+          if (s != null) items.add(s);
+        }
+        final bottomVisible = data.boolean('bottom_tips_visible');
+        final rawSince = data.str('since_id').trim();
+        final ended =
+            bottomVisible ||
+            rawSince == '-1' ||
+            (items.isEmpty && (rawSince.isEmpty || rawSince == '0'));
+        final nextSince = (rawSince == '-1' || rawSince == '0') ? '' : rawSince;
+        final hasMore = !ended && (items.isNotEmpty || nextSince.isNotEmpty);
+        return FeedPage(
+          items,
+          hasMore
+              ? ProfileSearchCursor(
+                  mode: 'desktop',
+                  page: page + 1,
+                  sinceId: nextSince,
+                ).encode()
+              : null,
+          hasMore: hasMore,
+        );
+      } on ApiHttpException catch (e) {
+        if (!warmed && (e.code == 400 || e.code == 403)) {
+          warmed = true;
+          await _warmDesktopXsrf(_desktopCookie(), uid: uid);
+          continue;
+        }
+        return null;
+      } on Object {
+        return null;
+      }
+    }
+    return null;
+  }
+
   /// 个人主页「搜 TA 的微博」：优先桌面端 `searchProfile`，失败回退移动端 `231002`。
   Future<FeedPage> searchUserStatuses(
     String uid,
@@ -3596,34 +4832,19 @@ class Repo extends ChangeNotifier {
     final q = query.trim();
     if (uid.trim().isEmpty || q.isEmpty) return const FeedPage([], null);
     if (hasSession()) {
-      try {
-        final target = Api.url(
-          'https://weibo.com/ajax/statuses/searchProfile',
-          {'uid': uid, 'page': '${math.max(1, page)}', 'q': q},
+      final desktop = await _searchUserStatusesDesktop(
+        uid.trim(),
+        query: q,
+        page: math.max(1, page),
+        sinceId: '',
+        filter: SearchFilter.empty,
+      );
+      if (desktop != null) {
+        return FeedPage(
+          desktop.items,
+          desktop.hasMore == true ? '${page + 1}' : null,
+          hasMore: desktop.hasMore,
         );
-        final cookieHeader = _desktopCookie();
-        final xsrf = _desktopXsrf();
-        final root = await Api.getDesktop(
-          target,
-          cookieHeader,
-          referer: 'https://weibo.com/u/$uid',
-          xsrfToken: xsrf.isEmpty ? null : xsrf,
-        );
-        if (root.intOf('ok', 0) == 1 && root.obj('data') != null) {
-          final list = root.obj('data')?.arr('list') ?? const [];
-          final items = <Status>[];
-          for (final raw in list) {
-            final s = Status.from(jObj(raw));
-            if (s != null) items.add(s);
-          }
-          return FeedPage(
-            items,
-            items.isEmpty ? null : '${page + 1}',
-            hasMore: items.isNotEmpty,
-          );
-        }
-      } on Object {
-        // 回退移动端搜索。
       }
     }
     final res = await container(
@@ -4296,26 +5517,40 @@ class Repo extends ChangeNotifier {
       'type': 'uid',
       'value': uid,
     });
-    User? pick(Map<String, dynamic> root) =>
-        User.from(root.obj('data')?.obj('userInfo'));
-
-    final first = pick(await _get(url, cookie, force: force));
-    if (first != null) {
-      _syncFollowedFromProfile(first, cookie);
-      return first;
-    }
-    if (!force) {
-      final second = pick(await _get(url, cookie, force: true));
-      if (second != null) {
-        _syncFollowedFromProfile(second, cookie);
-        return second;
+    User? pick(Map<String, dynamic> root) {
+      final user = User.from(root.obj('data')?.obj('userInfo'));
+      if (user != null) {
+        final cardId = extractFollowCardId(root);
+        if (cardId.isNotEmpty) _rememberFollowCardId(uid, cardId);
       }
-      final alt = Api.url('https://m.weibo.cn/api/container/getIndex', {
-        'containerid': '100505$uid',
-      });
-      final third = pick(await _get(alt, cookie, force: true));
-      if (third != null) _syncFollowedFromProfile(third, cookie);
-      return third;
+      return user;
+    }
+    User? remember(User? user) {
+      if (user != null) _syncFollowedFromProfile(user, cookie);
+      return user;
+    }
+
+    final first = remember(pick(await _get(url, cookie, force: force)));
+    if (first != null) return first;
+    // 首读可能来自缓存或风控页，强制刷新一次再判空。
+    final second = remember(pick(await _get(url, cookie, force: true)));
+    if (second != null) return second;
+    final alt = Api.url('https://m.weibo.cn/api/container/getIndex', {
+      'containerid': '100505$uid',
+    });
+    final third = remember(pick(await _get(alt, cookie, force: true)));
+    if (third != null) return third;
+    // 移动端 getIndex 在风控 / 部分账号上会回空 userInfo，桌面资料接口往往还正常；
+    // 不兜这一层的话个人页会把正常账号显示成「找不到这个人」。
+    try {
+      final root = await Api.getDesktop(
+        Api.url('https://weibo.com/ajax/profile/info', {'uid': uid}),
+        cookie,
+      );
+      final desktop = remember(User.from(root.obj('data')?.obj('user')));
+      if (desktop != null) return desktop;
+    } on Object {
+      // 兜底也失败就交给上层显示重试。
     }
     return null;
   }
@@ -4419,11 +5654,13 @@ class Repo extends ChangeNotifier {
           xsrfToken: xsrf.isEmpty ? null : xsrf,
         );
         if (root.intOf('ok', 0) == 1 && root.obj('data') != null) {
-          return parseDesktopUserStatuses(
-            root,
-            uid: uid,
-            page: page,
-            currentSinceId: sinceId,
+          return _applyLikeStatesPage(
+            parseDesktopUserStatuses(
+              root,
+              uid: uid,
+              page: page,
+              currentSinceId: sinceId,
+            ),
           );
         }
         if (!warmed) {
@@ -4598,7 +5835,7 @@ class Repo extends ChangeNotifier {
           final arr =
               root.obj('data')?.arr('list') ??
               root.obj('data')?.arr('statuses');
-          final items = statusesOf(arr);
+          final items = _applyLikeStates(statusesOf(arr));
           return FeedPage(
             items,
             items.isNotEmpty ? '${current + 1}' : null,

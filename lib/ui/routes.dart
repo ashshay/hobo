@@ -32,7 +32,6 @@ import 'pages/image_viewer_page.dart';
 import 'pages/library_pages.dart';
 import 'pages/login_page.dart';
 import 'pages/long_image_page.dart';
-import 'pages/messages_page.dart';
 import 'pages/nearby_page.dart';
 import 'pages/notice_center_page.dart';
 import 'pages/onboarding_page.dart';
@@ -217,8 +216,16 @@ void openSearch(
   BuildContext context, {
   String query = '',
   bool expand = false,
+  bool popOnBack = false,
 }) {
-  pushPage(context, SearchPage(initialQuery: query, expandSearch: expand));
+  pushPage(
+    context,
+    SearchPage(
+      initialQuery: query,
+      expandSearch: expand,
+      popOnBack: popOnBack,
+    ),
+  );
 }
 
 /// 打开完整热搜榜。选中某一条时返回它的标题，发现页拿到后直接发起搜索。
@@ -467,10 +474,6 @@ void openChat(
       initialDraft: initialDraft,
     ),
   );
-}
-
-void openMessages(BuildContext context) {
-  pushPage(context, MessagesPage());
 }
 
 void openRelations(
@@ -753,7 +756,11 @@ Future<void> showCommentActions(
 }
 
 /// 正文里的链接最终该进哪个页面。
-Future<void> handleLink(BuildContext context, String raw) async {
+Future<void> handleLink(
+  BuildContext context,
+  String raw, {
+  int depth = 0,
+}) async {
   var url = raw.trim();
   if (url.isEmpty) return;
   url = unwrapSinaUrl(url) ?? url;
@@ -815,11 +822,11 @@ Future<void> handleLink(BuildContext context, String raw) async {
     openVideo(context, VideoInfo(title: '', cover: '', url: resolved));
     return;
   }
-  if (isWeiboShortLink(resolved)) {
+  if (isWeiboShortLink(resolved) && depth < 3) {
     final target = await repo.resolveShortUrl(resolved);
     if (context.mounted) {
       if (target != resolved) {
-        await handleLink(context, target);
+        await handleLink(context, target, depth: depth + 1);
       } else {
         openWeb(context, resolved);
       }

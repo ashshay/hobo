@@ -9,6 +9,7 @@ import '../../data/repo.dart';
 import '../routes.dart';
 import '../widgets/capsule.dart';
 import '../widgets/common.dart';
+import '../widgets/date_range_picker.dart';
 import '../widgets/feed_list.dart';
 
 /// 超话内帖子搜索：关键词限定在该超话标记下，结果复用详情页的微博列表。
@@ -34,6 +35,7 @@ class _SuperTopicSearchPageState extends State<SuperTopicSearchPage> {
   FeedController? _feed;
   String _query = '';
   SearchSort _sort = SearchSort.comprehensive;
+  SearchFilter _filter = SearchFilter.empty;
 
   @override
   void initState() {
@@ -57,7 +59,11 @@ class _SuperTopicSearchPageState extends State<SuperTopicSearchPage> {
     super.dispose();
   }
 
-  FeedController _createFeed(String query, SearchSort sort) {
+  FeedController _createFeed(
+    String query,
+    SearchSort sort,
+    SearchFilter filter,
+  ) {
     return FeedController((cursor, {required force}) async {
       final page = int.tryParse(cursor ?? '1') ?? 1;
       final result = await context.read<Repo>().searchSuperTopicPosts(
@@ -66,6 +72,7 @@ class _SuperTopicSearchPageState extends State<SuperTopicSearchPage> {
         query,
         page: page,
         sort: sort,
+        filter: filter,
         force: force,
       );
       return FeedPage(
@@ -86,7 +93,7 @@ class _SuperTopicSearchPageState extends State<SuperTopicSearchPage> {
       _input
         ..text = query
         ..selection = TextSelection.collapsed(offset: query.length);
-      _feed = _createFeed(query, _sort);
+      _feed = _createFeed(query, _sort, _filter);
     });
     unawaited(_feed!.ensureLoaded());
   }
@@ -96,9 +103,30 @@ class _SuperTopicSearchPageState extends State<SuperTopicSearchPage> {
     _feed?.dispose();
     setState(() {
       _sort = sort;
-      _feed = _createFeed(_query, sort);
+      _feed = _createFeed(_query, sort, _filter);
     });
     unawaited(_feed!.ensureLoaded());
+  }
+
+  Future<void> _openTimeRangeSheet() async {
+    final picked = await showWeiboTimeRangeSheet(
+      context,
+      initial: WeiboTimeSelection.fromFilter(_filter),
+      title: '按时间查找超话帖子',
+    );
+    if (picked == null || !mounted) return;
+    _applyFilter(_filter.withTimeSelection(picked));
+  }
+
+  void _applyFilter(SearchFilter next) {
+    _feed?.dispose();
+    setState(() {
+      _filter = next;
+      if (_query.isNotEmpty) {
+        _feed = _createFeed(_query, _sort, next);
+      }
+    });
+    unawaited(_feed?.ensureLoaded());
   }
 
   @override
@@ -143,17 +171,43 @@ class _SuperTopicSearchPageState extends State<SuperTopicSearchPage> {
                     leading: [
                       Padding(
                         padding: const EdgeInsets.only(bottom: 10),
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: HoboCapsule<SearchSort>(
-                            value: _sort,
-                            onChanged: _switchSort,
-                            segments: [
-                              for (final sort in SearchSort.values)
-                                (sort, sort.label),
-                            ],
-                            height: 34,
-                          ),
+                        child: Row(
+                          children: [
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 204),
+                              child: HoboCapsule<SearchSort>(
+                                value: _sort,
+                                onChanged: _switchSort,
+                                segments: [
+                                  for (final sort in SearchSort.values)
+                                    (sort, sort.label),
+                                ],
+                                height: 34,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Align(
+                                alignment: Alignment.centerRight,
+                                child: WeiboTimeFilterPill(
+                                  key: const ValueKey(
+                                    'super-topic-time-filter-pill',
+                                  ),
+                                  selection: WeiboTimeSelection.fromFilter(
+                                    _filter,
+                                  ),
+                                  onTap: _openTimeRangeSheet,
+                                  onClear: _filter.hasTimeFilter
+                                      ? () => _applyFilter(
+                                          _filter.withTimeSelection(
+                                            WeiboTimeSelection.any,
+                                          ),
+                                        )
+                                      : null,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],

@@ -66,10 +66,12 @@ class _FeedPageState extends State<FeedPage>
   int _seenHomeRequests = 0;
   bool _restoring = false;
   bool _scrollingToTop = false;
+  bool _homeRefreshBusy = false;
   int _scrollToTopEpoch = 0;
   String _displayedTabKey = '';
   String? _nearbySignature;
   double _scrollAccum = 0;
+  double _indicatorScrollAccum = 0;
 
   /// 折叠模式下顶栏「全部栏目」是否展开（胶囊行原地展开在顶栏下方）。
   bool _foldedTabsExpanded = false;
@@ -161,7 +163,7 @@ class _FeedPageState extends State<FeedPage>
       unawaited(_refreshToLatest());
     } else if (wantTop) {
       chrome.setHidden(false);
-      unawaited(_handleHomeTop());
+      unawaited(_handleHomeTop(fromNavBar: true));
     }
   }
 
@@ -214,15 +216,21 @@ class _FeedPageState extends State<FeedPage>
       ? _displayedTabKey
       : (_settings?.feedTabKey ?? '');
 
-  /// 单击底栏「微博」或当前分组胶囊：普通模式滚在下方时立即平滑回顶，
-  /// 已在顶部时刷新；逆序浏览时直接在原地刷新，不改变当前阅读位置。
-  Future<void> _handleHomeTop() async {
+  /// 单击底栏「微博」或当前分组胶囊：
+  /// - 逆序浏览：直接在原地刷新，不改变当前阅读位置，并通过首页按钮展示本次刷新数量；
+  /// - 首页按钮已切换为「刷新按钮」时（[fromNavBar]）：回顶并刷新，刷新完成后展示数量指示器；
+  /// - 普通模式未切为刷新按钮但滚在下方时：平滑回顶；已在顶部时刷新。
+  Future<void> _handleHomeTop({bool fromNavBar = false}) async {
     final key = _activeTabKey;
     final controller = _controllers[key];
     // 逆序浏览时单击当前栏目直接在原地刷新：新微博插在当前阅读位置上方，
     // 不先把人拉回列表顶部。
     if (controller != null && controller.reverseBrowseActive) {
-      await _refreshCurrent(key);
+      await _refreshCurrent(key, showIndicator: true);
+      return;
+    }
+    if (fromNavBar && _chrome?.homeIndicator == HomeIndicatorMode.refresh) {
+      await _refreshToLatest(key);
       return;
     }
     final scroll = _scrolls[key];
@@ -234,25 +242,71 @@ class _FeedPageState extends State<FeedPage>
     await _refreshToLatest(key);
   }
 
-  /// 双击底栏「微博」/ 发布成功后：先立即平滑回顶（0ms 响应且避免中途替换列表跳帧），
-  /// 到顶后再刷新当前栏目（顶部浮出刷新药丸）。
+  /// 双击底栏「微博」/ 点击刷新按钮 / 发布成功后：先立即平滑回顶（0ms 响应且避免中途替换列表跳帧），
+  /// 到顶后再刷新当前栏目（顶部浮出刷新药丸，同时通过首页按钮指示器反馈刷新中与新微博数量）。
   Future<void> _refreshToLatest([String? tabKey]) async {
     final key = tabKey ?? _activeTabKey;
     final controller = _controllers[key];
-    if (controller == null) return;
-    final reachedTop = await _scrollToTop(key);
-    if (!mounted || !reachedTop) return;
-    await _refreshCurrent(key);
+    if (controller == null || _homeRefreshBusy) return;
+    final isCurrent = key == _activeTabKey;
+    final chrome = _chrome;
+    final wasRefreshPrompt =
+        chrome?.homeIndicator == HomeIndicatorMode.refresh;
+    _homeRefreshBusy = true;
+    if (isCurrent) chrome?.beginHomeRefresh();
+    try {
+      final reachedTop = await _scrollToTop(key);
+      if (!mounted || !reachedTop) {
+        if (isCurrent && mounted) {
+          chrome?.cancelHomeRefresh(restoreRefresh: wasRefreshPrompt);
+        }
+        return;
+      }
+      await _refreshCurrent(
+        key,
+        showIndicator: isCurrent,
+        restoreRefreshOnError: wasRefreshPrompt,
+      );
+    } finally {
+      _homeRefreshBusy = false;
+    }
   }
 
   /// 刷新当前栏目到最新，成功后清掉旧标记并记下新的浏览位置。
-  Future<void> _refreshCurrent(String key) async {
+  Future<void> _refreshCurrent(
+    String key, {
+    bool showIndicator = false,
+    bool? restoreRefreshOnError,
+  }) async {
     final controller = _controllers[key];
     if (controller == null) return;
+    if (controller.loading || controller.refreshing) return;
+    final chrome = _chrome;
+    final report = showIndicator && key == _activeTabKey;
+    final prevRefreshPrompt =
+        restoreRefreshOnError ??
+        (chrome?.homeIndicator == HomeIndicatorMode.refresh);
+    if (report) chrome?.beginHomeRefresh();
     await _refreshWithAnchor(controller, key);
     if (!mounted) return;
-    if (controller.error != null) return;
+    if (controller.error != null) {
+      if (report) {
+        final scroll = _scrolls[key];
+        final stillScrolled =
+            scroll != null && scroll.hasClients && scroll.position.pixels > 120;
+        chrome?.cancelHomeRefresh(
+          restoreRefresh: controller.reverseBrowseActive
+              ? prevRefreshPrompt
+              : stillScrolled,
+        );
+      }
+      return;
+    }
     _clearLastReadMarker(key);
+    if (report) {
+      _indicatorScrollAccum = 0;
+      chrome?.completeHomeRefresh(controller.lastRefreshNewCount);
+    }
     if (mounted) {
       _snapshotSignatures.remove(key);
       _saveTab(key);
@@ -292,7 +346,7 @@ class _FeedPageState extends State<FeedPage>
   /// 下滑藏起顶栏与底栏，上滑或到顶重新露出。
   /// 连续同向滑动累计超过阈值再切换，避免手指微抖反复触发显隐动画。
   void _handleScroll(double delta, bool atTop) {
-    _scheduleSave();
+    _scheduleSave(reset: delta == 0);
     final activeScroll = _scrolls[_activeTabKey];
     final under =
         activeScroll != null &&
@@ -304,6 +358,19 @@ class _FeedPageState extends State<FeedPage>
     final chrome = _chrome;
     // 冷启动恢复位置或程序回顶也是一次滚动，别把它当成用户下滑而藏起顶栏和底栏。
     if (chrome == null || _restoring || _scrollingToTop) return;
+    final scroll = _scrolls[_activeTabKey];
+    final pixels = scroll != null && scroll.hasClients
+        ? scroll.position.pixels
+        : 0.0;
+    final reverseBrowse =
+        _controllers[_activeTabKey]?.reverseBrowseActive ?? false;
+    _updateHomeIndicatorOnScroll(
+      chrome: chrome,
+      delta: delta,
+      atTop: atTop,
+      pixels: pixels,
+      reverseBrowse: reverseBrowse,
+    );
     if (atTop) {
       _scrollAccum = 0;
       chrome.setHidden(false);
@@ -317,10 +384,6 @@ class _FeedPageState extends State<FeedPage>
       _scrollAccum = 0;
     }
     _scrollAccum += delta;
-    final scroll = _scrolls[_activeTabKey];
-    final pixels = scroll != null && scroll.hasClients
-        ? scroll.position.pixels
-        : 0;
     if (_scrollAccum > 24 && pixels > 240) {
       _scrollAccum = 0;
       // 下滑藏顶栏前先把展开的栏目胶囊收起来，否则列表顶部会留出一段空白。
@@ -329,6 +392,49 @@ class _FeedPageState extends State<FeedPage>
     } else if (_scrollAccum < -16) {
       _scrollAccum = 0;
       chrome.setHidden(false);
+    }
+  }
+
+  /// 根据信息流滚动方向驱动首页按钮指示器：
+  /// - 普通模式：向下浏览（`delta > 0`）离开顶部超过阈值后变为刷新按钮，手动滚回最顶恢复首页按钮；
+  /// - 逆序浏览：向上浏览（`delta < 0`）累计超过阈值后变为刷新按钮，滚到顶仍保留方便直接拉新。
+  void _updateHomeIndicatorOnScroll({
+    required ChromeController chrome,
+    required double delta,
+    required bool atTop,
+    required double pixels,
+    required bool reverseBrowse,
+  }) {
+    if (chrome.homeIndicator == HomeIndicatorMode.refreshing ||
+        chrome.homeIndicator == HomeIndicatorMode.count) {
+      _indicatorScrollAccum = 0;
+      return;
+    }
+    if (reverseBrowse) {
+      if (delta < 0) {
+        _indicatorScrollAccum += -delta;
+        if (_indicatorScrollAccum >= 96) {
+          _indicatorScrollAccum = 0;
+          chrome.setHomeRefreshPrompt(true);
+        }
+      } else if (delta > 0) {
+        _indicatorScrollAccum = 0;
+      }
+      return;
+    }
+    if (atTop) {
+      _indicatorScrollAccum = 0;
+      chrome.setHomeRefreshPrompt(false);
+      return;
+    }
+    if (delta > 0) {
+      _indicatorScrollAccum += delta;
+      if (pixels > 120 && _indicatorScrollAccum >= 48) {
+        _indicatorScrollAccum = 0;
+        chrome.setHomeRefreshPrompt(true);
+      }
+    } else if (delta < 0) {
+      _indicatorScrollAccum = 0;
     }
   }
 
@@ -495,6 +601,8 @@ class _FeedPageState extends State<FeedPage>
         return FeedController(
           (cursor, {required force}) =>
               repo.friends(maxId: cursor, force: force),
+          gapLoader: (cursor, {required force, required count}) =>
+              repo.friends(maxId: cursor, force: force, count: count),
           keepPreviousOnRefresh: true,
           supportsReverseBrowse: true,
           reverseBrowseEnabled: () => _settings?.reverseBrowse ?? false,
@@ -564,6 +672,8 @@ class _FeedPageState extends State<FeedPage>
         final gid = selection.group?.gid ?? '';
         return FeedController(
           (cursor, {required force}) => repo.groupFeed(gid, maxId: cursor),
+          gapLoader: (cursor, {required force, required count}) =>
+              repo.groupFeed(gid, maxId: cursor, count: count),
           keepPreviousOnRefresh: true,
           supportsReverseBrowse: true,
           reverseBrowseEnabled: () => _settings?.reverseBrowse ?? false,
@@ -672,7 +782,8 @@ class _FeedPageState extends State<FeedPage>
 
   String _owner() => _repo?.session?.uid ?? '';
 
-  void _scheduleSave() {
+  void _scheduleSave({bool reset = true}) {
+    if (!reset && (_saveTimer?.isActive ?? false)) return;
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(milliseconds: 700), _saveAnchor);
   }
@@ -680,7 +791,10 @@ class _FeedPageState extends State<FeedPage>
   static const _snapshotMaxItems = 60;
   static const _snapshotLeadItems = 15;
 
-  void _saveAnchor() => _saveTab(_activeTabKey);
+  void _saveAnchor() {
+    _saveTimer = null;
+    _saveTab(_activeTabKey);
+  }
 
   /// 记下某个栏目此刻的锚点，并把当前列表 / 游标一起存成续看快照。
   void _saveTab(String key) {
@@ -764,10 +878,23 @@ class _FeedPageState extends State<FeedPage>
     if (selection.key == _displayedTabKey) return;
     _saveTimer?.cancel();
     _saveAnchor();
+    _indicatorScrollAccum = 0;
     final settings = context.read<Settings>();
     settings.applyFeedTab(selection);
     settings.applyFeedTabKey(selection.key);
-    context.read<ChromeController>().setHidden(false);
+    final chrome = context.read<ChromeController>();
+    chrome
+      ..setHidden(false)
+      ..resetHomeIndicator();
+    final targetScroll = _scrolls[selection.key];
+    final targetReverse =
+        _controllers[selection.key]?.reverseBrowseActive ?? false;
+    if (!targetReverse &&
+        targetScroll != null &&
+        targetScroll.hasClients &&
+        targetScroll.position.pixels > 120) {
+      chrome.setHomeRefreshPrompt(true);
+    }
     setState(() {
       _mounted.add(selection.key);
       _foldedTabsExpanded = false;
@@ -877,6 +1004,9 @@ class _FeedPageState extends State<FeedPage>
         ?FeedTopBarButton.fromKey(key),
     ];
     final foldedTabs = feedTabLayout == FeedTabLayout.folded;
+    // 平铺模式没有固定按钮时，连「微博」标题所在的一级顶栏一起收掉，
+    // 只保留栏目行，内容从状态栏下方直接开始。
+    final showTopToolbar = foldedTabs || visibleTopButtons.isNotEmpty;
     if (!foldedTabs) _foldedTabsExpanded = false;
     final expandMotion = context.disableAnimations
         ? Duration.zero
@@ -886,55 +1016,63 @@ class _FeedPageState extends State<FeedPage>
     // 顶栏与栏目胶囊/FilterChip 合成一整块：隐藏时一起滑走，不留遮罩盖在信息流上。
     // 折叠时栏目区收进顶栏胶囊，展开时原地出现在顶栏下方。
     final headerHeight =
-        topPadding + toolbarHeight + (foldedTabs ? 0.0 : _tabsHeight);
+        topPadding +
+        (showTopToolbar ? toolbarHeight : 0.0) +
+        (foldedTabs ? 0.0 : _tabsHeight);
     final headerContent = Padding(
       padding: EdgeInsets.only(top: topPadding),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          SizedBox(
-            height: toolbarHeight,
-            child: Row(
-              children: [
-                const SizedBox(width: 16),
-                if (foldedTabs)
-                  // 折叠时由 Expanded 独占左侧剩余空间，不再用 Spacer：
-                  // 否则 Flexible 收缩后的空间不会回补给 Spacer，右侧图标整体左移、右边留白。
-                  Expanded(
-                    child: _FeedTabSwitcher(
-                      tabs: tabs,
-                      selected: selected,
-                      expanded: _foldedTabsExpanded,
-                      onExpandedChanged: (value) =>
-                          setState(() => _foldedTabsExpanded = value),
-                      onSelect: _select,
-                      onReselected: () {
-                        context.read<ChromeController>().setHidden(false);
-                        unawaited(_handleHomeTop());
-                      },
+          if (showTopToolbar)
+            SizedBox(
+              key: const ValueKey('feed-top-toolbar'),
+              height: toolbarHeight,
+              child: Row(
+                children: [
+                  const SizedBox(width: 16),
+                  if (foldedTabs)
+                    // 折叠时由 Expanded 独占左侧剩余空间，不再用 Spacer：
+                    // 否则 Flexible 收缩后的空间不会回补给 Spacer，右侧图标整体左移、右边留白。
+                    Expanded(
+                      child: _FeedTabSwitcher(
+                        tabs: tabs,
+                        selected: selected,
+                        expanded: _foldedTabsExpanded,
+                        // 没有固定图标时，栏目胶囊组（含展开箭头）在整条顶栏居中。
+                        centered: visibleTopButtons.isEmpty,
+                        onExpandedChanged: (value) =>
+                            setState(() => _foldedTabsExpanded = value),
+                        onSelect: _select,
+                        onReselected: () {
+                          context.read<ChromeController>().setHidden(false);
+                          unawaited(_handleHomeTop());
+                        },
+                      ),
+                    )
+                  else if (isM3)
+                    Text(
+                      '微博',
+                      style: AppTextStyle.pageTitle
+                          .of(context)
+                          .copyWith(color: context.colorScheme.onSurface),
                     ),
-                  )
-                else if (isM3)
-                  Text(
-                    '微博',
-                    style: AppTextStyle.pageTitle
-                        .of(context)
-                        .copyWith(color: context.colorScheme.onSurface),
-                  ),
-                if (!foldedTabs) const Spacer(),
-                for (final button in visibleTopButtons)
-                  PressScale(
-                    scale: 0.88,
-                    child: IconButton(
-                      onPressed: () => _onTopBarButton(context, button),
-                      tooltip: button.label,
-                      icon: GlyphIcon(_topBarButtonIcon(button), size: 22),
+                  if (!foldedTabs) const Spacer(),
+                  for (final button in visibleTopButtons)
+                    PressScale(
+                      scale: 0.88,
+                      child: IconButton(
+                        onPressed: () => _onTopBarButton(context, button),
+                        tooltip: button.label,
+                        icon: GlyphIcon(_topBarButtonIcon(button), size: 22),
+                      ),
                     ),
+                  SizedBox(
+                    width: foldedTabs && visibleTopButtons.isEmpty ? 16 : 6,
                   ),
-                const SizedBox(width: 6),
-              ],
+                ],
+              ),
             ),
-          ),
           if (!foldedTabs)
           SizedBox(
             height: _tabsHeight,
@@ -1187,12 +1325,10 @@ class _FeedPageState extends State<FeedPage>
           : (guest ? '登录后内容会更全' : '下拉刷新试试'),
       onRefresh: () async {
         context.read<ChromeController>().setHidden(false);
-        final controller = _controllerFor(tab);
-        await _refreshWithAnchor(controller, tab.key);
+        await _refreshCurrent(tab.key, showIndicator: true);
+      },
+      onAfterLoadGap: () {
         if (!mounted) return;
-        if (controller.error != null) return;
-        // 刷新到最新以后，旧的「上次刷到这里」就没有意义了。
-        _clearLastReadMarker(tab.key);
         _snapshotSignatures.remove(tab.key);
         _saveTab(tab.key);
       },
@@ -1225,6 +1361,7 @@ class _FeedTabSwitcher extends StatefulWidget {
     required this.onExpandedChanged,
     required this.onSelect,
     required this.onReselected,
+    this.centered = false,
   });
 
   final List<FeedTabSelection> tabs;
@@ -1233,6 +1370,9 @@ class _FeedTabSwitcher extends StatefulWidget {
   final ValueChanged<bool> onExpandedChanged;
   final ValueChanged<FeedTabSelection> onSelect;
   final VoidCallback onReselected;
+
+  /// 没有固定图标时让胶囊组在整条顶栏里居中（展开箭头仍贴右）。
+  final bool centered;
 
   @override
   State<_FeedTabSwitcher> createState() => _FeedTabSwitcherState();
@@ -1303,7 +1443,10 @@ class _FeedTabSwitcherState extends State<_FeedTabSwitcher> {
       builder: (context, constraints) {
         // 先按原有规则确定最少显示几个：窄屏放不下两个时只保留当前胶囊。
         // 之后在剩余宽度里继续补入后续栏目，直到放不下为止。
-        final available = constraints.maxWidth - _expandWidth - _expandGap;
+        // 居中模式左右各留出箭头 + 间距，保证胶囊组的中心落在整条顶栏中线上。
+        final reserved =
+            (_expandWidth + _expandGap) * (widget.centered ? 2 : 1);
+        final available = constraints.maxWidth - reserved;
         final minimum = tabs.length > 1 && constraints.maxWidth >= 94 ? 2 : 1;
         final visible = <FeedTabSelection>[];
         if (index >= 0) {
@@ -1326,7 +1469,8 @@ class _FeedTabSwitcherState extends State<_FeedTabSwitcher> {
           switchInCurve: Curves.easeOutCubic,
           switchOutCurve: Curves.easeInCubic,
           layoutBuilder: (currentChild, previousChildren) => Stack(
-            alignment: Alignment.centerLeft,
+            alignment:
+                widget.centered ? Alignment.center : Alignment.centerLeft,
             children: [...previousChildren, ?currentChild],
           ),
           transitionBuilder: (child, animation) => _CapsulePairTransition(
@@ -1356,16 +1500,20 @@ class _FeedTabSwitcherState extends State<_FeedTabSwitcher> {
             ],
           ),
         );
+        final pairBox = FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: widget.centered ? Alignment.center : Alignment.centerLeft,
+          child: pair,
+        );
         return Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Flexible(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: pair,
-              ),
-            ),
+            if (widget.centered)
+              const SizedBox(width: _expandWidth + _expandGap),
+            if (widget.centered)
+              Expanded(child: pairBox)
+            else
+              Flexible(child: pairBox),
             const SizedBox(width: _expandGap),
             Semantics(
               button: true,

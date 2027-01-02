@@ -209,11 +209,24 @@ abstract final class ImageDiskCache {
     return bytes;
   }
 
+  static int _tmpSeq = 0;
+
+  static Future<void> evict(String url) async {
+    final dir = _dir;
+    if (dir == null || url.trim().isEmpty) return;
+    final file = File(p.join(dir.path, _fileName(url)));
+    try {
+      if (await file.exists()) await file.delete();
+    } on Object {
+      // 忽略删除失败。
+    }
+  }
+
   static void _writeAsync(File file, Uint8List bytes, int gen) {
+    final tmp = File('${file.path}.${++_tmpSeq}.tmp');
     unawaited(() async {
       try {
         if (gen != _generation) return;
-        final tmp = File('${file.path}.tmp');
         await tmp.writeAsBytes(bytes, flush: false);
         if (gen != _generation) {
           if (await tmp.exists()) await tmp.delete();
@@ -223,6 +236,11 @@ abstract final class ImageDiskCache {
         _maybeScheduleTrim();
       } on Object {
         // 写缓存失败不影响显示。
+        try {
+          if (await tmp.exists()) await tmp.delete();
+        } on Object {
+          // 忽略。
+        }
       }
     }());
   }
@@ -321,6 +339,7 @@ class HoboNetworkImage extends ImageProvider<HoboNetworkImage> {
       final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
       return await decode(buffer);
     } catch (_) {
+      unawaited(ImageDiskCache.evict(key.url));
       scheduleMicrotask(() {
         PaintingBinding.instance.imageCache.evict(key);
       });
@@ -345,7 +364,7 @@ class HoboNetworkImage extends ImageProvider<HoboNetworkImage> {
     scale,
     headers == null
         ? 0
-        : Object.hashAll(
+        : Object.hashAllUnordered(
             headers!.entries.map((e) => Object.hash(e.key, e.value)),
           ),
   );

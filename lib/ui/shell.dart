@@ -26,6 +26,7 @@ import 'pages/search_page.dart';
 import 'routes.dart';
 import 'widgets/common.dart';
 import 'widgets/glyphs.dart';
+import 'widgets/home_nav_indicator.dart';
 import 'widgets/mini_video_player.dart';
 import 'widgets/remote_image.dart';
 import 'widgets/tab_transition.dart';
@@ -285,6 +286,12 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
 
   /// 单击已选中的当前格：首页立即可响应平滑回顶（已在顶时触发刷新）。
   void _onNavReselected(int index) {
+    if (index == 1) {
+      final chrome = context.read<ChromeController>();
+      chrome.setHidden(false);
+      chrome.requestDiscoverTop();
+      return;
+    }
     if (index != 0) return;
     final chrome = context.read<ChromeController>();
     chrome.setHidden(false);
@@ -293,6 +300,10 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
 
   /// 再点一次当前格：首页回顶并刷新。底栏与侧栏共用（探针按各自的几何判落点）。
   void _onNavDoubleTap(int index) {
+    if (index == 1) {
+      _refreshDiscover();
+      return;
+    }
     if (index != 0) return;
     _refreshHome();
   }
@@ -310,6 +321,13 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
     chrome.setHidden(false);
     if (_index != 0) setState(() => _index = 0);
     chrome.requestHomeRefresh();
+  }
+
+  void _refreshDiscover() {
+    final chrome = context.read<ChromeController>();
+    chrome.setHidden(false);
+    if (_index != 1) setState(() => _index = 1);
+    chrome.requestDiscoverRefresh();
   }
 
   Future<void> _quickSwitchAccount() async {
@@ -342,7 +360,10 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
     if (account.uid == current) return;
     await repo.switchAccount(account);
     if (!mounted) return;
-    context.read<ChromeController>().setHidden(false);
+    context.read<ChromeController>()
+      ..setHidden(false)
+      ..resetHomeIndicator()
+      ..resetDiscoverIndicator();
     showHoboToast(
       context,
       '已切换到 ${account.name.isEmpty ? account.uid : account.name}',
@@ -431,6 +452,35 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
     final isM3 = uiStyle == UiStyle.material3;
     final disabled = context.disableAnimations;
     final dockAvatar = profileTabAvatar && hasSession ? ownAvatar : '';
+    final (mode: homeIndicatorMode, count: homeRefreshedCount) = context.select<
+      ChromeController,
+      ({HomeIndicatorMode mode, int count})
+    >(
+      (chrome) => (mode: chrome.homeIndicator, count: chrome.refreshedCount),
+    );
+    final effectiveHomeMode = _index == 0
+        ? homeIndicatorMode
+        : HomeIndicatorMode.home;
+    final (mode: discoverIndicatorMode, count: discoverRefreshedCount) =
+        context.select<ChromeController, ({HomeIndicatorMode mode, int count})>(
+          (chrome) => (
+            mode: chrome.discoverIndicator,
+            count: chrome.discoverRefreshedCount,
+          ),
+        );
+    final effectiveDiscoverMode = _index == 1
+        ? discoverIndicatorMode
+        : HomeIndicatorMode.home;
+    final homeLabel = switch (effectiveHomeMode) {
+      HomeIndicatorMode.home => '微博',
+      HomeIndicatorMode.refresh || HomeIndicatorMode.refreshing => '刷新',
+      HomeIndicatorMode.count => homeRefreshedCount > 0 ? '新增' : '最新',
+    };
+    final discoverLabel = switch (effectiveDiscoverMode) {
+      HomeIndicatorMode.home => '发现',
+      HomeIndicatorMode.refresh || HomeIndicatorMode.refreshing => '刷新',
+      HomeIndicatorMode.count => discoverRefreshedCount > 0 ? '新增' : '最新',
+    };
     final pages = <Widget>[
       FeedPage(key: ValueKey('feed-$uid')),
       const SearchPage(showBack: false),
@@ -541,13 +591,36 @@ class _HoboShellState extends State<HoboShell> with WidgetsBindingObserver {
                 master: tabs,
               ),
           destinations: [
-            const NavigationDockDestination(
-              glyph: HoboGlyphs.home,
-              label: '微博',
+            NavigationDockDestination(
+              glyph: effectiveHomeMode == HomeIndicatorMode.home
+                  ? HoboGlyphs.home
+                  : HoboGlyphs.refresh,
+              label: homeLabel,
+              icon: effectiveHomeMode == HomeIndicatorMode.home
+                  ? null
+                  : HomeNavIndicatorIcon(
+                      key: const ValueKey('home-nav-indicator'),
+                      mode: effectiveHomeMode,
+                      count: homeRefreshedCount,
+                      isM3: isM3,
+                    ),
             ),
-            const NavigationDockDestination(
-              glyph: HoboGlyphs.explore,
-              label: '发现',
+            NavigationDockDestination(
+              glyph: effectiveDiscoverMode == HomeIndicatorMode.home
+                  ? HoboGlyphs.explore
+                  : HoboGlyphs.refresh,
+              label: discoverLabel,
+              icon: effectiveDiscoverMode == HomeIndicatorMode.home
+                  ? null
+                  : HomeNavIndicatorIcon(
+                      key: const ValueKey('discover-nav-indicator'),
+                      mode: effectiveDiscoverMode,
+                      count: discoverRefreshedCount,
+                      isM3: isM3,
+                      homeGlyph: HoboGlyphs.explore,
+                      homeSemantics: '发现',
+                      noun: '推荐',
+                    ),
             ),
             NavigationDockDestination(
               glyph: HoboGlyphs.messages,

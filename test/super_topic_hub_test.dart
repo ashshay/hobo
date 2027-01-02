@@ -433,4 +433,85 @@ void main() {
       }
     });
   });
+
+  group('超话关注 / 取关', () {
+    const cid1 = '100808290e0c067e6f5bb50adbd51088424f68';
+    const cid2 = '10080871065004afbba7063823f8b6c51f1edb';
+
+    test('followsuper 列表会剔除“关注”按钮的推荐超话', () {
+      final root = _json('''
+      {
+        "ok": 1,
+        "data": {
+          "cards": [
+            {
+              "card_type": 11,
+              "card_group": [
+                {
+                  "card_type": 8,
+                  "title_sub": "已关注超话",
+                  "scheme": "https://m.weibo.cn/p/index?containerid=$cid1",
+                  "buttons": [
+                    {"type": "default", "name": "签到"}
+                  ]
+                },
+                {
+                  "card_type": 8,
+                  "title_sub": "推荐超话",
+                  "scheme": "https://m.weibo.cn/p/index?containerid=$cid2",
+                  "buttons": [
+                    {"type": "follow", "name": "关注"}
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+      ''');
+
+      // 广场仍保留推荐卡片。
+      expect(parseSuperTopicList(root).items.length, 2);
+      // 我的超话只保留已关注卡片，避免一键签到把推荐超话也签了。
+      final followed = parseSuperTopicList(root, followedOnly: true);
+      expect(followed.items.map((e) => e.containerId), [cid1]);
+    });
+
+    test('解析关注 / 取关响应与登录失效', () {
+      expect(
+        parseSuperTopicFollowMutation(
+          _json('{"code":100000,"follow_btn_text":"已关注"}'),
+          follow: true,
+        ),
+        isTrue,
+      );
+      expect(
+        parseSuperTopicFollowMutation(_json('{"code":10000}'), follow: false),
+        isFalse,
+      );
+      expect(
+        parseSuperTopicFollowMutation(
+          _json('{"code":100000,"follow_btn_text":"关注"}'),
+          follow: false,
+        ),
+        isFalse,
+      );
+      expect(
+        () => parseSuperTopicFollowMutation(
+          _json('{"code":100003,"msg":"请先登录"}'),
+          follow: false,
+        ),
+        throwsA(
+          isA<ApiException>().having((e) => e.errno, 'errno', '-100'),
+        ),
+      );
+      expect(
+        () => parseSuperTopicFollowMutation(
+          _json('{"code":100000,"scheme":"https://passport.weibo.com/verify"}'),
+          follow: true,
+        ),
+        throwsA(isA<ApiException>()),
+      );
+    });
+  });
 }

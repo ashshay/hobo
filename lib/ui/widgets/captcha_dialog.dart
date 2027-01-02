@@ -243,6 +243,7 @@ Future<HoboVerificationResult?> showHoboCaptchaDialog(
   String validateType = '',
   String verifyUrl = '',
   String fallbackUrl = '',
+  String baseUrl = 'https://m.weibo.cn/',
 }) {
   final title = message.trim();
   return showFloatingDialog<HoboVerificationResult>(
@@ -253,8 +254,98 @@ Future<HoboVerificationResult?> showHoboCaptchaDialog(
       validateType: validateType.trim(),
       verifyUrl: verifyUrl.trim(),
       fallbackUrl: fallbackUrl.trim(),
+      baseUrl: baseUrl.trim().isEmpty ? 'https://m.weibo.cn/' : baseUrl.trim(),
     ),
   );
+}
+
+/// 移动端与桌面端直连接口均因「账号使用环境异常」等风控拒绝关注/取关时，
+/// 引导用户在内置微博网页（真实 WebView 环境）中完成操作，返回 true 表示已打开网页并返回。
+Future<bool> showFollowEnvironmentFallbackDialog(
+  BuildContext context, {
+  required String message,
+  required bool follow,
+  required String targetUrl,
+  String pageTitle = '微博主页',
+}) async {
+  final cleanMessage = message.trim().isEmpty
+      ? (follow ? '账号使用环境异常，关注失败' : '账号使用环境异常，操作失败')
+      : message.trim();
+  final opened = await showFloatingDialog<bool>(
+    context: context,
+    child: _FollowEnvironmentDialog(
+      message: cleanMessage,
+      follow: follow,
+      targetUrl: targetUrl.trim().isEmpty
+          ? 'https://m.weibo.cn/'
+          : targetUrl.trim(),
+      pageTitle: pageTitle.trim().isEmpty ? '微博主页' : pageTitle.trim(),
+    ),
+  );
+  return opened == true;
+}
+
+class _FollowEnvironmentDialog extends StatelessWidget {
+  const _FollowEnvironmentDialog({
+    required this.message,
+    required this.follow,
+    required this.targetUrl,
+    required this.pageTitle,
+  });
+
+  final String message;
+  final bool follow;
+  final String targetUrl;
+  final String pageTitle;
+
+  Future<void> _openWeb(BuildContext context) async {
+    final navigator = Navigator.of(context);
+    await openWeb(context, targetUrl, title: pageTitle);
+    if (!navigator.mounted) return;
+    navigator.pop(true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    return AlertDialog(
+      title: follow ? '无法直接关注' : '无法直接取消关注',
+      showRim: false,
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          onPressed: () => _openWeb(context),
+          child: Text(follow ? '前往网页关注' : '前往网页操作'),
+        ),
+      ],
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            message,
+            style: AppTextStyle.subheadline.of(context).copyWith(
+              color: scheme.error,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '微博风控拦截了客户端直连请求（移动端与桌面网页接口均已尝试）。'
+            '你可以改在内置微博网页中${follow ? '点击关注' : '完成操作'}，返回后会自动同步状态；'
+            '若网页端同样受限，请切换网络或前往官方微博 App「客服中心 → 账号异常修复」。',
+            style: AppTextStyle.footnote.of(context).copyWith(
+              color: scheme.onSurfaceVariant,
+              height: 1.45,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _CaptchaDialog extends StatefulWidget {
@@ -264,6 +355,7 @@ class _CaptchaDialog extends StatefulWidget {
     required this.validateType,
     required this.verifyUrl,
     required this.fallbackUrl,
+    required this.baseUrl,
   });
 
   final String title;
@@ -271,6 +363,7 @@ class _CaptchaDialog extends StatefulWidget {
   final String validateType;
   final String verifyUrl;
   final String fallbackUrl;
+  final String baseUrl;
 
   @override
   State<_CaptchaDialog> createState() => _CaptchaDialogState();
@@ -354,7 +447,7 @@ class _CaptchaDialogState extends State<_CaptchaDialog> {
         validateType: widget.validateType,
         dark: dark,
       );
-      await controller.loadHtmlString(html, baseUrl: 'https://m.weibo.cn/');
+      await controller.loadHtmlString(html, baseUrl: widget.baseUrl);
       if (!mounted || token != _attempt) return;
       setState(() => _web = controller);
       _timeout = Timer(const Duration(seconds: 15), () {

@@ -242,11 +242,52 @@ class _SuperTopicHubPageState extends State<SuperTopicHubPage>
     }
   }
 
+  Future<void> _showMineActions(SuperTopicSummary item) async {
+    await showHoboActionSheet(
+      context,
+      title: item.title,
+      actions: [
+        ('取消关注超话', () => unawaited(_unfollowSuperTopic(item))),
+      ],
+    );
+  }
+
+  Future<void> _unfollowSuperTopic(SuperTopicSummary item) async {
+    final ok = await showHoboConfirm(
+      context,
+      title: '取消关注超话',
+      message: '不再关注「${item.title}」？',
+      confirmText: '取消关注',
+      destructive: true,
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await context.read<Repo>().setSuperTopicFollow(
+        item.containerId,
+        follow: false,
+      );
+      if (!mounted) return;
+      setState(() {
+        _mine = [
+          for (final topic in _mine)
+            if (topic.containerId != item.containerId) topic,
+        ];
+      });
+      showHoboToast(context, '已取消关注「${item.title}」');
+    } on Object catch (e) {
+      if (!mounted) return;
+      showHoboToast(context, e.toString(), level: BannerLevel.error);
+    }
+  }
+
   Future<void> _openAndRemember(SuperTopicSummary topic) async {
     context.read<Store>().addRecentSuperTopic(topic);
     _reloadRecent();
     await openSuperTopic(context, topic.containerId);
-    if (mounted) _reloadRecent();
+    if (!mounted) return;
+    _reloadRecent();
+    // 详情页里可能刚关注 / 取关，回到列表时把「我的超话」同步刷新。
+    if (_mineStarted) unawaited(_loadMine(refresh: true));
   }
 
   bool _isCheckedIn(Repo repo, SuperTopicSummary topic) =>
@@ -837,6 +878,7 @@ class _SuperTopicHubPageState extends State<SuperTopicHubPage>
                       checkedIn: checkedIn,
                       checkingIn: _checkingIds.contains(item.containerId),
                       onCheckIn: () => _checkInOne(item),
+                      onMore: () => _showMineActions(item),
                       onTap: () => _openAndRemember(item),
                     );
                   },
@@ -926,6 +968,7 @@ class _SuperTopicCard extends StatelessWidget {
     this.checkedIn = false,
     this.checkingIn = false,
     this.onCheckIn,
+    this.onMore,
   });
 
   final SuperTopicSummary topic;
@@ -934,6 +977,7 @@ class _SuperTopicCard extends StatelessWidget {
   final bool checkedIn;
   final bool checkingIn;
   final VoidCallback? onCheckIn;
+  final VoidCallback? onMore;
 
   @override
   Widget build(BuildContext context) {
@@ -1014,6 +1058,17 @@ class _SuperTopicCard extends StatelessWidget {
               Glyphs.chevronForward,
               size: 18,
               color: scheme.onSurfaceVariant,
+            ),
+          if (onMore != null)
+            IconButton(
+              onPressed: onMore,
+              tooltip: '更多',
+              padding: EdgeInsets.zero,
+              icon: GlyphIcon(
+                HoboGlyphs.more,
+                size: 20,
+                color: scheme.onSurfaceVariant,
+              ),
             ),
         ],
       ),

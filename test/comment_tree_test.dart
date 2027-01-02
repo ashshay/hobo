@@ -372,5 +372,56 @@ void main() {
       expect(capped.length, 3);
       expect(capped.map((r) => r.depth).toList(), [0, 1, 2]);
     });
+
+    test('无 reply_comment 时从正文「回复@昵称:」自动推断父评论并还原多级树', () {
+      expect(
+        extractReplyTargetName("回复<a href='/n/霍利杰2013'>@霍利杰2013</a>:对对对"),
+        '霍利杰2013',
+      );
+      expect(
+        extractReplyTargetName(
+          '回复<a href=/n/词正 usercard="name=@词正">@词正</a>：没错',
+        ),
+        '词正',
+      );
+      expect(extractReplyTargetName('普通评论提及@词正'), isNull);
+
+      const uA = User(id: 'ua', name: '词正');
+      const uB = User(id: 'ub', name: '霍利杰2013');
+      final res = CommentTreeBuilder.build(
+        rootCommentId: 'root',
+        rootAuthor: _rootAuthor,
+        orderBy: 'score',
+        rawComments: [
+          // 模拟 hotFlowChild 倒序返回且不含 reply_comment
+          const Comment(
+            id: 'c3',
+            textHtml: "回复<a href='/n/霍利杰2013'>@霍利杰2013</a>:对对对",
+            user: uA,
+            createdAt: '3000',
+          ),
+          const Comment(
+            id: 'c2',
+            textHtml: "回复<a href='/n/词正'>@词正</a>:对，这里有链接",
+            user: uB,
+            createdAt: '2000',
+          ),
+          const Comment(
+            id: 'c1',
+            textHtml: '第一层评论正文',
+            user: uA,
+            createdAt: '1000',
+          ),
+        ],
+      );
+
+      final items = _items(res);
+      expect(items.map((e) => e.comment.id).toList(), ['c1', 'c2', 'c3']);
+      expect(items[0].depth, 0);
+      expect(items[1].depth, 1);
+      expect(items[1].ancestorIds, ['c1']);
+      expect(items[2].depth, 2);
+      expect(items[2].ancestorIds, ['c1', 'c2']);
+    });
   });
 }

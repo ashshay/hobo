@@ -362,6 +362,12 @@ void main() {
     gate.complete();
     await tester.pumpAndSettle();
     expect(spinner, findsNothing);
+    // 刷新完成后底栏「发现」按钮切为数量指示器，超时后自动恢复。
+    expect(chrome.discoverIndicator, HomeIndicatorMode.count);
+    expect(chrome.discoverRefreshedCount, 0);
+    await tester.pump(ChromeController.defaultCountDisplayDuration);
+    await tester.pumpAndSettle();
+    expect(chrome.discoverIndicator, HomeIndicatorMode.home);
   });
 
   testWidgets('推荐博文下拉松手后显示等待动画', (tester) async {
@@ -395,6 +401,10 @@ void main() {
     gate.complete();
     await tester.pumpAndSettle();
     expect(spinner, findsNothing);
+    expect(chrome.discoverIndicator, HomeIndicatorMode.count);
+    await tester.pump(ChromeController.defaultCountDisplayDuration);
+    await tester.pumpAndSettle();
+    expect(chrome.discoverIndicator, HomeIndicatorMode.home);
   });
 
   testWidgets('搜索历史留白收紧：标题 3、底部 4、与榜单间距 4、榜单列表顶部再减 4', (tester) async {

@@ -21,30 +21,35 @@ class LikeGate {
   Duration _backoff = Duration.zero;
   DateTime? _blockedUntil;
 
-  /// 还在冷却期：本地直接拒绝，不发请求。
-  bool get blocked {
-    final until = _blockedUntil;
-    return until != null && _now().isBefore(until);
+  int get _effectiveMaxMs => max.inMilliseconds < 0 ? 0 : max.inMilliseconds;
+
+  int get _effectiveBaseMs {
+    final b = base.inMilliseconds < 0 ? 0 : base.inMilliseconds;
+    final m = _effectiveMaxMs;
+    return b > m ? m : b;
   }
 
-  /// 冷却还剩多久；没在冷却就是零。
+  /// 还在冷却期：本地直接拒绝，不发请求。
+  bool get blocked => remaining > Duration.zero;
+
+  /// 冷却还剩多久；没在冷却就是零。时钟回拨时上限仍不超过 [max]。
   Duration get remaining {
     final until = _blockedUntil;
     if (until == null) return Duration.zero;
     final left = until.difference(_now());
-    return left.isNegative ? Duration.zero : left;
+    if (left.isNegative || left == Duration.zero) return Duration.zero;
+    final cap = Duration(milliseconds: _effectiveMaxMs);
+    return left > cap ? cap : left;
   }
 
-  /// 服务端回了 20016：停手，下次撞上的等待时间翻倍。
+  /// 服务端回了 20016：停手，下次撞上的等待时间翻倍，严格满足 `0 <= _backoff <= max`。
   void onRejected() {
-    _backoff = _backoff == Duration.zero
-        ? base
-        : Duration(
-            milliseconds: (_backoff.inMilliseconds * 2).clamp(
-              base.inMilliseconds,
-              max.inMilliseconds,
-            ),
-          );
+    final lo = _effectiveBaseMs;
+    final hi = _effectiveMaxMs;
+    final nextMs = _backoff == Duration.zero
+        ? lo
+        : (_backoff.inMilliseconds * 2).clamp(lo, hi);
+    _backoff = Duration(milliseconds: nextMs);
     _blockedUntil = _now().add(_backoff);
   }
 

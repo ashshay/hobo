@@ -139,7 +139,12 @@ abstract final class SessionRenewal {
       if (response.statusCode >= 300 && response.statusCode < 400) {
         final location = response.header('location');
         if (location == null || location.isEmpty) return null;
-        final next = Uri.parse(url).resolve(location);
+        final Uri next;
+        try {
+          next = Uri.parse(url).resolve(location);
+        } on Object {
+          return null;
+        }
         if (!_allowed(next)) return null;
         referer = url;
         url = next.toString();
@@ -148,7 +153,12 @@ abstract final class SessionRenewal {
       if (response.statusCode >= 200 && response.statusCode < 300) {
         final scriptNext = _scriptRedirect(response.body);
         if (scriptNext != null && scriptNext.isNotEmpty) {
-          final next = Uri.parse(url).resolve(scriptNext);
+          final Uri next;
+          try {
+            next = Uri.parse(url).resolve(scriptNext);
+          } on Object {
+            return null;
+          }
           if (!_allowed(next)) return null;
           referer = url;
           url = next.toString();
@@ -183,8 +193,9 @@ abstract final class SessionRenewal {
     } on Object {
       return null;
     }
-    final header = CookieVault.header(jar, 'm.weibo.cn');
-    if (!header.contains('SUB=')) return null;
+    if ((CookieVault.cookieValue(jar, 'm.weibo.cn', 'SUB') ?? '').isEmpty) {
+      return null;
+    }
     return jar;
   }
 
@@ -208,8 +219,17 @@ abstract final class SessionRenewal {
     return out;
   }
 
+  static final _leadingDots = RegExp(r'^\.+');
+  static final _jsRedirectPattern = RegExp(
+    r'''(?:location\.(?:replace|assign)\(|location\.href\s*=\s*)["']([^"']+)["']''',
+  );
+  static final _metaRedirectPattern = RegExp(
+    r'''http-equiv=["']?refresh["']?[^>]*content=["'][^"']*url=([^"'>]+)''',
+    caseSensitive: false,
+  );
+
   static bool _domainWithin(String domain, String parent) {
-    final bare = domain.replaceFirst(RegExp(r'^\.+'), '');
+    final bare = domain.replaceFirst(_leadingDots, '');
     return bare == parent || bare.endsWith('.$parent');
   }
 
@@ -223,14 +243,9 @@ abstract final class SessionRenewal {
 
   /// 有些跳转页返回 200 + JS / meta refresh，而不是 3xx。
   static String? _scriptRedirect(String body) {
-    final js = RegExp(
-      r'''(?:location\.(?:replace|assign)\(|location\.href\s*=\s*)["']([^"']+)["']''',
-    ).firstMatch(body);
+    final js = _jsRedirectPattern.firstMatch(body);
     if (js != null) return js.group(1);
-    final meta = RegExp(
-      r'''http-equiv=["']?refresh["']?[^>]*content=["'][^"']*url=([^"'>]+)''',
-      caseSensitive: false,
-    ).firstMatch(body);
+    final meta = _metaRedirectPattern.firstMatch(body);
     return meta?.group(1)?.trim();
   }
 

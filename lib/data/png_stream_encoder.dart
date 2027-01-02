@@ -18,9 +18,24 @@ class PngStreamEncoder {
     required this.width,
     required this.height,
     int compressionLevel = 4,
-  }) : assert(width > 0),
-       assert(height > 0),
-       assert(compressionLevel >= -1 && compressionLevel <= 9) {
+  }) {
+    if (width <= 0 || width > 0x7FFFFFFF) {
+      throw ArgumentError.value(width, 'width', 'PNG width must be in 1..2^31-1');
+    }
+    if (height <= 0 || height > 0x7FFFFFFF) {
+      throw ArgumentError.value(
+        height,
+        'height',
+        'PNG height must be in 1..2^31-1',
+      );
+    }
+    if (compressionLevel < -1 || compressionLevel > 9) {
+      throw ArgumentError.value(
+        compressionLevel,
+        'compressionLevel',
+        'zlib level must be in -1..9',
+      );
+    }
     _out.add(const [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
     final header = Uint8List(13);
     final view = ByteData.sublistView(header);
@@ -45,19 +60,25 @@ class PngStreamEncoder {
   late final ByteConversionSink _zlib;
 
   Uint8List? _previous;
-  Uint8List? _filtered;
+  Uint8List? _batchBuf;
   int _rows = 0;
   bool _finished = false;
 
   static const int _idatChunkSize = 1 << 20;
+  static const int _zlibBatchTarget = 128 * 1024;
 
   /// 追加 [rowCount] 行 RGBA 像素（每行 `width * 4` 字节，行内按 R,G,B,A 排列）。
   ///
-  /// 可以按条带分多次调用，只要累计行数正好等于 [height]。数据不足或超出行数
-  /// 会直接抛错，避免悄悄导出一张缺行/串行的图。
+  /// 可以按条带分多次调用，只要累计行数正好等于 [height]。数据不足、未按行对齐或
+  /// 超出行数会直接抛错，避免悄悄导出一张缺行/串行的图。
   void addRgbaRows(Uint8List rgba, {int? rowCount}) {
     if (_finished) throw StateError('PNG 已经结束，不能再写入像素');
     final rowBytes = width * 4;
+    if (rowCount == null && rgba.length % rowBytes != 0) {
+      throw ArgumentError(
+        'RGBA 数据长度（${rgba.length}）不是单行字节数（$rowBytes）的整数倍',
+      );
+    }
     final rows = rowCount ?? rgba.length ~/ rowBytes;
     if (rows < 0 || _rows + rows > height) {
       throw ArgumentError('写入行数超过 PNG 高度（$height）');
@@ -67,24 +88,49 @@ class PngStreamEncoder {
         'RGBA 数据不足：需要 ${rows * rowBytes} 字节，实际 ${rgba.length} 字节',
       );
     }
+    if (rows == 0) return;
+
     final previous = _previous ??= Uint8List(rowBytes);
-    final filtered = _filtered ??= Uint8List(rowBytes + 1);
+    final stride = rowBytes + 1;
+    final batchRows = (_zlibBatchTarget ~/ stride).clamp(1, rows);
+    final batchSize = batchRows * stride;
+    var batch = _batchBuf;
+    if (batch == null || batch.length < batchSize) {
+      batch = _batchBuf = Uint8List(batchSize);
+    }
+
+    var batchPos = 0;
     var offset = 0;
     for (var row = 0; row < rows; row++) {
       if (_rows == 0) {
-        filtered[0] = 0; // None
-        filtered.setRange(1, rowBytes + 1, rgba, offset);
-      } else {
-        filtered[0] = 2; // Up：与上一行做差，纯色/文字区域会变成大片 0，压缩率更高
+        batch[batchPos] = 0; // None
+        batch.setRange(batchPos + 1, batchPos + stride, rgba, offset);
+      } else if (row == 0) {
+        batch[batchPos] = 2; // Up（相对上一条带末行）
+        final dstBase = batchPos + 1;
         for (var i = 0; i < rowBytes; i++) {
-          filtered[i + 1] = (rgba[offset + i] - previous[i]) & 0xFF;
+          batch[dstBase + i] = (rgba[offset + i] - previous[i]) & 0xFF;
+        }
+      } else {
+        batch[batchPos] = 2; // Up（直接相对 rgba 中的前一行，免去逐行拷贝）
+        final dstBase = batchPos + 1;
+        final prevOffset = offset - rowBytes;
+        for (var i = 0; i < rowBytes; i++) {
+          batch[dstBase + i] = (rgba[offset + i] - rgba[prevOffset + i]) & 0xFF;
         }
       }
-      previous.setRange(0, rowBytes, rgba, offset);
-      _zlib.add(filtered);
+      batchPos += stride;
       _rows++;
       offset += rowBytes;
+      if (batchPos == batchSize) {
+        _zlib.add(Uint8List.sublistView(batch, 0, batchPos));
+        batchPos = 0;
+      }
     }
+    if (batchPos > 0) {
+      _zlib.add(Uint8List.sublistView(batch, 0, batchPos));
+    }
+    previous.setRange(0, rowBytes, rgba, offset - rowBytes);
   }
 
   /// 收尾并返回完整 PNG 字节。未写满 [height] 行时抛错。
@@ -141,18 +187,48 @@ class _CallbackSink implements Sink<List<int>> {
   void close() {}
 }
 
-final List<int> _crcTable = List<int>.generate(256, (n) {
-  var c = n;
-  for (var k = 0; k < 8; k++) {
-    c = (c & 1) != 0 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+final List<Uint32List> _crcTables = _buildCrcTables();
+
+List<Uint32List> _buildCrcTables() {
+  final t0 = Uint32List(256);
+  for (var n = 0; n < 256; n++) {
+    var c = n;
+    for (var k = 0; k < 8; k++) {
+      c = (c & 1) != 0 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+    }
+    t0[n] = c;
   }
-  return c;
-}, growable: false);
+  final t1 = Uint32List(256);
+  final t2 = Uint32List(256);
+  final t3 = Uint32List(256);
+  for (var n = 0; n < 256; n++) {
+    t1[n] = t0[t0[n] & 0xFF] ^ (t0[n] >>> 8);
+    t2[n] = t0[t1[n] & 0xFF] ^ (t1[n] >>> 8);
+    t3[n] = t0[t2[n] & 0xFF] ^ (t2[n] >>> 8);
+  }
+  return [t0, t1, t2, t3];
+}
 
 int _crc32Update(int crc, List<int> data) {
-  var c = crc;
-  for (var i = 0; i < data.length; i++) {
-    c = _crcTable[(c ^ data[i]) & 0xFF] ^ (c >>> 8);
+  final t0 = _crcTables[0];
+  final t1 = _crcTables[1];
+  final t2 = _crcTables[2];
+  final t3 = _crcTables[3];
+  var c = crc & 0xFFFFFFFF;
+  final len = data.length;
+  var i = 0;
+  final end4 = len - 3;
+  while (i < end4) {
+    final b0 = (c ^ data[i]) & 0xFF;
+    final b1 = ((c >>> 8) ^ data[i + 1]) & 0xFF;
+    final b2 = ((c >>> 16) ^ data[i + 2]) & 0xFF;
+    final b3 = ((c >>> 24) ^ data[i + 3]) & 0xFF;
+    c = t3[b0] ^ t2[b1] ^ t1[b2] ^ t0[b3];
+    i += 4;
+  }
+  while (i < len) {
+    c = t0[(c ^ data[i]) & 0xFF] ^ (c >>> 8);
+    i++;
   }
   return c & 0xFFFFFFFF;
 }

@@ -341,8 +341,10 @@ class _SettingsBrowsePageState extends State<SettingsBrowsePage> {
               ),
               HoboRow(
                 title: '顶栏固定按钮',
-                subtitle: settings.feedTopBarButtons.length ==
-                        FeedTopBarButton.values.length
+                subtitle: settings.feedTopBarButtons.isEmpty
+                    ? '已全部隐藏（折叠模式栏目居中，平铺模式无一级顶栏）'
+                    : settings.feedTopBarButtons.length ==
+                          FeedTopBarButton.values.length
                     ? '可排序增删（当前全部显示）'
                     : '已显示 ${settings.feedTopBarButtons.length} 个：'
                           '${settings.feedTopBarButtons.map((b) => b.label).join('、')}',
@@ -661,7 +663,7 @@ class _FeedTabsDialogState extends State<_FeedTabsDialog> {
   }
 }
 
-/// 顶栏固定按钮管理：支持勾选显隐与拖动调整顺序，至少保留一个按钮。
+/// 顶栏固定按钮管理：支持勾选显隐与拖动调整顺序，允许全部取消。
 class _TopBarButtonsDialog extends StatefulWidget {
   const _TopBarButtonsDialog({required this.selected});
 
@@ -674,7 +676,6 @@ class _TopBarButtonsDialog extends StatefulWidget {
 class _TopBarButtonsDialogState extends State<_TopBarButtonsDialog> {
   late final List<FeedTopBarButton> _items;
   late final Set<FeedTopBarButton> _selected;
-  bool _emptyHint = false;
 
   @override
   void initState() {
@@ -691,7 +692,6 @@ class _TopBarButtonsDialogState extends State<_TopBarButtonsDialog> {
   void _toggle(FeedTopBarButton button) {
     setState(() {
       if (!_selected.remove(button)) _selected.add(button);
-      _emptyHint = false;
     });
   }
 
@@ -715,10 +715,6 @@ class _TopBarButtonsDialogState extends State<_TopBarButtonsDialog> {
         ),
         TextButton(
           onPressed: () {
-            if (_selected.isEmpty) {
-              setState(() => _emptyHint = true);
-              return;
-            }
             Navigator.of(context).pop([
               for (final button in _items)
                 if (_selected.contains(button)) button,
@@ -772,16 +768,15 @@ class _TopBarButtonsDialogState extends State<_TopBarButtonsDialog> {
                 },
               ),
             ),
-            if (_emptyHint)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Text(
-                  '至少保留一个按钮',
-                  style: AppTextStyle.caption1
-                      .of(context)
-                      .copyWith(color: scheme.error),
-                ),
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                '全部取消：折叠模式栏目居中，平铺模式隐藏一级顶栏',
+                style: AppTextStyle.caption1
+                    .of(context)
+                    .copyWith(color: scheme.onSurfaceVariant),
               ),
+            ),
           ],
         ),
       ),

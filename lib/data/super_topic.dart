@@ -238,21 +238,88 @@ List<SuperTopicTab> defaultSuperTopicTabs(String baseContainerId) {
   ];
 }
 
-/// 把「超话标题 + 关键词」拼成微博搜索能识别的超话内检索串。
-///
-/// 微博帖子里的超话标记是 `#超话名超话#`（例如 `#数码超话#`），
-/// 搜索接口没有单独的「超话内搜索」容器，沿用官方网页端做法用该标记限定范围。
-String superTopicPostSearchQuery(String title, String keyword) {
-  final cleanKeyword = keyword.trim();
-  if (cleanKeyword.isEmpty) return '';
-  var cleanTitle = title
+final _anySuperTopicIdPattern = RegExp(r'100808[0-9a-fA-F]{32}');
+
+/// 清洗超话名称：剥离【超话】/[超话]、首尾 `#` 以及末尾多余的「超话」后缀。
+String cleanSuperTopicTitle(String title) {
+  return title
       .replaceFirst(RegExp(r'^(?:【超话】|\[超话\])\s*'), '')
       .replaceAll(RegExp(r'^#+|#+$'), '')
       .replaceAll('\u00a0', ' ')
+      .replaceFirst(RegExp(r'\s*超话$'), '')
       .trim();
-  if (cleanTitle.isEmpty) return cleanKeyword;
-  if (!cleanTitle.endsWith('超话')) cleanTitle = '$cleanTitle超话';
-  return '#$cleanTitle# $cleanKeyword';
+}
+
+/// 把「超话标题 + 关键词」拼成微博搜索能识别的超话内检索串。
+///
+/// 微博移动端 `100103` 搜索接口收到 `#xxx超话# 关键词`（`#...#` 开头后接空格词）时
+/// 会误路由到 `231522` 精确话题容器，而真实超话帖正文里是 `100808` 超话链接而非
+/// `#xxx超话#` 文本，导致几乎所有超话内搜索返回空结果。去掉 `#...#` 直接拼成
+/// `超话名超话 关键词` 才能正常走全文检索命中超话帖。
+String superTopicPostSearchQuery(String title, String keyword) {
+  final cleanKeyword = keyword.trim();
+  if (cleanKeyword.isEmpty) return '';
+  final baseTitle = cleanSuperTopicTitle(title);
+  if (baseTitle.isEmpty) return cleanKeyword;
+  return '$baseTitle超话 $cleanKeyword';
+}
+
+/// 提取一条微博关联的全部超话容器 ID（小写归一化），覆盖结构化超话标签与正文链接。
+Set<String> statusSuperTopicIds(Status status) {
+  final ids = <String>{};
+  for (final topic in status.superTopics) {
+    final cid = normalizedSuperTopicId(topic.containerId);
+    if (cid != null) ids.add(cid);
+  }
+  if (status.textHtml.isNotEmpty) {
+    for (final match in _anySuperTopicIdPattern.allMatches(status.textHtml)) {
+      ids.add(match.group(0)!.toLowerCase());
+    }
+  }
+  return ids;
+}
+
+/// 按目标超话 ID 归类搜索结果：
+/// - `exact`: 明确带有目标 `100808...` 容器 ID 的本超话帖子；
+/// - `neutral`: 未挂载任何 `100808...` 超话 ID 的中性帖子；
+/// - 仅挂载了其他超话 ID 的跨超话串台帖会被直接剔除。
+({List<Status> exact, List<Status> neutral}) partitionSuperTopicPosts(
+  Iterable<Status> items,
+  String targetContainerId,
+) {
+  final target = normalizedSuperTopicId(targetContainerId);
+  if (target == null) {
+    return (exact: const [], neutral: items.toList());
+  }
+  final exact = <Status>[];
+  final neutral = <Status>[];
+  for (final status in items) {
+    final ids = statusSuperTopicIds(status);
+    if (ids.contains(target)) {
+      exact.add(status);
+    } else if (ids.isEmpty) {
+      neutral.add(status);
+    }
+  }
+  return (exact: exact, neutral: neutral);
+}
+
+/// 在超话自身帖子流中按空格分词做本地关键词匹配（大小写不敏感，全部词均命中）。
+bool statusMatchesSuperTopicKeyword(Status status, String keyword) {
+  final tokens = keyword
+      .trim()
+      .toLowerCase()
+      .split(RegExp(r'\s+'))
+      .where((t) => t.isNotEmpty)
+      .toList();
+  if (tokens.isEmpty) return true;
+  final haystack = [
+    status.plainText,
+    status.user?.name ?? '',
+    status.retweeted?.plainText ?? '',
+    status.retweeted?.user?.name ?? '',
+  ].join('\n').toLowerCase();
+  return tokens.every(haystack.contains);
 }
 
 SuperTopicTabKind superTopicTabKind(String containerId, [String channelId = '']) {
@@ -619,6 +686,7 @@ Status? _videoStatus(Map<String, dynamic>? item) {
 SuperTopicListPage parseSuperTopicList(
   Map<String, dynamic>? root, {
   int currentPage = 1,
+  bool followedOnly = false,
 }) {
   if (root == null) return const SuperTopicListPage(items: []);
   if (root.intOf('ok', 1) == -100) {
@@ -680,7 +748,11 @@ SuperTopicListPage parseSuperTopicList(
   }
 
   // 格式 A：m.weibo.cn/api/container/getIndex?containerid=100803...
-  _collectSuperTopicListCards(data.arr('cards'), topics);
+  _collectSuperTopicListCards(
+    data.arr('cards'),
+    topics,
+    followedOnly: followedOnly,
+  );
   final info = data.obj('cardlistInfo') ?? data.obj('pageInfo');
   final rawSince = info?.str('since_id').trim() ?? '';
   String? nextCursor;
@@ -704,11 +776,17 @@ SuperTopicListPage parseSuperTopicList(
 void _collectSuperTopicListCards(
   List<dynamic>? cards,
   Map<String, SuperTopicSummary> topics,
+  {bool followedOnly = false}
 ) {
   if (cards == null) return;
   for (final card in cards) {
     final o = jObj(card);
     if (o == null || o.has('mblog')) continue;
+    // `100803_-_followsuper` 里混着「关注」按钮的推荐超话卡片，并不是已关注。
+    // 官方一键签到会把它们也签了，而签到未关注超话会顺带关注 —— 必须剔除。
+    if (followedOnly && o.intOf('card_type') == 8 && _isFollowButtonCard(o)) {
+      continue;
+    }
     final scheme = o.str('scheme');
     final cid =
         superTopicId(o.str('containerid')) ??
@@ -748,10 +826,80 @@ void _collectSuperTopicListCards(
         ),
       );
     }
-    _collectSuperTopicListCards(o.arr('card_group'), topics);
-    _collectSuperTopicListCards(o.arr('group'), topics);
-    _collectSuperTopicListCards(o.arr('items'), topics);
+    _collectSuperTopicListCards(
+      o.arr('card_group'),
+      topics,
+      followedOnly: followedOnly,
+    );
+    _collectSuperTopicListCards(
+      o.arr('group'),
+      topics,
+      followedOnly: followedOnly,
+    );
+    _collectSuperTopicListCards(
+      o.arr('items'),
+      topics,
+      followedOnly: followedOnly,
+    );
   }
+}
+
+/// 卡片的第一个按钮是「关注」时，这是推荐超话，不是已关注超话。
+bool _isFollowButtonCard(Map<String, dynamic> o) {
+  final buttons = o.arr('buttons');
+  if (buttons == null || buttons.isEmpty) return false;
+  final first = jObj(buttons.first);
+  if (first == null) return false;
+  final type = first.str('type').trim();
+  final name = first.str('name').trim();
+  return type == 'follow' || name == '关注' || name == '关注超话';
+}
+
+/// 解析桌面端超话关注 / 取消关注响应。
+///
+/// 关注成功 `code == 100000`（`scheme` 非空表示要先完成风控验证）；
+/// 取关成功 `code == 10000`。返回最终是否处于关注状态。
+bool parseSuperTopicFollowMutation(
+  Map<String, dynamic>? root, {
+  required bool follow,
+}) {
+  if (root == null) {
+    throw ApiException(follow ? '关注超话失败' : '取消关注超话失败');
+  }
+  final code = root.intOf('code');
+  final ok = root.intOf('ok');
+  final msg = root.str('msg').trim().isEmpty
+      ? root.str('message').trim()
+      : root.str('msg').trim();
+  if (code == 100003 || ok == -100 || msg == '请先登录') {
+    throw ApiException('登录态已失效，请重新登录', '-100');
+  }
+  final followText = root.str('follow_btn_text').trim();
+  final followedFlag = root.containsKey('is_followed')
+      ? root.boolean('is_followed')
+      : null;
+  if (follow) {
+    if (code == 100000) {
+      if (root.str('scheme').isNotEmpty) {
+        throw ApiException(msg.isEmpty ? '需要在微博网页完成验证后再关注' : msg);
+      }
+      if (followText.isEmpty ||
+          followText == '已关注' ||
+          followedFlag == true) {
+        return true;
+      }
+      throw ApiException(msg.isEmpty ? '关注超话失败' : msg);
+    }
+    if (code == 10000 && (followedFlag == true || followText == '已关注')) {
+      return true;
+    }
+    throw ApiException(msg.isEmpty ? '关注超话失败' : msg);
+  }
+  if (code == 10000) return false;
+  if (code == 100000 && root.str('scheme').isEmpty) {
+    if (followText == '关注' || followedFlag == false) return false;
+  }
+  throw ApiException(msg.isEmpty ? '取消关注超话失败' : msg);
 }
 
 String _cleanTopicTitle(String raw) => stripHtml(raw)

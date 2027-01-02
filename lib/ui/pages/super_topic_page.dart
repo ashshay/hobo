@@ -34,6 +34,8 @@ class _SuperTopicScreenState extends State<SuperTopicScreen>
   List<SuperTopicTab> _tabs = const [];
   bool _loading = true;
   bool _checkingIn = false;
+  bool _following = false;
+  bool _followBusy = false;
   String? _error;
 
   /// 每个栏目一条流：切回来时已加载的内容和滚动位置都还在。
@@ -101,6 +103,7 @@ class _SuperTopicScreenState extends State<SuperTopicScreen>
       );
       setState(() {
         _info = page.info;
+        _following = page.info.following;
         _tabs = tabs;
         _loading = false;
       });
@@ -168,7 +171,10 @@ class _SuperTopicScreenState extends State<SuperTopicScreen>
     try {
       final page = await context.read<Repo>().superTopic(widget.containerId);
       if (!mounted) return;
-      setState(() => _info = page.info);
+      setState(() {
+        _info = page.info;
+        _following = page.info.following;
+      });
     } on Object {
       // 头部信息静默刷新失败不影响当前浏览。
     }
@@ -206,6 +212,42 @@ class _SuperTopicScreenState extends State<SuperTopicScreen>
         e.toString().trim().isEmpty ? '签到失败' : e.toString(),
         level: BannerLevel.error,
       );
+    }
+  }
+
+  Future<void> _toggleFollow() async {
+    final info = _info;
+    if (info == null || _followBusy) return;
+    final repo = context.read<Repo>();
+    if (!repo.hasSession()) {
+      showHoboToast(context, '请先登录后再关注超话', level: BannerLevel.warning);
+      return;
+    }
+    final target = !_following;
+    if (!target) {
+      final ok = await showHoboConfirm(
+        context,
+        title: '取消关注超话',
+        message: '不再关注「${info.title}」？',
+        confirmText: '取消关注',
+        destructive: true,
+      );
+      if (ok != true || !mounted) return;
+    }
+    setState(() => _followBusy = true);
+    try {
+      await repo.setSuperTopicFollow(info.containerId, follow: target);
+      if (!mounted) return;
+      setState(() {
+        _followBusy = false;
+        _following = target;
+        _info = (_info ?? info).copyWith(following: target);
+      });
+      showHoboToast(context, target ? '已关注超话' : '已取消关注超话');
+    } on Object catch (e) {
+      if (!mounted) return;
+      setState(() => _followBusy = false);
+      showHoboToast(context, e.toString(), level: BannerLevel.error);
     }
   }
 
@@ -392,6 +434,9 @@ class _SuperTopicScreenState extends State<SuperTopicScreen>
                   checkedIn: checkedIn,
                   checkingIn: _checkingIn,
                   onCheckIn: _checkIn,
+                  following: _following,
+                  followBusy: _followBusy,
+                  onToggleFollow: _toggleFollow,
                 ),
               ),
             ],
@@ -426,12 +471,18 @@ class _Header extends StatelessWidget {
     required this.checkedIn,
     required this.checkingIn,
     required this.onCheckIn,
+    required this.following,
+    required this.followBusy,
+    required this.onToggleFollow,
   });
 
   final SuperTopicInfo info;
   final bool checkedIn;
   final bool checkingIn;
   final VoidCallback onCheckIn;
+  final bool following;
+  final bool followBusy;
+  final VoidCallback onToggleFollow;
 
   @override
   Widget build(BuildContext context) {
@@ -471,6 +522,12 @@ class _Header extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 8),
+                    _SuperTopicFollowButton(
+                      following: following,
+                      loading: followBusy,
+                      onPressed: onToggleFollow,
+                    ),
+                    const SizedBox(width: 6),
                     SuperTopicCheckInButton(
                       checkedIn: checkedIn,
                       loading: checkingIn,
@@ -514,6 +571,47 @@ class _Header extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 超话详情页头部的关注 / 已关注胶囊：点已关注即取消关注（先确认）。
+class _SuperTopicFollowButton extends StatelessWidget {
+  const _SuperTopicFollowButton({
+    required this.following,
+    required this.loading,
+    required this.onPressed,
+  });
+
+  final bool following;
+  final bool loading;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final label = loading ? '处理中' : (following ? '已关注' : '关注');
+    return Semantics(
+      button: true,
+      label: following ? '已关注超话，点按取消关注' : '关注超话',
+      child: PressSurface(
+        key: const ValueKey('super-topic-follow'),
+        fill: following
+            ? scheme.surfaceContainerHighest
+            : scheme.primaryContainer,
+        foreground: following
+            ? scheme.onSurfaceVariant
+            : scheme.onPrimaryContainer,
+        shape: styleShape(context, AppCorner.full, isFull: true),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        onPressed: loading ? null : onPressed,
+        child: Text(
+          label,
+          style: AppTextStyle.footnote
+              .of(context, emphasized: true)
+              .copyWith(fontSize: 13),
+        ),
       ),
     );
   }
